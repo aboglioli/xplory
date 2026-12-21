@@ -1,0 +1,38 @@
+use async_trait::async_trait;
+
+use crate::access::contract::Caller;
+use crate::browsing::contract::{
+    BrowsingFacade, RenderPageCommand, RenderedPageDto, SessionDto, SessionStepCommand,
+    SessionStepDto, Viewport,
+};
+use crate::kernel::Result;
+
+use super::BrowsingApplication;
+
+#[async_trait]
+impl BrowsingFacade for BrowsingApplication {
+    fn can_render(&self) -> bool {
+        self.render_page.is_available()
+    }
+
+    async fn render_page(&self, command: RenderPageCommand) -> Result<RenderedPageDto> {
+        self.render_page.execute(command).await
+    }
+
+    async fn open_session(
+        &self,
+        caller: Caller,
+        profile: Option<String>,
+        viewport: Option<Viewport>,
+    ) -> Result<SessionDto> {
+        self.open_session.execute(caller, profile, viewport).await
+    }
+
+    async fn run_session_step(&self, command: SessionStepCommand) -> Result<SessionStepDto> {
+        self.run_session_step.execute(command).await
+    }
+
+    async fn close_session(&self, caller: Caller, session_id: String) -> Result<()> {
+        self.close_session.execute(caller, session_id).await
+    }
+}

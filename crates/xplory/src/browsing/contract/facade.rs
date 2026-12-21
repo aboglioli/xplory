@@ -1,0 +1,114 @@
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::access::contract::Caller;
+use crate::kernel::Result;
+
+use super::page_action::{PageAction, Viewport};
+
+#[async_trait]
+pub trait BrowsingFacade: Send + Sync {
+    fn can_render(&self) -> bool;
+    async fn render_page(&self, command: RenderPageCommand) -> Result<RenderedPageDto>;
+    async fn open_session(
+        &self,
+        caller: Caller,
+        profile: Option<String>,
+        viewport: Option<Viewport>,
+    ) -> Result<SessionDto>;
+    async fn run_session_step(&self, command: SessionStepCommand) -> Result<SessionStepDto>;
+    async fn close_session(&self, caller: Caller, session_id: String) -> Result<()>;
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderPageCommand {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub cookies: Vec<(String, String)>,
+    pub timeout_ms: u64,
+    pub wait_for: Option<String>,
+    pub actions: Vec<PageAction>,
+    pub viewport: Viewport,
+    pub profile: Option<String>,
+    pub should_obey_robots: bool,
+    pub should_capture_screenshot: bool,
+    pub should_capture_full_page: bool,
+    pub should_record_network: bool,
+    pub should_capture_accessibility: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenderedPageDto {
+    pub final_url: String,
+    pub status: u16,
+    pub content: String,
+    pub screenshot_base64: Option<String>,
+    pub network: Option<Vec<PageExchangeDto>>,
+    pub accessibility: Option<Value>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageExchangeDto {
+    pub url: String,
+    pub method: String,
+    pub status: Option<u16>,
+    pub resource_kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDto {
+    pub id: String,
+    pub profile: Option<String>,
+    pub url: Option<String>,
+    pub opened_at: String,
+    pub last_used_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum SessionStep {
+    Goto {
+        url: String,
+    },
+    Act {
+        #[serde(flatten)]
+        action: PageAction,
+    },
+    Evaluate {
+        script: String,
+        #[serde(default)]
+        argument: Value,
+    },
+    Content,
+    Text,
+    Find {
+        text: String,
+    },
+    Screenshot {
+        #[serde(default)]
+        full_page: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionStepCommand {
+    pub caller: Caller,
+    pub session_id: String,
+    pub step: SessionStep,
+    pub should_ignore_robots: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionStepDto {
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot_base64: Option<String>,
+}

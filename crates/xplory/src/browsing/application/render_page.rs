@@ -1,0 +1,177 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use tokio::time::{Instant, timeout};
+use xplory_address::WebAddress;
+
+use crate::browsing::contract::{PageAction, PageExchangeDto, RenderPageCommand, RenderedPageDto};
+use crate::browsing::domain::{
+    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, DestinationGuard, PageOptions,
+    ProfileName,
+};
+use crate::kernel::{DomainError, Result};
+
+use super::browsing_settings::BrowsingSettings;
+use super::page_pool::{OpenPage, PagePool};
+
+pub struct RenderPage {
+    pool: Arc<PagePool>,
+    guard: Arc<dyn DestinationGuard>,
+    settings: BrowsingSettings,
+}
+
+impl RenderPage {
+    pub fn new(
+        pool: Arc<PagePool>,
+        guard: Arc<dyn DestinationGuard>,
+        settings: BrowsingSettings,
+    ) -> Self {
+        Self {
+            pool,
+            guard,
+            settings,
+        }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.pool.is_available()
+    }
+
+    pub async fn execute(&self, command: RenderPageCommand) -> Result<RenderedPageDto> {
+        let address = WebAddress::new(&command.url)
+            .map_err(|error| DomainError::validation("url", error.to_string()))?;
+        let profile = command
+            .profile
+            .as_deref()
+            .map(ProfileName::new)
+            .transpose()?;
+        let deadline = Duration::from_millis(command.timeout_ms).min(self.settings.page_timeout);
+        let started = Instant::now();
+        self.guard
+            .admit_navigation(&address, command.should_obey_robots)
+            .await
+            .map_err(browse_error)?;
+        let cookies = command
+            .cookies
+            .iter()
+            .map(|(name, value)| BrowserCookie {
+                name: name.clone(),
+                value: value.clone(),
+                domain: address.host().to_owned(),
+                path: "/".to_owned(),
+                expires: None,
+                http_only: false,
+                secure: !address.is_insecure(),
+                same_site: None,
+            })
+            .collect();
+        let open = self
+            .pool
+            .open(
+                PageOptions {
+                    viewport: command.viewport,
+                    timeout: deadline,
+                    headers: command.headers.clone(),
+                    cookies,
+                    should_record_exchanges: command.should_record_network,
+                },
+                profile,
+                deadline,
+            )
+            .await
+            .map_err(browse_error)?;
+        let outcome = match timeout(deadline, self.drive(&open, &address, &command)).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(BrowseFailure::new(
+                BrowseFailureKind::Timeout,
+                format!("the page took longer than {} ms", deadline.as_millis()),
+            )),
+        };
+        let closed = open.close().await;
+        let mut rendered = outcome.map_err(browse_error)?;
+        closed.map_err(browse_error)?;
+        rendered.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(rendered)
+    }
+
+    async fn drive(
+        &self,
+        open: &OpenPage,
+        address: &WebAddress,
+        command: &RenderPageCommand,
+    ) -> BrowseResult<RenderedPageDto> {
+        let page = open.page();
+        let status = page.goto(address).await?;
+        if let Some(selector) = &command.wait_for {
+            page.perform(&PageAction::WaitFor {
+                selector: selector.clone(),
+            })
+            .await?;
+        }
+        for action in &command.actions {
+            page.perform(action).await?;
+        }
+        let content: String = page
+            .content()
+            .await?
+            .chars()
+            .take(self.settings.max_content_chars)
+            .collect();
+        let screenshot_base64 = if command.should_capture_screenshot {
+            Some(STANDARD.encode(page.screenshot(command.should_capture_full_page).await?))
+        } else {
+            None
+        };
+        let accessibility = if command.should_capture_accessibility {
+            Some(page.accessibility().await?)
+        } else {
+            None
+        };
+        let network = if command.should_record_network {
+            Some(
+                page.exchanges()
+                    .await
+                    .into_iter()
+                    .map(|exchange| PageExchangeDto {
+                        url: exchange.address,
+                        method: exchange.method,
+                        status: exchange.status,
+                        resource_kind: exchange.resource_kind,
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let final_url = page.address().await?.map_or_else(
+            || address.as_str().to_owned(),
+            |current| current.as_str().to_owned(),
+        );
+        Ok(RenderedPageDto {
+            final_url,
+            status,
+            content,
+            screenshot_base64,
+            network,
+            accessibility,
+            elapsed_ms: 0,
+        })
+    }
+}
+
+pub(crate) fn browse_error(failure: BrowseFailure) -> DomainError {
+    let message = failure.to_string();
+    match failure.kind() {
+        BrowseFailureKind::Unavailable => DomainError::unavailable(message),
+        BrowseFailureKind::BlockedAddress | BrowseFailureKind::RobotsDisallowed => {
+            DomainError::forbidden(message)
+        }
+        BrowseFailureKind::ProfileBusy => DomainError::conflict(message),
+        BrowseFailureKind::Timeout => DomainError::unavailable(message),
+        BrowseFailureKind::Navigation
+        | BrowseFailureKind::ElementNotFound
+        | BrowseFailureKind::Script => DomainError::validation("page", message),
+    }
+}

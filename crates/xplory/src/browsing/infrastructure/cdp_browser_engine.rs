@@ -1,0 +1,653 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use chromiumoxide::cdp::browser_protocol::accessibility::GetFullAxTreeParams;
+use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
+use chromiumoxide::cdp::browser_protocol::emulation::{
+    SetDeviceMetricsOverrideParams, SetUserAgentOverrideParams,
+};
+use chromiumoxide::cdp::browser_protocol::network::{
+    CookieParam, EnableParams, EventResponseReceived, Headers, SetExtraHttpHeadersParams,
+};
+use chromiumoxide::cdp::browser_protocol::storage::{GetCookiesParams, SetCookiesParams};
+use chromiumoxide::cdp::browser_protocol::target::{
+    CreateBrowserContextParams, CreateTargetParams,
+};
+use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
+use chromiumoxide::error::CdpError;
+use chromiumoxide::handler::HandlerConfig;
+use chromiumoxide::page::ScreenshotParams;
+use chromiumoxide::{Browser, Page};
+use futures::StreamExt;
+use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
+use xplory_address::WebAddress;
+
+use crate::browsing::contract::PageAction;
+use crate::browsing::domain::{
+    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
+    PageExchange, PageOptions,
+};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_EXCHANGES: usize = 2000;
+const MAX_ACCESSIBILITY_NODES: usize = 3000;
+const MAX_WAIT_ACTION: Duration = Duration::from_secs(15);
+const SETTLE_SCRIPT: &str = r#"() => new Promise((resolve) => {
+  const quiet = 300, limit = 3000, started = Date.now();
+  let timer = setTimeout(finish, quiet);
+  const observer = new MutationObserver(() => {
+    clearTimeout(timer);
+    if (Date.now() - started > limit) return finish();
+    timer = setTimeout(finish, quiet);
+  });
+  function finish() { observer.disconnect(); resolve(true); }
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+})"#;
+const VISIBLE_SCRIPT: &str = r#"(selector) => {
+  const element = document.querySelector(selector);
+  if (!element) return false;
+  const box = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
+  return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+}"#;
+const FILL_SCRIPT: &str = r#"([selector, value]) => {
+  const element = document.querySelector(selector);
+  if (!element) return false;
+  element.focus();
+  if (element.isContentEditable) { element.textContent = value; }
+  else {
+    const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+      : element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(prototype, 'value');
+    if (setter && setter.set) setter.set.call(element, value); else element.value = value;
+  }
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+  element.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+}"#;
+const SCROLL_SCRIPT: &str = r#"async () => {
+  let last = -1;
+  for (let round = 0; round < 25; round++) {
+    const height = document.documentElement.scrollHeight;
+    if (height === last) break;
+    last = height;
+    window.scrollTo(0, height);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  return last;
+}"#;
+const STATUS_SCRIPT: &str = "() => { const entry = performance.getEntriesByType('navigation')[0]; return entry && entry.responseStatus ? entry.responseStatus : 0; }";
+
+#[derive(Debug, Clone)]
+pub struct CdpSettings {
+    pub endpoint: String,
+    pub proxy: Option<String>,
+    pub user_agent: Option<String>,
+    pub connect_timeout: Duration,
+    pub command_timeout: Duration,
+}
+
+pub struct CdpBrowserEngine {
+    settings: CdpSettings,
+    connection: AsyncMutex<Option<Arc<CdpConnection>>>,
+}
+
+struct CdpConnection {
+    browser: Browser,
+    is_alive: Arc<AtomicBool>,
+    handler: JoinHandle<()>,
+}
+
+struct CdpBrowserPage {
+    connection: Arc<CdpConnection>,
+    context: BrowserContextId,
+    page: Page,
+    timeout: Duration,
+    exchanges: Arc<Mutex<Vec<PageExchange>>>,
+    recorder: Option<JoinHandle<()>>,
+    is_closed: AtomicBool,
+}
+
+impl CdpBrowserEngine {
+    pub fn new(settings: CdpSettings) -> Self {
+        Self {
+            settings,
+            connection: AsyncMutex::new(None),
+        }
+    }
+
+    pub async fn is_reachable(&self) -> bool {
+        self.connection().await.is_ok()
+    }
+
+    async fn connection(&self) -> BrowseResult<Arc<CdpConnection>> {
+        let mut held = self.connection.lock().await;
+        if let Some(connection) = held.as_ref()
+            && connection.is_alive.load(Ordering::SeqCst)
+        {
+            return Ok(Arc::clone(connection));
+        }
+        let config = HandlerConfig {
+            ignore_https_errors: false,
+            viewport: None,
+            request_timeout: self.settings.command_timeout,
+            ..HandlerConfig::default()
+        };
+        let connecting = Browser::connect_with_config(self.settings.endpoint.clone(), config);
+        let (browser, mut handler) = timeout(self.settings.connect_timeout, connecting)
+            .await
+            .map_err(|_| unavailable("the browser did not answer in time"))?
+            .map_err(|error| unavailable(format!("the browser could not be reached: {error}")))?;
+        let is_alive = Arc::new(AtomicBool::new(true));
+        let alive = Arc::clone(&is_alive);
+        let handler = tokio::spawn(async move {
+            while handler.next().await.is_some() {}
+            alive.store(false, Ordering::SeqCst);
+        });
+        let connection = Arc::new(CdpConnection {
+            browser,
+            is_alive,
+            handler,
+        });
+        *held = Some(Arc::clone(&connection));
+        Ok(connection)
+    }
+}
+
+impl Drop for CdpConnection {
+    fn drop(&mut self) {
+        self.handler.abort();
+    }
+}
+
+#[async_trait]
+impl BrowserEngine for CdpBrowserEngine {
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    async fn open(&self, options: &PageOptions) -> BrowseResult<Box<dyn BrowserPage>> {
+        let connection = self.connection().await?;
+        let mut context_params = CreateBrowserContextParams::builder().dispose_on_detach(true);
+        if let Some(proxy) = &self.settings.proxy {
+            context_params = context_params
+                .proxy_server(proxy.clone())
+                .proxy_bypass_list("<-loopback>");
+        }
+        let context = connection
+            .browser
+            .create_browser_context(context_params.build())
+            .await
+            .map_err(cdp_failure)?;
+        let opened = self.open_in_context(&connection, &context, options).await;
+        match opened {
+            Ok(page) => Ok(page),
+            Err(failure) => {
+                let _ = connection.browser.dispose_browser_context(context).await;
+                Err(failure)
+            }
+        }
+    }
+}
+
+impl CdpBrowserEngine {
+    async fn open_in_context(
+        &self,
+        connection: &Arc<CdpConnection>,
+        context: &BrowserContextId,
+        options: &PageOptions,
+    ) -> BrowseResult<Box<dyn BrowserPage>> {
+        if !options.cookies.is_empty() {
+            let cookies = options
+                .cookies
+                .iter()
+                .map(cookie_param)
+                .collect::<BrowseResult<Vec<_>>>()?;
+            let mut params = SetCookiesParams::new(cookies);
+            params.browser_context_id = Some(context.clone());
+            connection
+                .browser
+                .execute(params)
+                .await
+                .map_err(cdp_failure)?;
+        }
+        let target = CreateTargetParams::builder()
+            .url("about:blank")
+            .browser_context_id(context.clone())
+            .build()
+            .map_err(|error| unavailable(format!("the page could not be described: {error}")))?;
+        let page = connection
+            .browser
+            .new_page(target)
+            .await
+            .map_err(cdp_failure)?;
+        page.execute(SetDeviceMetricsOverrideParams::new(
+            i64::from(options.viewport.width),
+            i64::from(options.viewport.height),
+            1.0,
+            false,
+        ))
+        .await
+        .map_err(cdp_failure)?;
+        if let Some(user_agent) = &self.settings.user_agent {
+            page.execute(SetUserAgentOverrideParams::new(user_agent.clone()))
+                .await
+                .map_err(cdp_failure)?;
+        }
+        page.execute(EnableParams::default())
+            .await
+            .map_err(cdp_failure)?;
+        if !options.headers.is_empty() {
+            let headers: serde_json::Map<String, Value> = options
+                .headers
+                .iter()
+                .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+                .collect();
+            page.execute(SetExtraHttpHeadersParams::new(Headers::new(Value::Object(
+                headers,
+            ))))
+            .await
+            .map_err(cdp_failure)?;
+        }
+        let exchanges = Arc::new(Mutex::new(Vec::new()));
+        let recorder = if options.should_record_exchanges {
+            let mut events = page
+                .event_listener::<EventResponseReceived>()
+                .await
+                .map_err(cdp_failure)?;
+            let recorded = Arc::clone(&exchanges);
+            Some(tokio::spawn(async move {
+                while let Some(event) = events.next().await {
+                    let mut recorded = recorded
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if recorded.len() >= MAX_EXCHANGES {
+                        break;
+                    }
+                    recorded.push(PageExchange {
+                        address: event.response.url.clone(),
+                        method: "GET".to_owned(),
+                        status: u16::try_from(event.response.status).ok(),
+                        resource_kind: event.r#type.as_ref().to_ascii_lowercase(),
+                    });
+                }
+            }))
+        } else {
+            None
+        };
+        Ok(Box::new(CdpBrowserPage {
+            connection: Arc::clone(connection),
+            context: context.clone(),
+            page,
+            timeout: options.timeout,
+            exchanges,
+            recorder,
+            is_closed: AtomicBool::new(false),
+        }))
+    }
+}
+
+impl CdpBrowserPage {
+    async fn call(&self, function: &str, argument: &Value) -> BrowseResult<Value> {
+        let expression = format!(
+            "(async () => {{ const __subject = ({function}); const __argument = {argument}; \
+             return typeof __subject === 'function' ? await __subject(__argument) : await __subject; }})()"
+        );
+        let params = EvaluateParams::builder()
+            .expression(expression)
+            .await_promise(true)
+            .return_by_value(true)
+            .user_gesture(true)
+            .build()
+            .map_err(|error| BrowseFailure::new(BrowseFailureKind::Script, error))?;
+        let result = self
+            .page
+            .evaluate_expression(params)
+            .await
+            .map_err(script_failure)?;
+        Ok(result.value().cloned().unwrap_or(Value::Null))
+    }
+
+    async fn wait_for(&self, selector: &str) -> BrowseResult<()> {
+        let deadline = Instant::now() + self.timeout.min(MAX_WAIT_ACTION);
+        loop {
+            if self.call(VISIBLE_SCRIPT, &json!(selector)).await? == Value::Bool(true) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(BrowseFailure::new(
+                    BrowseFailureKind::ElementNotFound,
+                    format!("no visible element matches {selector}"),
+                ));
+            }
+            sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    async fn settle(&self) {
+        let _ = timeout(
+            Duration::from_secs(4),
+            self.call(SETTLE_SCRIPT, &Value::Null),
+        )
+        .await;
+    }
+}
+
+#[async_trait]
+impl BrowserPage for CdpBrowserPage {
+    async fn goto(&self, address: &WebAddress) -> BrowseResult<u16> {
+        match timeout(self.timeout, self.page.goto(address.as_str())).await {
+            Err(_) => {
+                return Err(BrowseFailure::new(
+                    BrowseFailureKind::Timeout,
+                    format!("{address} did not load in {} ms", self.timeout.as_millis()),
+                ));
+            }
+            Ok(Err(error)) => return Err(navigation_failure(address, &error)),
+            Ok(Ok(_)) => {}
+        }
+        self.settle().await;
+        let status = self
+            .call(STATUS_SCRIPT, &Value::Null)
+            .await
+            .ok()
+            .and_then(|value| value.as_u64());
+        Ok(status
+            .and_then(|status| u16::try_from(status).ok())
+            .filter(|status| *status > 0)
+            .unwrap_or(200))
+    }
+
+    async fn address(&self) -> BrowseResult<Option<WebAddress>> {
+        let current = self.page.url().await.map_err(cdp_failure)?;
+        Ok(current.and_then(|url| WebAddress::new(&url).ok()))
+    }
+
+    async fn content(&self) -> BrowseResult<String> {
+        self.page.content().await.map_err(cdp_failure)
+    }
+
+    async fn evaluate(&self, script: &str, argument: &Value) -> BrowseResult<Value> {
+        self.call(script, argument).await
+    }
+
+    async fn perform(&self, action: &PageAction) -> BrowseResult<()> {
+        match action {
+            PageAction::Click { selector } => {
+                self.wait_for(selector).await?;
+                let element = self
+                    .page
+                    .find_element(selector.clone())
+                    .await
+                    .map_err(cdp_failure)?;
+                element.scroll_into_view().await.map_err(cdp_failure)?;
+                element.click().await.map_err(cdp_failure)?;
+                self.settle().await;
+            }
+            PageAction::Fill { selector, value } | PageAction::Select { selector, value } => {
+                self.wait_for(selector).await?;
+                self.call(FILL_SCRIPT, &json!([selector, value])).await?;
+            }
+            PageAction::Press { key } => {
+                let focused = match self.page.find_element(":focus").await {
+                    Ok(element) => element,
+                    Err(_) => self.page.find_element("body").await.map_err(cdp_failure)?,
+                };
+                focused.press_key(key).await.map_err(|error| {
+                    BrowseFailure::new(
+                        BrowseFailureKind::Script,
+                        format!("the key {key} could not be pressed: {error}"),
+                    )
+                })?;
+                self.settle().await;
+            }
+            PageAction::Hover { selector } => {
+                self.wait_for(selector).await?;
+                let element = self
+                    .page
+                    .find_element(selector.clone())
+                    .await
+                    .map_err(cdp_failure)?;
+                element.scroll_into_view().await.map_err(cdp_failure)?;
+                element.hover().await.map_err(cdp_failure)?;
+            }
+            PageAction::ScrollToBottom => {
+                self.call(SCROLL_SCRIPT, &Value::Null).await?;
+            }
+            PageAction::ScrollTo { selector } => {
+                self.wait_for(selector).await?;
+                let element = self
+                    .page
+                    .find_element(selector.clone())
+                    .await
+                    .map_err(cdp_failure)?;
+                element.scroll_into_view().await.map_err(cdp_failure)?;
+            }
+            PageAction::WaitFor { selector } => self.wait_for(selector).await?,
+            PageAction::Wait { milliseconds } => {
+                sleep(Duration::from_millis(*milliseconds).min(MAX_WAIT_ACTION)).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn screenshot(&self, should_capture_full_page: bool) -> BrowseResult<Bytes> {
+        let params = ScreenshotParams::builder()
+            .full_page(should_capture_full_page)
+            .build();
+        self.page
+            .screenshot(params)
+            .await
+            .map(Bytes::from)
+            .map_err(cdp_failure)
+    }
+
+    async fn accessibility(&self) -> BrowseResult<Value> {
+        let tree = self
+            .page
+            .execute(GetFullAxTreeParams::default())
+            .await
+            .map_err(cdp_failure)?;
+        let text =
+            |value: &Option<chromiumoxide::cdp::browser_protocol::accessibility::AxValue>| {
+                value
+                    .as_ref()
+                    .and_then(|value| value.value.as_ref())
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .filter(|text| !text.is_empty())
+            };
+        let nodes: Vec<Value> = tree
+            .result
+            .nodes
+            .iter()
+            .filter(|node| !node.ignored)
+            .filter_map(|node| {
+                let role = text(&node.role)?;
+                let name = text(&node.name);
+                if name.is_none()
+                    && matches!(
+                        role.as_str(),
+                        "generic" | "none" | "InlineTextBox" | "StaticText"
+                    )
+                {
+                    return None;
+                }
+                Some(json!({ "role": role, "name": name, "value": text(&node.value) }))
+            })
+            .take(MAX_ACCESSIBILITY_NODES)
+            .collect();
+        Ok(Value::Array(nodes))
+    }
+
+    async fn exchanges(&self) -> Vec<PageExchange> {
+        self.exchanges
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    async fn cookies(&self) -> BrowseResult<Vec<BrowserCookie>> {
+        let params = GetCookiesParams::builder()
+            .browser_context_id(self.context.clone())
+            .build();
+        let cookies = self
+            .connection
+            .browser
+            .execute(params)
+            .await
+            .map_err(cdp_failure)?;
+        Ok(cookies
+            .result
+            .cookies
+            .iter()
+            .map(|cookie| BrowserCookie {
+                name: cookie.name.clone(),
+                value: cookie.value.clone(),
+                domain: cookie.domain.clone(),
+                path: cookie.path.clone(),
+                expires: (!cookie.session && cookie.expires > 0.0).then_some(cookie.expires as i64),
+                http_only: cookie.http_only,
+                secure: cookie.secure,
+                same_site: cookie
+                    .same_site
+                    .as_ref()
+                    .map(|same_site| same_site.as_ref().to_owned()),
+            })
+            .collect())
+    }
+
+    async fn close(&self) -> BrowseResult<()> {
+        if self.is_closed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        if let Some(recorder) = &self.recorder {
+            recorder.abort();
+        }
+        let closed = self.page.clone().close().await;
+        let disposed = self
+            .connection
+            .browser
+            .dispose_browser_context(self.context.clone())
+            .await;
+        closed.and(disposed).map_err(cdp_failure)
+    }
+}
+
+impl Drop for CdpBrowserPage {
+    fn drop(&mut self) {
+        if let Some(recorder) = &self.recorder {
+            recorder.abort();
+        }
+        if self.is_closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let connection = Arc::clone(&self.connection);
+        let context = self.context.clone();
+        let page = self.page.clone();
+        tokio::spawn(async move {
+            let _ = page.close().await;
+            let _ = connection.browser.dispose_browser_context(context).await;
+        });
+    }
+}
+
+fn cookie_param(cookie: &BrowserCookie) -> BrowseResult<CookieParam> {
+    let mut document = json!({
+        "name": cookie.name,
+        "value": cookie.value,
+        "domain": cookie.domain,
+        "path": cookie.path,
+        "secure": cookie.secure,
+        "httpOnly": cookie.http_only,
+    });
+    if let Some(expires) = cookie.expires.filter(|expires| *expires > 0) {
+        document["expires"] = json!(expires);
+    }
+    if let Some(same_site) = cookie
+        .same_site
+        .as_deref()
+        .filter(|same_site| matches!(*same_site, "Strict" | "Lax" | "None"))
+    {
+        document["sameSite"] = json!(same_site);
+    }
+    serde_json::from_value(document).map_err(|_| {
+        unavailable(format!(
+            "the cookie {} cannot be given to the browser",
+            cookie.name
+        ))
+    })
+}
+
+fn unavailable(detail: impl Into<String>) -> BrowseFailure {
+    BrowseFailure::new(BrowseFailureKind::Unavailable, detail)
+}
+
+fn cdp_failure(error: CdpError) -> BrowseFailure {
+    match error {
+        CdpError::Timeout => BrowseFailure::new(
+            BrowseFailureKind::Timeout,
+            "the browser did not answer in time",
+        ),
+        CdpError::JavascriptException(details) => {
+            BrowseFailure::new(BrowseFailureKind::Script, exception_text(&details))
+        }
+        CdpError::NotFound => {
+            BrowseFailure::new(BrowseFailureKind::ElementNotFound, "the element is gone")
+        }
+        other => BrowseFailure::new(
+            BrowseFailureKind::Unavailable,
+            format!("the browser failed: {other}"),
+        ),
+    }
+}
+
+fn script_failure(error: CdpError) -> BrowseFailure {
+    match error {
+        CdpError::JavascriptException(details) => {
+            BrowseFailure::new(BrowseFailureKind::Script, exception_text(&details))
+        }
+        CdpError::Timeout => BrowseFailure::new(
+            BrowseFailureKind::Timeout,
+            "the script did not finish in time",
+        ),
+        other => BrowseFailure::new(BrowseFailureKind::Script, other.to_string()),
+    }
+}
+
+fn exception_text(details: &chromiumoxide::cdp::js_protocol::runtime::ExceptionDetails) -> String {
+    details
+        .exception
+        .as_ref()
+        .and_then(|exception| exception.description.clone())
+        .unwrap_or_else(|| details.text.clone())
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn navigation_failure(address: &WebAddress, error: &CdpError) -> BrowseFailure {
+    let text = error.to_string();
+    if text.contains("ERR_TUNNEL_CONNECTION_FAILED") || text.contains("ERR_PROXY") {
+        return BrowseFailure::new(
+            BrowseFailureKind::BlockedAddress,
+            format!("{} was refused by the destination policy", address.host()),
+        );
+    }
+    if matches!(error, CdpError::Timeout) {
+        return BrowseFailure::new(
+            BrowseFailureKind::Timeout,
+            format!("{address} did not load in time"),
+        );
+    }
+    BrowseFailure::new(
+        BrowseFailureKind::Navigation,
+        format!("{address} could not be loaded: {text}"),
+    )
+}

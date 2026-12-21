@@ -1,0 +1,277 @@
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::http::HeaderMap;
+use axum::response::Html;
+use axum::routing::get;
+use serde_json::{Value, json};
+use testcontainers::core::{IntoContainerPort, WaitFor};
+use testcontainers::runners::AsyncRunner;
+use testcontainers::{ContainerAsync, GenericImage};
+use tokio::net::TcpListener;
+use xplory_address::WebAddress;
+
+use crate::browsing::contract::{PageAction, Viewport};
+use crate::browsing::domain::{
+    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
+    DestinationGuard, PageOptions,
+};
+
+use super::{CdpBrowserEngine, CdpSettings, PolicyForwardProxy};
+
+const IMAGE: &str = "docker.io/chromedp/headless-shell";
+const TAG: &str = "162.0.8222.0";
+const APP: &str = r#"<!doctype html><html><head><title>Shop</title></head><body>
+<h1 id="title">Loading</h1>
+<input id="q" placeholder="Search">
+<button id="go" onclick="document.getElementById('out').textContent = 'searched ' + document.getElementById('q').value">Go</button>
+<p id="out"></p>
+<img src="/pixel.png">
+<script>
+  setTimeout(() => { document.getElementById('title').textContent = 'Ready ' + document.cookie; }, 150);
+  setTimeout(() => { const late = document.createElement('div'); late.id = 'late'; late.textContent = 'late content'; document.body.appendChild(late); }, 600);
+  fetch('http://internal.test:9/secret').then(() => document.body.dataset.leak = 'yes').catch(() => document.body.dataset.leak = 'no');
+</script></body></html>"#;
+
+struct TestSiteGuard {
+    origin_port: u16,
+}
+
+#[async_trait]
+impl DestinationGuard for TestSiteGuard {
+    async fn admit_connection(&self, host: &str, port: u16) -> BrowseResult<Vec<IpAddr>> {
+        if host == "site.test" && port == self.origin_port {
+            return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        }
+        Err(BrowseFailure::new(
+            BrowseFailureKind::BlockedAddress,
+            format!("{host} is not public"),
+        ))
+    }
+
+    async fn admit_navigation(
+        &self,
+        _address: &WebAddress,
+        _should_obey_robots: bool,
+    ) -> BrowseResult<()> {
+        Ok(())
+    }
+}
+
+struct Stage {
+    engine: CdpBrowserEngine,
+    origin_port: u16,
+    _proxy: PolicyForwardProxy,
+    _container: ContainerAsync<GenericImage>,
+}
+
+async fn app(headers: HeaderMap) -> Html<String> {
+    let extra = headers
+        .get("x-extra")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("none");
+    Html(APP.replace("</body>", &format!("<p id=\"extra\">{extra}</p></body>")))
+}
+
+async fn stage() -> Stage {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_port = listener.local_addr().unwrap().port();
+    let router = Router::new()
+        .route("/", get(app))
+        .route("/pixel.png", get(|| async { "" }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let proxy = PolicyForwardProxy::start(
+        "0.0.0.0:0".parse().unwrap(),
+        Arc::new(TestSiteGuard { origin_port }),
+    )
+    .await
+    .unwrap();
+    let container = GenericImage::new(IMAGE, TAG)
+        .with_exposed_port(9222.tcp())
+        .with_wait_for(WaitFor::seconds(2))
+        .start()
+        .await
+        .expect("the Chromium test container starts");
+    let port = container.get_host_port_ipv4(9222).await.unwrap();
+    let engine = CdpBrowserEngine::new(CdpSettings {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        proxy: Some(format!(
+            "http://host.containers.internal:{}",
+            proxy.local_address().port()
+        )),
+        user_agent: Some("xplory-test/1.0".to_owned()),
+        connect_timeout: Duration::from_secs(20),
+        command_timeout: Duration::from_secs(20),
+    });
+    for _ in 0..40 {
+        if engine.is_reachable().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Stage {
+        engine,
+        origin_port,
+        _proxy: proxy,
+        _container: container,
+    }
+}
+
+fn options(cookies: Vec<BrowserCookie>, should_record_exchanges: bool) -> PageOptions {
+    PageOptions {
+        viewport: Viewport {
+            width: 900,
+            height: 600,
+        },
+        timeout: Duration::from_secs(20),
+        headers: vec![("x-extra".to_owned(), "from-xplory".to_owned())],
+        cookies,
+        should_record_exchanges,
+    }
+}
+
+async fn text_of(page: &dyn BrowserPage, selector: &str) -> Value {
+    page.evaluate(
+        "(selector) => document.querySelector(selector).textContent",
+        &json!(selector),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
+    let stage = stage().await;
+    let home = WebAddress::new(&format!("http://site.test:{}/", stage.origin_port)).unwrap();
+    let cookie = BrowserCookie {
+        name: "member".to_owned(),
+        value: "yes".to_owned(),
+        domain: "site.test".to_owned(),
+        path: "/".to_owned(),
+        expires: None,
+        http_only: false,
+        secure: false,
+        same_site: Some("Lax".to_owned()),
+    };
+    let page = stage
+        .engine
+        .open(&options(vec![cookie], true))
+        .await
+        .unwrap();
+
+    assert_eq!(page.goto(&home).await.unwrap(), 200);
+    assert_eq!(page.address().await.unwrap().unwrap(), home);
+    assert_eq!(text_of(&*page, "#title").await, json!("Ready member=yes"));
+    assert_eq!(text_of(&*page, "#extra").await, json!("from-xplory"));
+    assert_eq!(
+        page.evaluate("() => navigator.userAgent", &Value::Null)
+            .await
+            .unwrap(),
+        json!("xplory-test/1.0")
+    );
+    assert_eq!(
+        page.evaluate("() => [innerWidth, innerHeight]", &Value::Null)
+            .await
+            .unwrap(),
+        json!([900, 600])
+    );
+
+    page.perform(&PageAction::WaitFor {
+        selector: "#late".to_owned(),
+    })
+    .await
+    .unwrap();
+    page.perform(&PageAction::Fill {
+        selector: "#q".to_owned(),
+        value: "nova".to_owned(),
+    })
+    .await
+    .unwrap();
+    page.perform(&PageAction::Click {
+        selector: "#go".to_owned(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(text_of(&*page, "#out").await, json!("searched nova"));
+    assert!(page.content().await.unwrap().contains("late content"));
+
+    assert_eq!(
+        page.evaluate("() => document.body.dataset.leak", &Value::Null)
+            .await
+            .unwrap(),
+        json!("no")
+    );
+    let missing = page
+        .perform(&PageAction::Click {
+            selector: "#nothing".to_owned(),
+        })
+        .await;
+    let thrown = page
+        .evaluate("() => { throw new Error('boom'); }", &Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(thrown.kind(), BrowseFailureKind::Script);
+    assert!(thrown.detail().contains("boom"), "{thrown}");
+    assert_eq!(
+        page.evaluate(
+            "async (n) => { await new Promise((r) => setTimeout(r, 20)); return n * 2; }",
+            &json!(21)
+        )
+        .await
+        .unwrap(),
+        json!(42)
+    );
+
+    let screenshot = page.screenshot(true).await.unwrap();
+    assert_eq!(&screenshot[..8], b"\x89PNG\r\n\x1a\n");
+    let tree = page.accessibility().await.unwrap();
+    assert!(
+        tree.as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["role"] == "button" && node["name"] == "Go")
+    );
+    let exchanges = page.exchanges().await;
+    assert!(
+        exchanges
+            .iter()
+            .any(|exchange| exchange.address == home.as_str() && exchange.status == Some(200))
+    );
+    assert!(
+        exchanges
+            .iter()
+            .any(|exchange| exchange.address.ends_with("/pixel.png"))
+    );
+    let cookies = page.cookies().await.unwrap();
+    assert!(
+        cookies
+            .iter()
+            .any(|cookie| cookie.name == "member" && cookie.value == "yes")
+    );
+
+    let private = WebAddress::new("http://internal.test:9/").unwrap();
+    let outcome = page.goto(&private).await;
+    assert!(
+        matches!(outcome, Ok(403)) || outcome.is_err(),
+        "a private address must not load: {outcome:?}"
+    );
+    assert!(!page.content().await.unwrap_or_default().contains("secret"));
+    page.close().await.unwrap();
+    page.close().await.unwrap();
+
+    let fresh = stage
+        .engine
+        .open(&options(Vec::new(), false))
+        .await
+        .unwrap();
+    fresh.goto(&home).await.unwrap();
+    assert_eq!(text_of(&*fresh, "#title").await, json!("Ready "));
+    fresh.close().await.unwrap();
+    assert_eq!(
+        missing.unwrap_err().kind(),
+        BrowseFailureKind::ElementNotFound
+    );
+}
