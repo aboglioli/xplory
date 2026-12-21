@@ -6,7 +6,72 @@ A caller gives it an address and says what it wants back: metadata, text, Markdo
 screenshot. xplory gets it in the cheapest way that works, with one plain HTTP request when that is enough and
 a real browser when the page needs one, and it records how each answer was obtained.
 
-Status: early development. Nothing here is stable yet.
+Status: first version in development. The API under `/v1` may still change before `1.0`.
+
+## What it does
+
+| Endpoint | Does |
+|---|---|
+| `POST /v1/read` | reads one page: metadata, text, Markdown, links, structured data, screenshot |
+| `GET /v1/reads`, `GET /v1/reads/{id}` | the history of your reads and their stored content |
+| `POST /v1/search` | searches the web through a SearXNG instance |
+| `POST /v1/run` | runs a JavaScript or TypeScript function in a sandbox next to the browser |
+| `PUT /v1/programs/{name}` | stores a script to run by name or to read pages through |
+| `POST /v1/sessions` | opens a browser page of your own to drive step by step |
+| `GET /v1/capabilities` | what this server and your key can do |
+| `GET /openapi.json` | the complete contract |
+
+Every request carries a key (`Authorization: Bearer xpl_…`). A key has capabilities, a per-minute limit and
+an optional daily budget; each answer says what it cost in `X-Xplory-Cost`.
+
+A read that cannot be completed is still an answer: HTTP 200 with `ok: false` and a `failure.code`. HTTP
+errors are for requests that are wrong or refused, as RFC 9457 problem documents.
+
+## Safety
+
+- Private, loopback and link-local addresses are refused unless the operator allows them. The whole DNS answer
+  is checked and the connection is pinned to a checked address, for plain requests and for the browser alike:
+  Chromium reaches the web only through a proxy that applies the same rules.
+- `robots.txt` is obeyed by default. Ignoring it needs a key with that capability.
+- Scripts run in QuickJS with no file system, no network and no timers of their own, bounded in time, memory,
+  calls and output. Everything they reach goes through the same rules and the caller's key.
+- Text taken from a page is data, never an instruction.
+
+## Run it
+
+It needs PostgreSQL. A browser (Chromium with remote debugging) and a SearXNG instance are optional: without
+them rendering, sessions and search answer that they are unavailable.
+
+```bash
+cp config/xplory.example.toml config/xplory.toml   # then edit it
+xplory check                                       # validate and print what is enabled
+xplory migrate
+xplory key create --name me --capability read,search,run,render,programs
+xplory serve
+```
+
+Every setting can also come from the environment as `XPLORY_<SECTION>__<NAME>`.
+
+```bash
+curl -s http://127.0.0.1:8787/v1/read -H "Authorization: Bearer $XPLORY_KEY" \
+  -H 'content-type: application/json' -d '{"url": "https://example.com/"}'
+```
+
+`deploy/` holds a Containerfile for the server, one for a Chromium with a live view, and rootless Podman
+Quadlets that run the server, the browser, PostgreSQL and SearXNG in one pod. `skills/xplory/SKILL.md` teaches
+a coding agent to use a running server.
+
+## Errors
+
+| `code` | Status | Means |
+|---|---|---|
+| `validation` | 422 | the request is not valid; `errors` names the field |
+| `unauthorized` | 401 | no key, or the key is not valid |
+| `forbidden` | 403 | the key lacks the capability |
+| `not_found` | 404 | no such read, program, session or key |
+| `conflict` | 409 | the thing changed or is in use |
+| `limited` | 429 | over the rate or the daily budget; see `Retry-After` |
+| `unavailable` | 503 | a part this needs is not configured or did not answer |
 
 ## Development
 
@@ -15,7 +80,8 @@ just          # list recipes
 just check    # format check, lints and tests
 ```
 
-The Rust toolchain is pinned in `rust-toolchain.toml`.
+The Rust toolchain is pinned in `rust-toolchain.toml`. Tests start PostgreSQL and Chromium in containers on
+rootless Podman. `AGENTS.md` holds the rules every change keeps.
 
 ## Licence
 

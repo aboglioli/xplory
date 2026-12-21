@@ -20,4 +20,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v3
       - run: systemctl --user start podman.socket
+      - run: just pull-test-images
       - run: just check

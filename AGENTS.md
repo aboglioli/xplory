@@ -14,6 +14,17 @@ change keeps. It is for people and for coding agents alike.
 Inside `crates/xplory/src` each bounded context is a module with four parts: `contract` (ids, event payloads,
 DTOs others may use), `domain`, `application` and `infrastructure`.
 
+| Context | Owns |
+|---|---|
+| `access` | keys, capabilities, request limits and the daily cost ledger |
+| `reading` | the destination policy, fetching, extraction, the read plan, the history of reads |
+| `search` | web search |
+| `browsing` | browser pages, sessions and cookie profiles |
+| `scripting` | the script sandbox and stored programs |
+
+`kernel` holds errors, the clock and ids; `event_log` and `postgres` hold the storage both share; `service.rs`
+is the one place that chooses implementations and builds every context from settings.
+
 ## Architecture rules
 
 - **The domain owns every rule.** Application orchestrates, infrastructure knows every mechanism, the API
@@ -26,7 +37,24 @@ DTOs others may use), `domain`, `application` and `infrastructure`.
   A port is small: one to three methods, each a domain verb.
 - **Every state change is an event,** appended in the same transaction as the state.
 - **One use case per file,** one `execute` method, dependencies injected in `new` as `Arc<dyn Port>`.
-- **Contexts are peers.** A context never imports another context's `domain` or `infrastructure`.
+- **Contexts are peers.** A context never imports another context's `domain` or `infrastructure`. It reaches
+  another context through a port of its own, implemented by a `Local*` adapter in its `infrastructure`; those
+  files and `service.rs` are the only places that name another context's facade or application.
+- **A repository saves in one transaction:** the state row, its version check and its events together. There
+  is no unit of work across repositories.
+
+## Known exceptions
+
+- Retention removes expired reads and their stored content without recording events: it is housekeeping, not
+  a change a consumer could act on.
+- The daily cost ledger and the request limiter are counters, not aggregates, and record no events. The
+  limiter lives in the memory of one process.
+- `reading` publishes `DestinationAdmission` and `browsing` consumes it, while `reading` renders through
+  `browsing`'s facade: the two depend on each other's `contract`, never on anything deeper.
+- In a browser, `robots.txt` is checked for the address a read or a `goto` names, not for what the page loads
+  or navigates to afterwards; the destination policy still applies to every connection.
+- A run of a script is not recorded in the history; the reads it makes are.
+- A read through a program costs the fixed program cost, whatever the program reads.
 
 ## Naming
 
