@@ -27,13 +27,14 @@ use crate::reading::application::{
     AdmitDestination, ReadPageDeps, ReadSettings, ReadingApplication,
 };
 use crate::reading::domain::{
-    BodyStore, DestinationPolicy, DocumentFetcher, HostResolver, PageRenderer, ReadRecordRepository,
+    BodyStore, DestinationPolicy, DocumentFetcher, HostResolver, PageRenderer,
+    ReadRecordRepository, SiteMetadataResolver,
 };
 use crate::reading::infrastructure::{
     DisabledPageRenderer, DiskBodyStore, EncodingDocumentDecoder, FetchSettings,
     HtmlDocumentExtractor, LocalPageRenderer, LocalProgramReader, MemoryBodyStore,
-    MemoryReadRecordRepository, ReqwestDocumentFetcher, Sha256RequestFingerprinter,
-    TokioHostResolver,
+    MemoryReadRecordRepository, OembedProvider, OembedSiteMetadataResolver, ReqwestDocumentFetcher,
+    Sha256RequestFingerprinter, TokioHostResolver,
 };
 use crate::scripting::application::{
     ScriptingApplication, ScriptingApplicationDeps, ScriptingSettings,
@@ -80,6 +81,7 @@ pub struct XplorySettings {
     pub fetch: FetchSettings,
     pub read: ReadSettings,
     pub retention: Duration,
+    pub should_ask_sites_for_metadata: bool,
     pub search: Option<SearchSettings>,
     pub browser: Option<BrowserSettings>,
     pub browsing: BrowsingSettings,
@@ -118,6 +120,7 @@ impl Default for XplorySettings {
             fetch: FetchSettings::default(),
             read: ReadSettings::default(),
             retention: Duration::from_secs(30 * 24 * 3600),
+            should_ask_sites_for_metadata: true,
             search: None,
             browser: None,
             browsing: BrowsingSettings::default(),
@@ -209,12 +212,12 @@ impl Xplory {
         let program_reader = Arc::new(LocalProgramReader::new());
         let reading = Arc::new(ReadingApplication::new(
             ReadPageDeps {
-                fetcher,
+                fetcher: Arc::clone(&fetcher),
                 decoder: Arc::new(EncodingDocumentDecoder),
                 extractor: Arc::new(HtmlDocumentExtractor),
                 renderer,
                 programs: Arc::clone(&program_reader) as _,
-                site_resolvers: Vec::new(),
+                site_resolvers: site_resolvers(settings.should_ask_sites_for_metadata, &fetcher),
                 records: stores.records,
                 bodies,
                 fingerprinter: Arc::new(Sha256RequestFingerprinter),
@@ -350,6 +353,19 @@ impl Stores {
             "this build has no PostgreSQL support",
         ))
     }
+}
+
+fn site_resolvers(
+    is_enabled: bool,
+    fetcher: &Arc<dyn DocumentFetcher>,
+) -> Vec<Arc<dyn SiteMetadataResolver>> {
+    if !is_enabled {
+        return Vec::new();
+    }
+    vec![Arc::new(OembedSiteMetadataResolver::new(
+        Arc::clone(fetcher),
+        OembedProvider::well_known(),
+    ))]
 }
 
 #[cfg(feature = "browser")]

@@ -85,6 +85,7 @@ pub(crate) struct FetchConfig {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ReadConfig {
     pub(crate) cache_seconds: u64,
+    pub(crate) ask_sites_for_metadata: bool,
     pub(crate) max_part_chars: usize,
     pub(crate) history_page_size: usize,
 }
@@ -245,6 +246,7 @@ impl Config {
             fetch,
             read,
             retention: Duration::from_secs(self.storage.retention_days.max(1) * 24 * 3600),
+            should_ask_sites_for_metadata: self.read.ask_sites_for_metadata,
             search: match &self.search {
                 Some(search) => Some(SearchSettings {
                     searxng_address: search.searxng_url.clone(),
@@ -313,6 +315,7 @@ impl Default for ReadConfig {
     fn default() -> Self {
         Self {
             cache_seconds: 300,
+            ask_sites_for_metadata: true,
             max_part_chars: 200_000,
             history_page_size: 50,
         }

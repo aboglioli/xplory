@@ -9,6 +9,7 @@ mod local_program_reader;
 mod memory_body_store;
 mod memory_host_resolver;
 mod memory_read_record_repository;
+mod oembed_site_metadata_resolver;
 #[cfg(feature = "postgres")]
 mod postgres_read_record_repository;
 mod reqwest_document_fetcher;
@@ -30,6 +31,7 @@ pub use local_program_reader::LocalProgramReader;
 pub use memory_body_store::MemoryBodyStore;
 pub use memory_host_resolver::MemoryHostResolver;
 pub use memory_read_record_repository::MemoryReadRecordRepository;
+pub use oembed_site_metadata_resolver::{OembedProvider, OembedSiteMetadataResolver};
 #[cfg(feature = "postgres")]
 pub use postgres_read_record_repository::PostgresReadRecordRepository;
 pub use reqwest_document_fetcher::ReqwestDocumentFetcher;
