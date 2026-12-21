@@ -294,6 +294,20 @@ impl DocumentFetcher for ReqwestDocumentFetcher {
             )),
         }
     }
+
+    async fn admit(&self, address: &WebAddress, robots: RobotsRule) -> FetchResult<()> {
+        self.policy.admit(address)?;
+        if robots == RobotsRule::Ignore || !self.settings.should_respect_robots {
+            return Ok(());
+        }
+        match timeout(self.settings.timeout, self.ensure_robots_allow(address)).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(ReadFailure::new(
+                FailureCode::RobotsDisallowed,
+                format!("robots.txt of {} did not answer in time", address.host()),
+            )),
+        }
+    }
 }
 
 fn redirect_target(response: &Response) -> Option<String> {

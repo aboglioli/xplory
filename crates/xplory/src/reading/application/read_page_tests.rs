@@ -64,6 +64,14 @@ impl DocumentFetcher for ScriptedFetcher {
             is_truncated: false,
         })
     }
+
+    async fn admit(
+        &self,
+        _address: &xplory_address::WebAddress,
+        _robots: crate::reading::domain::RobotsRule,
+    ) -> std::result::Result<(), ReadFailure> {
+        Ok(())
+    }
 }
 
 #[async_trait]

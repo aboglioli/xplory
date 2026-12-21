@@ -14,6 +14,11 @@ pub trait DocumentFetcher: Send + Sync {
         &self,
         request: &DocumentRequest,
     ) -> std::result::Result<FetchedDocument, ReadFailure>;
+    async fn admit(
+        &self,
+        address: &WebAddress,
+        robots: RobotsRule,
+    ) -> std::result::Result<(), ReadFailure>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,3 +1,4 @@
+mod admit_destination;
 mod expire_reads;
 mod get_read;
 mod read_dto;
@@ -10,6 +11,7 @@ mod read_page_tests;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use admit_destination::AdmitDestination;
 pub use expire_reads::ExpireReads;
 pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
 pub use read_dto::{FailureDto, ReadContentDto, ReadDto, ResponseDto, ScreenshotDto, TraceStepDto};
