@@ -1,0 +1,627 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::response::Html;
+use axum::routing::get;
+use reqwest::{Client, Method, Response, StatusCode};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use xplory::access::application::IssueKeyCommand;
+use xplory::access::contract::Cost;
+use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
+use xplory::{Xplory, XplorySettings};
+
+use super::{ApiState, Metrics, router};
+
+const ARTICLE: &str = r#"<!doctype html><html lang="en"><head><title>Nova headphones</title>
+<meta name="description" content="Wireless headphones with a long battery">
+<script type="application/ld+json">{"@type":"Product","name":"Nova","offers":{"price":"120","priceCurrency":"USD"}}</script>
+</head><body><article><h1>Nova headphones</h1>
+<p>The Nova headphones last thirty hours on one charge and fold flat for travel, which makes them a good companion.</p>
+<p>They cost one hundred and twenty dollars and ship in two colours. <a href="/specs">Full specifications</a></p>
+</article></body></html>"#;
+
+struct Server {
+    api: String,
+    site: String,
+    client: Client,
+    xplory: Arc<Xplory>,
+}
+
+impl Server {
+    async fn start(is_auth_required: bool) -> Self {
+        let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site_port = site.local_addr().unwrap().port();
+        let pages = Router::new().route("/nova", get(|| async { Html(ARTICLE) }));
+        tokio::spawn(async move { axum::serve(site, pages).await.unwrap() });
+
+        let mut settings = XplorySettings {
+            policy: DestinationPolicy::new(
+                vec![PrivateAllowance::new("127.0.0.1/32").unwrap()],
+                vec![site_port],
+            )
+            .unwrap(),
+            ..XplorySettings::default()
+        };
+        settings.fetch.per_host_pause = Duration::ZERO;
+        let xplory = Arc::new(Xplory::start(settings).await.unwrap());
+        let state = ApiState {
+            xplory: Arc::clone(&xplory),
+            is_auth_required,
+            request_timeout: Duration::from_secs(30),
+            session_cost: Cost::new(5),
+            metrics: Arc::new(Metrics::default()),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, router(state, 64 * 1024))
+                .await
+                .unwrap()
+        });
+        Self {
+            api,
+            site: format!("http://127.0.0.1:{site_port}"),
+            client: Client::new(),
+            xplory,
+        }
+    }
+
+    async fn key(
+        &self,
+        capabilities: &[&str],
+        requests_per_minute: u32,
+        daily_cost: u64,
+    ) -> String {
+        self.xplory
+            .access
+            .issue_key
+            .execute(IssueKeyCommand {
+                name: "tests".to_owned(),
+                capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
+                profiles: Vec::new(),
+                requests_per_minute,
+                concurrent_requests: 4,
+                daily_cost,
+                expires_at: None,
+            })
+            .await
+            .unwrap()
+            .token
+    }
+
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        key: Option<&str>,
+        body: Option<Value>,
+    ) -> Response {
+        let mut request = self.client.request(method, format!("{}{path}", self.api));
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        request.send().await.unwrap()
+    }
+
+    async fn post(&self, path: &str, key: &str, body: Value) -> (StatusCode, Value) {
+        let response = self.call(Method::POST, path, Some(key), Some(body)).await;
+        (response.status(), response.json().await.unwrap())
+    }
+
+    async fn get(&self, path: &str, key: &str) -> (StatusCode, Value) {
+        let response = self.call(Method::GET, path, Some(key), None).await;
+        (response.status(), response.json().await.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_request_without_a_valid_key_is_refused_as_a_problem() {
+    let server = Server::start(true).await;
+    for key in [
+        None,
+        Some("nonsense"),
+        Some("xpl_aaaa1111_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+    ] {
+        let response = server
+            .call(Method::GET, "/v1/capabilities", key, None)
+            .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/problem+json"
+        );
+        assert!(
+            response.headers()["www-authenticate"]
+                .to_str()
+                .unwrap()
+                .starts_with("Bearer")
+        );
+        assert!(response.headers().contains_key("x-request-id"));
+        let problem: Value = response.json().await.unwrap();
+        assert_eq!(problem["code"], "unauthorized");
+        assert_eq!(problem["status"], 401);
+    }
+    assert_eq!(
+        server
+            .call(Method::GET, "/livez", None, None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        server
+            .call(Method::GET, "/readyz", None, None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read"], 60, 0).await;
+    let url = format!("{}/nova", server.site);
+    let body = json!({ "url": url, "want": ["metadata", "markdown", "links", "structured"] });
+
+    let response = server
+        .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-xplory-cost"], "1");
+    assert_eq!(response.headers()["ratelimit-limit"], "60");
+    assert_eq!(response.headers()["ratelimit-remaining"], "59");
+    let read: Value = response.json().await.unwrap();
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["via"], "http");
+    assert_eq!(
+        read["content"]["metadata"]["title"]["value"],
+        "Nova headphones"
+    );
+    assert!(
+        read["content"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("thirty hours")
+    );
+    assert!(read["content"]["links"].to_string().contains("/specs"));
+    assert!(
+        read["content"]["structured"]
+            .to_string()
+            .contains("priceCurrency")
+    );
+
+    let (_, again) = server.post("/v1/read", &key, body).await;
+    assert_eq!(again["cached"], true);
+    assert_eq!(again["cost"], 0);
+
+    let (status, history) = server.get("/v1/reads?limit=10", &key).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    let (status, stored) = server
+        .get(&format!("/v1/reads/{}", read["id"].as_str().unwrap()), &key)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        stored["content"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("thirty hours")
+    );
+
+    let other = server.key(&["read"], 60, 0).await;
+    let (status, _) = server
+        .get(
+            &format!("/v1/reads/{}", read["id"].as_str().unwrap()),
+            &other,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, theirs) = server.get("/v1/reads", &other).await;
+    assert!(theirs.as_array().unwrap().is_empty());
+    let (status, _) = server.get("/v1/reads?all=true", &other).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_page_that_cannot_be_read_is_an_answer_and_a_bad_request_is_a_problem() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read"], 60, 0).await;
+    for (url, code) in [
+        ("http://10.0.0.1/", "blocked_address"),
+        ("http://127.0.0.1:1/", "blocked_address"),
+        (
+            "http://169.254.169.254/latest/meta-data/",
+            "blocked_address",
+        ),
+    ] {
+        let (status, read) = server.post("/v1/read", &key, json!({ "url": url })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(read["ok"], false, "{read}");
+        assert_eq!(read["failure"]["code"], code, "{read}");
+    }
+    let (status, missing) = server
+        .post(
+            "/v1/read",
+            &key,
+            json!({ "url": format!("{}/nothing", server.site) }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(missing["failure"]["code"], "http_error");
+
+    for body in [
+        json!({ "url": "not a url" }),
+        json!({ "url": "https://example.com/", "want": ["everything"] }),
+        json!({ "url": "https://example.com/", "surprise": true }),
+        json!({ "url": "https://example.com/", "via": "browser" }),
+        json!({ "url": "https://example.com/", "ignore_robots": true }),
+    ] {
+        let response = server
+            .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
+            .await;
+        let status = response.status();
+        assert!(
+            status == StatusCode::UNPROCESSABLE_ENTITY || status == StatusCode::FORBIDDEN,
+            "{body} answered {status}"
+        );
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/problem+json"
+        );
+    }
+    let unknown = server
+        .call(Method::GET, "/v1/nothing", Some(&key), None)
+        .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unknown.json::<Value>().await.unwrap()["code"], "not_found");
+}
+
+#[tokio::test]
+async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "run", "programs"], 120, 0).await;
+    let url = format!("{}/nova", server.site);
+    let source = "async (xplory: Xplory, input: { url: string }) => {\n  const page = await xplory.read(input.url, { want: ['metadata', 'structured'] });\n  const refused = await xplory.read('http://10.0.0.1/');\n  console.log('read', page.ok, refused.failure.code);\n  return { title: page.content.metadata.title.value, refused: refused.failure.code };\n}";
+
+    let response = server
+        .call(
+            Method::POST,
+            "/v1/run",
+            Some(&key),
+            Some(json!({ "source": source, "input": { "url": url } })),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cost: u64 = response.headers()["x-xplory-cost"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let run: Value = response.json().await.unwrap();
+    assert_eq!(run["ok"], true, "{run}");
+    assert_eq!(
+        run["value"],
+        json!({ "title": "Nova headphones", "refused": "blocked_address" })
+    );
+    assert_eq!(run["logs"], json!(["read true blocked_address"]));
+    assert_eq!(run["calls"], 2);
+    assert!(
+        cost >= 2,
+        "a run costs itself plus what it read, got {cost}"
+    );
+
+    let (_, thrown) = server
+        .post(
+            "/v1/run",
+            &key,
+            json!({ "source": "() => { throw new Error('boom') }" }),
+        )
+        .await;
+    assert_eq!(
+        thrown["failure"],
+        json!({ "code": "script_threw", "detail": "boom" })
+    );
+    let (_, broken) = server
+        .post("/v1/run", &key, json!({ "source": "async ( => {" }))
+        .await;
+    assert_eq!(broken["failure"]["code"], "syntax_error");
+
+    let saved = server
+        .call(
+            Method::PUT,
+            "/v1/programs/product-title",
+            Some(&key),
+            Some(json!({ "description": "The title of a product page", "source": source })),
+        )
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved: Value = saved.json().await.unwrap();
+    let (_, listed) = server.get("/v1/programs", &key).await;
+    assert_eq!(listed[0]["name"], "product-title");
+    assert_eq!(listed[0]["version"], saved["version"]);
+
+    let (_, by_name) = server
+        .post(
+            "/v1/run",
+            &key,
+            json!({ "program": "product-title", "input": { "url": url } }),
+        )
+        .await;
+    assert_eq!(by_name["value"]["title"], "Nova headphones");
+    assert_eq!(by_name["program"]["version"], saved["version"]);
+
+    let (_, through) = server
+        .post(
+            "/v1/read",
+            &key,
+            json!({ "url": url, "via": "program:product-title" }),
+        )
+        .await;
+    assert_eq!(through["ok"], true, "{through}");
+    assert_eq!(through["content"]["program"]["title"], "Nova headphones");
+
+    let api = server.call(Method::GET, "/v1/api", Some(&key), None).await;
+    assert!(api.text().await.unwrap().contains("interface Xplory"));
+
+    let removed = server
+        .call(
+            Method::DELETE,
+            "/v1/programs/product-title",
+            Some(&key),
+            None,
+        )
+        .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let (status, _) = server
+        .post("/v1/run", &key, json!({ "program": "product-title" }))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let reader = server.key(&["read"], 60, 0).await;
+    let (status, _) = server
+        .post("/v1/run", &reader, json!({ "source": "() => 1" }))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn limits_and_budgets_answer_too_many_requests() {
+    let server = Server::start(true).await;
+    let url = format!("{}/nova", server.site);
+    let hurried = server.key(&["read"], 2, 0).await;
+    for _ in 0..2 {
+        let response = server
+            .call(Method::GET, "/v1/capabilities", Some(&hurried), None)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let limited = server
+        .call(Method::GET, "/v1/capabilities", Some(&hurried), None)
+        .await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        limited.headers()["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            >= 1
+    );
+    assert_eq!(limited.json::<Value>().await.unwrap()["code"], "limited");
+
+    let frugal = server.key(&["read"], 60, 1).await;
+    let (status, read) = server
+        .post("/v1/read", &frugal, json!({ "url": url }))
+        .await;
+    assert_eq!((status, read["cost"].as_u64()), (StatusCode::OK, Some(1)));
+    let spent = server
+        .call(
+            Method::POST,
+            "/v1/read",
+            Some(&frugal),
+            Some(json!({ "url": url })),
+        )
+        .await;
+    assert_eq!(spent.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        spent.json::<Value>().await.unwrap()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("daily budget")
+    );
+}
+
+#[tokio::test]
+async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailable() {
+    let server = Server::start(true).await;
+    let admin = server
+        .key(&["admin", "read", "search", "render"], 120, 0)
+        .await;
+    let reader = server.key(&["read"], 60, 0).await;
+
+    let (status, capabilities) = server.get("/v1/capabilities", &admin).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(capabilities["search"], false);
+    assert_eq!(capabilities["render"], false);
+    assert_eq!(capabilities["run"], true);
+    assert_eq!(
+        capabilities["capabilities"],
+        json!(["read", "search", "render", "admin"])
+    );
+
+    let (status, _) = server
+        .post("/v1/search", &admin, json!({ "query": "headphones" }))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = server.post("/v1/sessions", &admin, json!({})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (_, rendered) = server
+        .post(
+            "/v1/read",
+            &admin,
+            json!({ "url": format!("{}/nova", server.site), "via": "browser" }),
+        )
+        .await;
+    assert_eq!(
+        rendered["failure"]["code"], "render_unavailable",
+        "{rendered}"
+    );
+
+    let (status, _) = server.get("/v1/keys", &reader).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = server
+        .post(
+            "/v1/keys",
+            &reader,
+            json!({ "name": "x", "capabilities": ["admin"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, issued) = server
+        .post(
+            "/v1/keys",
+            &admin,
+            json!({ "name": "agents", "capabilities": ["read"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = issued["token"].as_str().unwrap().to_owned();
+    assert!(token.starts_with("xpl_"));
+    assert_eq!(
+        server.get("/v1/capabilities", &token).await.0,
+        StatusCode::OK
+    );
+    let (_, keys) = server.get("/v1/keys", &admin).await;
+    assert_eq!(keys.as_array().unwrap().len(), 3);
+    assert!(!keys.to_string().contains(&token));
+    let (status, _) = server
+        .post(
+            "/v1/keys",
+            &admin,
+            json!({ "name": "x", "capabilities": ["fly"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let path = format!("/v1/keys/{}", issued["key"]["id"].as_str().unwrap());
+    let revoked = server.call(Method::DELETE, &path, Some(&admin), None).await;
+    assert_eq!(revoked.status(), StatusCode::OK);
+    let refused = server
+        .call(Method::GET, "/v1/capabilities", Some(&token), None)
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+    let cookies = json!([{ "name": "sid", "value": "1", "domain": "shop.example", "path": "/" }]);
+    let imported = server
+        .call(
+            Method::PUT,
+            "/v1/profiles/shop",
+            Some(&admin),
+            Some(cookies.clone()),
+        )
+        .await;
+    assert_eq!(
+        imported.json::<Value>().await.unwrap(),
+        json!({ "name": "shop", "cookies": 1 })
+    );
+    assert_eq!(server.get("/v1/profiles", &admin).await.1, json!(["shop"]));
+    let refused = server
+        .call(
+            Method::PUT,
+            "/v1/profiles/shop",
+            Some(&reader),
+            Some(cookies),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let removed = server
+        .call(Method::DELETE, "/v1/profiles/shop", Some(&admin), None)
+        .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_no_key() {
+    let server = Server::start(false).await;
+    let response = server
+        .call(Method::GET, "/v1/capabilities", None, None)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let capabilities: Value = response.json().await.unwrap();
+    assert_eq!(capabilities["caller"], "local");
+    assert_eq!(capabilities["capabilities"].as_array().unwrap().len(), 9);
+    let wrong = server
+        .call(Method::GET, "/v1/capabilities", Some("nonsense"), None)
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    let openapi: Value = server
+        .call(Method::GET, "/openapi.json", None, None)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(openapi["openapi"].as_str().unwrap().starts_with("3.1"));
+    for path in [
+        "/v1/read",
+        "/v1/reads/{id}",
+        "/v1/search",
+        "/v1/run",
+        "/v1/programs/{name}",
+        "/v1/sessions/{id}/steps",
+        "/v1/keys",
+    ] {
+        assert!(openapi["paths"][path].is_object(), "{path} is described");
+    }
+    for schema in [
+        "ReadPageRequest",
+        "ReadDto",
+        "ReadContentDto",
+        "SearchDto",
+        "RunDto",
+        "ProgramDto",
+        "SessionStepDto",
+        "KeyDto",
+        "ProblemBody",
+        "PageAction",
+    ] {
+        assert!(
+            openapi["components"]["schemas"][schema].is_object(),
+            "{schema} is described"
+        );
+    }
+    assert_eq!(
+        openapi["components"]["securitySchemes"]["key"]["scheme"],
+        "bearer"
+    );
+
+    let metrics = server
+        .call(Method::GET, "/metrics", None, None)
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(metrics.contains("xplory_requests_total 2"), "{metrics}");
+    assert!(
+        metrics.contains("xplory_requests_refused_total 1"),
+        "{metrics}"
+    );
+
+    let large = "x".repeat(100 * 1024);
+    let refused = server
+        .call(
+            Method::POST,
+            "/v1/read",
+            None,
+            Some(json!({ "url": large })),
+        )
+        .await;
+    assert!(refused.status().is_client_error());
+}

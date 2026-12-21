@@ -1,0 +1,84 @@
+# Copy to config/xplory.toml (ignored by git) and adjust.
+# Every value can also come from the environment: XPLORY_<SECTION>__<NAME>,
+# for example XPLORY_DATABASE__URL or XPLORY_SERVER__LISTEN.
+
+[server]
+listen = "127.0.0.1:8787"
+# A request may run a script for up to scripting.max_timeout_ms, so keep this above it.
+request_timeout_seconds = 660
+max_body_bytes = 2097152
+# "json" or "text"
+log_format = "json"
+# How often expired reads and idle browser sessions are removed.
+maintenance_minutes = 10
+
+[auth]
+# When false every request is trusted with every capability. Only for a
+# server that listens on loopback for one person.
+required = true
+
+# Without this section everything is kept in memory and lost on restart.
+[database]
+url = "postgres://xplory:xplory@127.0.0.1:5432/xplory"
+max_connections = 10
+
+[storage]
+# Stored page content and browser profiles. Without it both live in memory.
+data_directory = "/var/lib/xplory"
+retention_days = 30
+
+[fetch]
+# user_agent = "xplory/0.1 (+https://example.org/about-this-bot)"
+# robots_product = "xplory"
+respect_robots = true
+timeout_ms = 10000
+max_bytes = 10485760
+max_redirects = 5
+per_host_concurrency = 2
+per_host_pause_ms = 500
+allowed_ports = [80, 443]
+# Private, loopback and link-local addresses are refused unless listed here,
+# as a network ("10.20.0.0/16") or a host name ("wiki.internal").
+allow_private = []
+
+[read]
+cache_seconds = 300
+max_part_chars = 200000
+history_page_size = 50
+
+[costs]
+head = 1
+http = 1
+browser = 5
+program = 5
+search = 1
+run = 1
+
+# Without this section search is disabled.
+[search]
+searxng_url = "http://127.0.0.1:8888"
+timeout_ms = 10000
+default_limit = 10
+
+# Without this section pages are never rendered and there are no sessions.
+[browser]
+# The DevTools address of a Chromium started with --remote-debugging-port.
+endpoint = "http://127.0.0.1:9222"
+# Chromium reaches the web only through this proxy, which applies the same
+# destination rules as plain fetches. proxy_address is how Chromium sees it.
+proxy_listen = "127.0.0.1:8788"
+# proxy_address = "xplory:8788"
+max_pages = 4
+page_timeout_ms = 30000
+session_idle_minutes = 30
+max_sessions_per_key = 4
+
+[scripting]
+enabled = true
+timeout_ms = 60000
+max_timeout_ms = 600000
+memory_mb = 64
+max_calls = 200
+max_output_kb = 1024
+max_log_lines = 200
+max_concurrent_runs = 4

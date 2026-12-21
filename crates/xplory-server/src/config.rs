@@ -1,0 +1,433 @@
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use figment::Figment;
+use figment::providers::{Env, Format, Toml};
+use serde::Deserialize;
+use xplory::access::contract::Cost;
+use xplory::browsing::application::BrowsingSettings;
+use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
+use xplory::scripting::application::ScriptingSettings;
+use xplory::{BrowserSettings, DatabaseSettings, SearchSettings, XplorySettings};
+
+const ENVIRONMENT_PREFIX: &str = "XPLORY_";
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Config {
+    pub(crate) server: ServerConfig,
+    pub(crate) auth: AuthConfig,
+    pub(crate) database: Option<DatabaseConfig>,
+    pub(crate) storage: StorageConfig,
+    pub(crate) fetch: FetchConfig,
+    pub(crate) read: ReadConfig,
+    pub(crate) costs: CostsConfig,
+    pub(crate) search: Option<SearchConfig>,
+    pub(crate) browser: Option<BrowserConfig>,
+    pub(crate) scripting: ScriptingConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ServerConfig {
+    pub(crate) listen: SocketAddr,
+    pub(crate) request_timeout_seconds: u64,
+    pub(crate) max_body_bytes: usize,
+    pub(crate) log_format: LogFormat,
+    pub(crate) maintenance_minutes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LogFormat {
+    Json,
+    Text,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct AuthConfig {
+    pub(crate) required: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DatabaseConfig {
+    pub(crate) url: String,
+    #[serde(default = "default_connections")]
+    pub(crate) max_connections: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct StorageConfig {
+    pub(crate) data_directory: Option<PathBuf>,
+    pub(crate) retention_days: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct FetchConfig {
+    pub(crate) user_agent: Option<String>,
+    pub(crate) robots_product: Option<String>,
+    pub(crate) respect_robots: bool,
+    pub(crate) timeout_ms: u64,
+    pub(crate) max_bytes: u64,
+    pub(crate) max_redirects: u32,
+    pub(crate) per_host_concurrency: usize,
+    pub(crate) per_host_pause_ms: u64,
+    pub(crate) allowed_ports: Vec<u16>,
+    pub(crate) allow_private: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ReadConfig {
+    pub(crate) cache_seconds: u64,
+    pub(crate) max_part_chars: usize,
+    pub(crate) history_page_size: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct CostsConfig {
+    pub(crate) head: u64,
+    pub(crate) http: u64,
+    pub(crate) browser: u64,
+    pub(crate) program: u64,
+    pub(crate) search: u64,
+    pub(crate) run: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SearchConfig {
+    pub(crate) searxng_url: String,
+    #[serde(default = "default_search_timeout")]
+    pub(crate) timeout_ms: u64,
+    #[serde(default = "default_search_limit")]
+    pub(crate) default_limit: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BrowserConfig {
+    pub(crate) endpoint: String,
+    #[serde(default = "default_proxy_listen")]
+    pub(crate) proxy_listen: SocketAddr,
+    pub(crate) proxy_address: Option<String>,
+    pub(crate) user_agent: Option<String>,
+    #[serde(default = "default_pages")]
+    pub(crate) max_pages: usize,
+    #[serde(default = "default_page_timeout")]
+    pub(crate) page_timeout_ms: u64,
+    #[serde(default = "default_idle_minutes")]
+    pub(crate) session_idle_minutes: u64,
+    #[serde(default = "default_pages")]
+    pub(crate) max_sessions_per_key: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ScriptingConfig {
+    pub(crate) enabled: bool,
+    pub(crate) timeout_ms: u64,
+    pub(crate) max_timeout_ms: u64,
+    pub(crate) memory_mb: usize,
+    pub(crate) max_calls: usize,
+    pub(crate) max_output_kb: usize,
+    pub(crate) max_log_lines: usize,
+    pub(crate) max_concurrent_runs: usize,
+}
+
+impl Config {
+    pub(crate) fn load(path: Option<&Path>) -> Result<Self, String> {
+        let mut figment = Figment::new();
+        if let Some(path) = path {
+            if !path.is_file() {
+                return Err(format!(
+                    "the configuration file {} does not exist",
+                    path.display()
+                ));
+            }
+            figment = figment.merge(Toml::file(path));
+        }
+        let config: Self = figment
+            .merge(
+                Env::prefixed(ENVIRONMENT_PREFIX)
+                    .split("__")
+                    .ignore(&["config"]),
+            )
+            .extract()
+            .map_err(|error| format!("the configuration is not valid: {error}"))?;
+        config.settings()?;
+        Ok(config)
+    }
+
+    pub(crate) fn settings(&self) -> Result<XplorySettings, String> {
+        let defaults = XplorySettings::default();
+        let allowances = self
+            .fetch
+            .allow_private
+            .iter()
+            .map(|text| PrivateAllowance::new(text))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("fetch.allow_private: {error}"))?;
+        let policy = DestinationPolicy::new(allowances, self.fetch.allowed_ports.clone())
+            .map_err(|error| format!("fetch.allowed_ports: {error}"))?;
+        let mut fetch = defaults.fetch;
+        if let Some(user_agent) = &self.fetch.user_agent {
+            fetch.user_agent.clone_from(user_agent);
+        }
+        if let Some(product) = &self.fetch.robots_product {
+            fetch.robots_product.clone_from(product);
+        }
+        fetch.should_respect_robots = self.fetch.respect_robots;
+        fetch.timeout = positive_millis("fetch.timeout_ms", self.fetch.timeout_ms)?;
+        fetch.max_bytes = self.fetch.max_bytes;
+        fetch.max_redirects = self.fetch.max_redirects;
+        fetch.per_host_concurrency = self.fetch.per_host_concurrency.max(1);
+        fetch.per_host_pause = Duration::from_millis(self.fetch.per_host_pause_ms);
+        let mut read = defaults.read;
+        read.default_max_age = Duration::from_secs(self.read.cache_seconds);
+        read.max_part_chars = self.read.max_part_chars;
+        read.history_page_size = self.read.history_page_size.max(1);
+        read.head_cost = Cost::new(self.costs.head);
+        read.http_cost = Cost::new(self.costs.http);
+        read.browser_cost = Cost::new(self.costs.browser);
+        read.program_cost = Cost::new(self.costs.program);
+        let mut browsing = BrowsingSettings::default();
+        let browser = match &self.browser {
+            Some(browser) => {
+                browsing.max_pages = browser.max_pages.max(1);
+                browsing.page_timeout =
+                    positive_millis("browser.page_timeout_ms", browser.page_timeout_ms)?;
+                browsing.session_idle_time =
+                    Duration::from_secs(browser.session_idle_minutes.max(1) * 60);
+                browsing.max_sessions_per_key = browser.max_sessions_per_key.max(1);
+                read.render_timeout = browsing.page_timeout;
+                Some(BrowserSettings {
+                    endpoint: browser.endpoint.clone(),
+                    proxy_listen: browser.proxy_listen,
+                    proxy_address: browser.proxy_address.clone(),
+                    user_agent: browser.user_agent.clone(),
+                    connect_timeout: Duration::from_secs(10),
+                    command_timeout: browsing.page_timeout + Duration::from_secs(5),
+                })
+            }
+            None => None,
+        };
+        let scripting = if self.scripting.enabled {
+            Some(ScriptingSettings {
+                timeout: positive_millis("scripting.timeout_ms", self.scripting.timeout_ms)?,
+                max_timeout: positive_millis(
+                    "scripting.max_timeout_ms",
+                    self.scripting.max_timeout_ms,
+                )?,
+                memory_bytes: self.scripting.memory_mb.max(4) * 1024 * 1024,
+                max_host_calls: self.scripting.max_calls.max(1),
+                max_output_bytes: self.scripting.max_output_kb.max(1) * 1024,
+                max_log_lines: self.scripting.max_log_lines,
+                max_concurrent_runs: self.scripting.max_concurrent_runs.max(1),
+                run_cost: Cost::new(self.costs.run),
+            })
+        } else {
+            None
+        };
+        Ok(XplorySettings {
+            database: self.database.as_ref().map(|database| DatabaseSettings {
+                url: database.url.clone(),
+                max_connections: database.max_connections.max(1),
+            }),
+            data_directory: self.storage.data_directory.clone(),
+            policy,
+            fetch,
+            read,
+            retention: Duration::from_secs(self.storage.retention_days.max(1) * 24 * 3600),
+            search: match &self.search {
+                Some(search) => Some(SearchSettings {
+                    searxng_address: search.searxng_url.clone(),
+                    timeout: positive_millis("search.timeout_ms", search.timeout_ms)?,
+                    cost: Cost::new(self.costs.search),
+                    default_limit: search.default_limit.max(1),
+                }),
+                None => None,
+            },
+            browser,
+            browsing,
+            scripting,
+        })
+    }
+
+    pub(crate) fn request_timeout(&self) -> Duration {
+        Duration::from_secs(self.server.request_timeout_seconds.max(1))
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            listen: SocketAddr::from(([127, 0, 0, 1], 8787)),
+            request_timeout_seconds: 660,
+            max_body_bytes: 2 * 1024 * 1024,
+            log_format: LogFormat::Json,
+            maintenance_minutes: 10,
+        }
+    }
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self { required: true }
+    }
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            data_directory: None,
+            retention_days: 30,
+        }
+    }
+}
+
+impl Default for FetchConfig {
+    fn default() -> Self {
+        Self {
+            user_agent: None,
+            robots_product: None,
+            respect_robots: true,
+            timeout_ms: 10_000,
+            max_bytes: 10 * 1024 * 1024,
+            max_redirects: 5,
+            per_host_concurrency: 2,
+            per_host_pause_ms: 500,
+            allowed_ports: vec![80, 443],
+            allow_private: Vec::new(),
+        }
+    }
+}
+
+impl Default for ReadConfig {
+    fn default() -> Self {
+        Self {
+            cache_seconds: 300,
+            max_part_chars: 200_000,
+            history_page_size: 50,
+        }
+    }
+}
+
+impl Default for CostsConfig {
+    fn default() -> Self {
+        Self {
+            head: 1,
+            http: 1,
+            browser: 5,
+            program: 5,
+            search: 1,
+            run: 1,
+        }
+    }
+}
+
+impl Default for ScriptingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timeout_ms: 60_000,
+            max_timeout_ms: 600_000,
+            memory_mb: 64,
+            max_calls: 200,
+            max_output_kb: 1024,
+            max_log_lines: 200,
+            max_concurrent_runs: 4,
+        }
+    }
+}
+
+fn positive_millis(name: &str, milliseconds: u64) -> Result<Duration, String> {
+    if milliseconds == 0 {
+        return Err(format!("{name}: must be greater than zero"));
+    }
+    Ok(Duration::from_millis(milliseconds))
+}
+
+fn default_connections() -> u32 {
+    10
+}
+
+fn default_search_timeout() -> u64 {
+    10_000
+}
+
+fn default_search_limit() -> usize {
+    10
+}
+
+fn default_proxy_listen() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 8788))
+}
+
+fn default_pages() -> usize {
+    4
+}
+
+fn default_page_timeout() -> u64 {
+    30_000
+}
+
+fn default_idle_minutes() -> u64 {
+    30
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_a_working_private_by_default_configuration() {
+        let config = Config::default();
+        let settings = config.settings().unwrap();
+        assert!(config.auth.required);
+        assert!(settings.database.is_none());
+        assert!(settings.browser.is_none());
+        assert!(settings.search.is_none());
+        assert!(settings.scripting.is_some());
+        assert!(settings.fetch.should_respect_robots);
+        assert_eq!(settings.retention, Duration::from_secs(30 * 24 * 3600));
+    }
+
+    #[test]
+    fn the_example_file_is_valid_and_unknown_or_impossible_values_are_refused() {
+        let example = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/xplory.example.toml"
+        );
+        let config: Config = Figment::new().merge(Toml::file(example)).extract().unwrap();
+        let settings = config.settings().unwrap();
+        assert!(settings.database.is_some());
+        assert!(settings.browser.is_some());
+        assert!(settings.search.is_some());
+
+        let parse = |text: &str| -> Result<XplorySettings, String> {
+            let config: Config = Figment::new()
+                .merge(Toml::string(text))
+                .extract()
+                .map_err(|error| error.to_string())?;
+            config.settings()
+        };
+        assert!(parse("[server]\nlisten = \"0.0.0.0:1\"\n").is_ok());
+        assert!(parse("[server]\nlistne = \"0.0.0.0:1\"\n").is_err());
+        assert!(parse("[fetch]\nallowed_ports = []\n").is_err());
+        assert!(parse("[fetch]\nallow_private = [\"10.0.0.0/99\"]\n").is_err());
+        assert!(parse("[fetch]\ntimeout_ms = 0\n").is_err());
+        assert!(
+            parse("[scripting]\nenabled = false\n")
+                .unwrap()
+                .scripting
+                .is_none()
+        );
+    }
+}

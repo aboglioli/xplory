@@ -1,0 +1,138 @@
+use axum::extract::State;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::Serialize;
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi, ToSchema};
+use xplory::access::contract::{Caller, Capability};
+use xplory::kernel::DomainError;
+
+use super::problem::{FieldError, ProblemBody};
+use super::{ApiState, Problem, admin, reads, scripts, search, sessions};
+
+const CAPABILITIES: [Capability; 9] = [
+    Capability::Read,
+    Capability::Search,
+    Capability::Run,
+    Capability::Render,
+    Capability::Programs,
+    Capability::Saved,
+    Capability::Profile,
+    Capability::IgnoreRobots,
+    Capability::Admin,
+];
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct CapabilitiesDto {
+    version: String,
+    /// Whether this server can search the web.
+    search: bool,
+    /// Whether this server has a browser: `via: browser`, screenshots and sessions.
+    render: bool,
+    /// Whether this server runs scripts and programs.
+    run: bool,
+    /// Who you are, as the key is named.
+    caller: String,
+    /// What your key may do.
+    capabilities: Vec<String>,
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "xplory",
+        description = "Reads the web for programs: page metadata and content, search, rendered pages, browser sessions and sandboxed scripts."
+    ),
+    paths(
+        reads::read_page,
+        reads::list_reads,
+        reads::get_read,
+        search::search_web,
+        scripts::run_script,
+        scripts::script_api,
+        scripts::list_programs,
+        scripts::get_program,
+        scripts::save_program,
+        scripts::remove_program,
+        sessions::open_session,
+        sessions::list_sessions,
+        sessions::run_step,
+        sessions::close_session,
+        admin::list_keys,
+        admin::issue_key,
+        admin::revoke_key,
+        admin::list_profiles,
+        admin::import_profile,
+        admin::remove_profile,
+        capabilities,
+    ),
+    components(schemas(ProblemBody, FieldError)),
+    modifiers(&KeySecurity)
+)]
+struct ApiDescription;
+
+struct KeySecurity;
+
+impl Modify for KeySecurity {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "key",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+        );
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/capabilities",
+    tag = "meta",
+    responses((status = 200, description = "What this server and your key can do", body = CapabilitiesDto)),
+    security(("key" = []))
+)]
+pub(crate) async fn capabilities(
+    State(state): State<ApiState>,
+    Extension(caller): Extension<Caller>,
+) -> Json<CapabilitiesDto> {
+    Json(CapabilitiesDto {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        search: state.xplory.can_search(),
+        render: state.xplory.can_render(),
+        run: state.xplory.can_run(),
+        caller: caller.name().to_owned(),
+        capabilities: CAPABILITIES
+            .iter()
+            .filter(|capability| caller.can(**capability))
+            .map(|capability| capability.as_str().to_owned())
+            .collect(),
+    })
+}
+
+pub(crate) async fn livez() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+pub(crate) async fn readyz(State(state): State<ApiState>) -> StatusCode {
+    if state.xplory.is_ready().await {
+        return StatusCode::NO_CONTENT;
+    }
+    StatusCode::SERVICE_UNAVAILABLE
+}
+
+pub(crate) async fn metrics(State(state): State<ApiState>) -> Response {
+    (
+        [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        state.metrics.render(),
+    )
+        .into_response()
+}
+
+pub(crate) async fn openapi() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDescription::openapi())
+}
+
+pub(crate) async fn unknown(uri: Uri) -> Problem {
+    Problem(DomainError::not_found("path", uri.path()))
+}
