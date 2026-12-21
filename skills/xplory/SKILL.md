@@ -45,7 +45,8 @@ The answer is always HTTP 200 when the request was valid. Look at `ok`:
 - `ok: true`: `content` holds the parts; `via` says how it was read; `truncated` lists parts cut short.
 - `ok: false`: `failure.code` says why: `blocked_address`, `robots_disallowed`, `timeout`, `too_large`,
   `http_error`, `unreachable`, `unsupported_content`, `render_unavailable`, `budget_exceeded`.
-  Do not retry `blocked_address` or `robots_disallowed`.
+  Do not retry `blocked_address`. `robots_disallowed` appears only on a server set to respect `robots.txt`;
+  `"ignore_robots": true` skips it when your key allows that.
 
 Prefer `structured` on product pages: the name, price, currency and availability are usually there and are
 steadier than selectors.

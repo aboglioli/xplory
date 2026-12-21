@@ -530,6 +530,7 @@ mod tests {
         FetchSettings {
             per_host_pause: Duration::ZERO,
             timeout: Duration::from_secs(5),
+            should_respect_robots: true,
             ..FetchSettings::default()
         }
     }
@@ -886,11 +887,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn robots_are_not_consulted_when_the_service_is_configured_to_ignore_them() {
+    async fn robots_are_not_consulted_unless_the_service_is_configured_to_respect_them() {
         let fixture = Fixture::start("User-agent: *\nDisallow: /\n", StatusCode::OK).await;
         let fetcher = fixture.fetcher(FetchSettings {
-            should_respect_robots: false,
-            ..settings()
+            per_host_pause: Duration::ZERO,
+            timeout: Duration::from_secs(5),
+            ..FetchSettings::default()
         });
         assert!(
             fetcher

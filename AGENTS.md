@@ -51,6 +51,7 @@ is the one place that chooses implementations and builds every context from sett
   limiter lives in the memory of one process.
 - `reading` publishes `DestinationAdmission` and `browsing` consumes it, while `reading` renders through
   `browsing`'s facade: the two depend on each other's `contract`, never on anything deeper.
+- `robots.txt` is consulted only when `fetch.respect_robots` is on; it is off by default.
 - In a browser, `robots.txt` is checked for the address a read or a `goto` names, not for what the page loads
   or navigates to afterwards; the destination policy still applies to every connection.
 - A run of a script is not recorded in the history; the reads it makes are.

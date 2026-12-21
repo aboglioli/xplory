@@ -299,7 +299,7 @@ impl Default for FetchConfig {
         Self {
             user_agent: None,
             robots_product: None,
-            respect_robots: true,
+            respect_robots: false,
             timeout_ms: 10_000,
             max_bytes: 10 * 1024 * 1024,
             max_redirects: 5,
@@ -398,7 +398,7 @@ mod tests {
         assert!(settings.browser.is_none());
         assert!(settings.search.is_none());
         assert!(settings.scripting.is_some());
-        assert!(settings.fetch.should_respect_robots);
+        assert!(!settings.fetch.should_respect_robots);
         assert_eq!(settings.retention, Duration::from_secs(30 * 24 * 3600));
     }
 

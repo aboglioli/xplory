@@ -9,7 +9,7 @@
 - Extraction of metadata with its source, text, Markdown, links, structured data, resources and passages that
   match a query.
 - A destination policy for every outbound request: public addresses only unless allowed, the whole DNS answer
-  checked, connections pinned, redirects followed one hop at a time, robots rules obeyed by default.
+  checked, connections pinned, redirects followed one hop at a time; robots rules obeyed when the operator turns them on.
 - Web search through a SearXNG instance.
 - Rendering and browser sessions on a remote Chromium over the DevTools protocol, each page in its own context
   behind a proxy that applies the destination policy, with named cookie profiles.

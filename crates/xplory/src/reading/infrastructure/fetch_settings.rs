@@ -26,7 +26,7 @@ impl Default for FetchSettings {
                 env!("CARGO_PKG_VERSION")
             ),
             robots_product: "xplory".to_owned(),
-            should_respect_robots: true,
+            should_respect_robots: false,
             timeout: Duration::from_secs(10),
             connect_timeout: Duration::from_secs(3),
             read_timeout: Duration::from_secs(5),
