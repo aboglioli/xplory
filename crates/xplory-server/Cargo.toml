@@ -30,6 +30,7 @@ uuid.workspace = true
 xplory = { workspace = true, features = ["testing"] }
 reqwest.workspace = true
 sqlx.workspace = true
+testcontainers.workspace = true
 
 [lints]
 workspace = true

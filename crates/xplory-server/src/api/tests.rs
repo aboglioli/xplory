@@ -6,11 +6,14 @@ use axum::response::Html;
 use axum::routing::get;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
+use testcontainers::GenericImage;
+use testcontainers::core::{IntoContainerPort, WaitFor};
+use testcontainers::runners::AsyncRunner;
 use tokio::net::TcpListener;
 use xplory::access::application::IssueKeyCommand;
 use xplory::access::contract::Cost;
 use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
-use xplory::{Xplory, XplorySettings};
+use xplory::{BrowserSettings, Xplory, XplorySettings};
 
 use super::{ApiState, Metrics, router};
 
@@ -31,6 +34,10 @@ struct Server {
 
 impl Server {
     async fn start(is_auth_required: bool) -> Self {
+        Self::start_with(is_auth_required, None).await
+    }
+
+    async fn start_with(is_auth_required: bool, browser: Option<BrowserSettings>) -> Self {
         let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site_port = site.local_addr().unwrap().port();
         let pages = Router::new().route("/nova", get(|| async { Html(ARTICLE) }));
@@ -42,6 +49,7 @@ impl Server {
                 vec![site_port],
             )
             .unwrap(),
+            browser,
             ..XplorySettings::default()
         };
         settings.fetch.per_host_pause = Duration::ZERO;
@@ -624,4 +632,159 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         )
         .await;
     assert!(refused.status().is_client_error());
+}
+
+#[tokio::test]
+async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
+    let chromium = GenericImage::new("docker.io/chromedp/headless-shell", "162.0.8222.0")
+        .with_exposed_port(9222.tcp())
+        .with_wait_for(WaitFor::seconds(2))
+        .start()
+        .await
+        .expect("the Chromium test container starts");
+    let devtools = chromium.get_host_port_ipv4(9222).await.unwrap();
+    let proxy_port = std::net::TcpListener::bind("0.0.0.0:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = Server::start_with(
+        true,
+        Some(BrowserSettings {
+            endpoint: format!("http://127.0.0.1:{devtools}"),
+            proxy_listen: format!("0.0.0.0:{proxy_port}").parse().unwrap(),
+            proxy_address: Some(format!("host.containers.internal:{proxy_port}")),
+            user_agent: None,
+            connect_timeout: Duration::from_secs(20),
+            command_timeout: Duration::from_secs(30),
+        }),
+    )
+    .await;
+    let key = server.key(&["read", "render", "run"], 240, 0).await;
+    let url = format!("{}/nova", server.site);
+    assert_eq!(server.get("/v1/capabilities", &key).await.1["render"], true);
+
+    let mut rendered = Value::Null;
+    for _ in 0..20 {
+        let body = json!({ "url": url, "via": "browser", "want": ["metadata", "text", "screenshot"], "max_age_seconds": 0 });
+        rendered = server.post("/v1/read", &key, body).await.1;
+        if rendered["ok"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(rendered["ok"], true, "{rendered}");
+    assert_eq!(rendered["via"], "browser");
+    assert_eq!(rendered["cost"], 5);
+    assert_eq!(
+        rendered["content"]["metadata"]["title"]["value"],
+        "Nova headphones"
+    );
+    assert!(
+        rendered["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("thirty hours")
+    );
+    assert!(
+        rendered["content"]["screenshot"]["base64"]
+            .as_str()
+            .unwrap()
+            .len()
+            > 1000
+    );
+
+    let (_, private) = server
+        .post(
+            "/v1/read",
+            &key,
+            json!({ "url": "http://10.0.0.1/", "via": "browser" }),
+        )
+        .await;
+    assert_eq!(private["failure"]["code"], "blocked_address", "{private}");
+
+    let opened = server
+        .call(Method::POST, "/v1/sessions", Some(&key), Some(json!({})))
+        .await;
+    assert_eq!(opened.status(), StatusCode::CREATED);
+    assert_eq!(opened.headers()["x-xplory-cost"], "5");
+    let session: Value = opened.json().await.unwrap();
+    let steps = format!("/v1/sessions/{}/steps", session["id"].as_str().unwrap());
+    let (status, landed) = server
+        .post(&steps, &key, json!({ "step": "goto", "url": url }))
+        .await;
+    assert_eq!(
+        (status, landed["status"].as_u64()),
+        (StatusCode::OK, Some(200)),
+        "{landed}"
+    );
+    let (_, heading) = server
+        .post(&steps, &key, json!({ "step": "evaluate", "script": "(s) => document.querySelector(s).textContent", "argument": "h1" }))
+        .await;
+    assert_eq!(heading["value"], "Nova headphones");
+    let (status, _) = server
+        .post(
+            &steps,
+            &key,
+            json!({ "step": "act", "action": "click", "selector": "#missing" }),
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, _) = server.post(&steps, &key, json!({ "step": "dance" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, refused) = server
+        .post(
+            &steps,
+            &key,
+            json!({ "step": "goto", "url": "http://10.0.0.1/" }),
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK, "{refused}");
+    assert_eq!(
+        server
+            .get("/v1/sessions", &key)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let other = server.key(&["render"], 60, 0).await;
+    let (status, _) = server
+        .post(&steps, &other, json!({ "step": "content" }))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let path = format!("/v1/sessions/{}", session["id"].as_str().unwrap());
+    assert_eq!(
+        server
+            .call(Method::DELETE, &path, Some(&key), None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let source = "async (xplory, input) => {\n  const page = await xplory.browser.open();\n  await page.goto(input.url);\n  const links = await page.evaluate(() => [...document.querySelectorAll('a')].map((a) => a.getAttribute('href')));\n  return { links, title: await page.evaluate(() => document.title) };\n}";
+    let (_, run) = server
+        .post(
+            "/v1/run",
+            &key,
+            json!({ "source": source, "input": { "url": url } }),
+        )
+        .await;
+    assert_eq!(
+        run["value"],
+        json!({ "links": ["/specs"], "title": "Nova headphones" }),
+        "{run}"
+    );
+    assert_eq!(run["cost"], 6);
+    assert!(
+        server
+            .get("/v1/sessions", &key)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
