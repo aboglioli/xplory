@@ -1,0 +1,18 @@
+[Unit]
+Description=xplory search engine
+
+[Container]
+Pod=xplory.pod
+ContainerName=xplory-searxng
+Image=docker.io/searxng/searxng:2026.12.20-a2522c85b
+AutoUpdate=registry
+EnvironmentFile=%h/.config/xplory/xplory.env
+Environment=SEARXNG_PORT=8888 SEARXNG_BIND_ADDRESS=127.0.0.1
+Volume=%h/.config/xplory/searxng:/etc/searxng:Z
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

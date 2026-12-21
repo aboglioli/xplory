@@ -1,0 +1,6 @@
+target
+.git
+.worktrees
+docs
+config/*.toml
+!config/*.example.toml

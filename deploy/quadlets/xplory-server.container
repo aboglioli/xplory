@@ -1,0 +1,25 @@
+[Unit]
+Description=xplory server
+Requires=xplory-postgres.service xplory-migrate.service
+After=xplory-postgres.service xplory-migrate.service xplory-chromium.service xplory-searxng.service
+Wants=xplory-chromium.service xplory-searxng.service
+
+[Container]
+Pod=xplory.pod
+ContainerName=xplory-server
+Image=ghcr.io/aboglioli/xplory:0.1.0
+AutoUpdate=registry
+EnvironmentFile=%h/.config/xplory/xplory.env
+Environment=XPLORY_SERVER__LISTEN=0.0.0.0:8787
+Environment=XPLORY_STORAGE__DATA_DIRECTORY=/var/lib/xplory
+Environment=XPLORY_BROWSER__ENDPOINT=http://127.0.0.1:9222
+Environment=XPLORY_BROWSER__PROXY_LISTEN=127.0.0.1:8788
+Environment=XPLORY_SEARCH__SEARXNG_URL=http://127.0.0.1:8888
+Volume=xplory-data.volume:/var/lib/xplory
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

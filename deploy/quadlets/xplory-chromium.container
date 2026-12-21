@@ -1,0 +1,17 @@
+[Unit]
+Description=xplory browser
+
+[Container]
+Pod=xplory.pod
+ContainerName=xplory-chromium
+Image=ghcr.io/aboglioli/xplory-chromium:0.1.0
+AutoUpdate=registry
+Environment=LIVE_VIEW=on BROWSER_SIZE=1440x900
+ShmSize=1g
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=xplory: server, browser, database and search in one pod
+
+[Pod]
+PodName=xplory
+PublishPort=127.0.0.1:8787:8787
+PublishPort=127.0.0.1:6080:6080
+
+[Install]
+WantedBy=default.target

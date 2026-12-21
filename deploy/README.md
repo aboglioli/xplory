@@ -1,0 +1,28 @@
+# Running xplory with rootless Podman
+
+One pod holds the server, a Chromium with a live view, PostgreSQL and SearXNG. They share the pod's loopback,
+so nothing but the API (8787) and the live view (6080) is published, both on the host's loopback.
+
+```bash
+just images                                   # or pull ghcr.io/aboglioli/xplory and xplory-chromium
+
+mkdir -p ~/.config/xplory/searxng ~/.config/containers/systemd
+install -m 600 deploy/xplory.example.env ~/.config/xplory/xplory.env    # then replace the values
+cp deploy/searxng/settings.yml ~/.config/xplory/searxng/
+cp deploy/quadlets/* ~/.config/containers/systemd/
+
+systemctl --user daemon-reload
+systemctl --user start xplory-pod.service
+
+podman exec xplory-server xplory key create --name me --capability read,search,run,render,programs
+```
+
+- `xplory-migrate` applies the migrations before the server starts, each time.
+- The browser reaches the web only through the server's proxy on the pod's loopback, which applies the same
+  destination rules as plain requests.
+- `http://127.0.0.1:6080/vnc.html` shows the browser, to watch a script or clear a login by hand. It has no
+  password: keep it on loopback or put it behind something that authenticates.
+- Set `LIVE_VIEW=off` in `xplory-chromium.container` to run without it.
+- Without the browser or the search container the server still runs; rendering and search answer `503`.
+- PostgreSQL data is in the `xplory-postgres` volume and stored pages and profiles in `xplory-data`. Back up
+  both.

@@ -1,0 +1,16 @@
+[Unit]
+Description=xplory database migrations
+Requires=xplory-postgres.service
+After=xplory-postgres.service
+
+[Container]
+Pod=xplory.pod
+ContainerName=xplory-migrate
+Image=ghcr.io/aboglioli/xplory:0.1.0
+EnvironmentFile=%h/.config/xplory/xplory.env
+Exec=migrate
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=300

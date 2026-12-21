@@ -1,0 +1,24 @@
+FROM docker.io/library/rust:1.100.1-slim-trixie AS build
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends build-essential pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates ./crates
+COPY config/xplory.example.toml ./config/xplory.example.toml
+RUN cargo build --locked --release -p xplory-server \
+    && cp target/release/xplory /usr/local/bin/xplory
+
+FROM docker.io/library/debian:trixie-20261218-slim
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home-dir /var/lib/xplory --create-home xplory
+COPY --from=build /usr/local/bin/xplory /usr/local/bin/xplory
+USER 10001
+ENV XPLORY_SERVER__LISTEN=0.0.0.0:8787 \
+    XPLORY_STORAGE__DATA_DIRECTORY=/var/lib/xplory
+VOLUME /var/lib/xplory
+EXPOSE 8787
+ENTRYPOINT ["/usr/local/bin/xplory"]
+CMD ["serve"]
