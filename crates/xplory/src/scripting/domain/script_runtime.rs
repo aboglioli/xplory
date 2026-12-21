@@ -15,6 +15,7 @@ pub trait SourceTranslator: Send + Sync {
 
 #[async_trait]
 pub trait ScriptRuntime: Send + Sync {
+    fn name(&self) -> &str;
     async fn run(
         &self,
         run: ScriptRun,

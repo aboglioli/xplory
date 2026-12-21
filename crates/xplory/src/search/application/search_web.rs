@@ -47,6 +47,7 @@ impl SearchWebRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchDto {
     pub query: String,
+    pub provider: String,
     pub cost: u64,
     pub results: Vec<SearchResultDto>,
 }
@@ -99,6 +100,7 @@ impl SearchWeb {
         let results = self.searcher.search(&request).await?;
         Ok(SearchDto {
             query: request.text.as_str().to_owned(),
+            provider: self.searcher.name().to_owned(),
             cost: self.cost.units(),
             results: results.iter().map(SearchResultDto::from).collect(),
         })

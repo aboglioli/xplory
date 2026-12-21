@@ -15,6 +15,10 @@ impl BrowsingFacade for BrowsingApplication {
         self.render_page.is_available()
     }
 
+    fn engine(&self) -> Option<String> {
+        self.render_page.engine()
+    }
+
     async fn render_page(&self, command: RenderPageCommand) -> Result<RenderedPageDto> {
         self.render_page.execute(command).await
     }

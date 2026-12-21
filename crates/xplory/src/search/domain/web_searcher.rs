@@ -12,6 +12,7 @@ const MAX_RESULTS: usize = 50;
 #[async_trait]
 pub trait WebSearcher: Send + Sync {
     fn can_search(&self) -> bool;
+    fn name(&self) -> &str;
     async fn search(&self, request: &SearchRequest) -> Result<Vec<SearchResult>>;
 }
 

@@ -13,6 +13,7 @@ use super::read_failure::ReadFailure;
 #[async_trait]
 pub trait PageRenderer: Send + Sync {
     fn can_render(&self) -> bool;
+    fn name(&self) -> Option<String>;
     async fn render(&self, request: &RenderRequest) -> Result<RenderedPage, ReadFailure>;
 }
 

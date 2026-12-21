@@ -59,6 +59,9 @@ is the one place that chooses implementations and builds every context from sett
   and an error status in the browser is a failure, never content.
 - A site that describes its own addresses (`SiteMetadataResolver`) is asked before the page when metadata is
   wanted. Its answer is the whole read when nothing else was asked for, and it survives a page that fails.
+- A port that may have several implementations exposes `name()`, and answers carry it as `kind:name`
+  (`site:oembed`, `browser:cdp`, `site_resolver:oembed`, search `provider`, run `runtime`). The name comes
+  from the adapter; the domain never spells one.
 - A run of a script is not recorded in the history; the reads it makes are.
 - A read through a program costs the fixed program cost, whatever the program reads.
 

@@ -39,6 +39,10 @@ impl RenderPage {
         self.pool.is_available()
     }
 
+    pub fn engine(&self) -> Option<String> {
+        self.pool.engine_name()
+    }
+
     pub async fn execute(&self, command: RenderPageCommand) -> Result<RenderedPageDto> {
         let address = WebAddress::new(&command.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?;

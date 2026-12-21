@@ -101,7 +101,7 @@ pub struct ScreenshotDto {
 impl ReadDto {
     pub fn new(record: &ReadRecord, content: Option<ReadContentDto>) -> Self {
         let (via, failure, is_cached) = match record.outcome() {
-            ReadOutcome::Resolved { step, .. } => (Some(step.as_str().to_owned()), None, false),
+            ReadOutcome::Resolved { way, .. } => (Some(way.to_string()), None, false),
             ReadOutcome::ServedFromCache { .. } => (Some("cache".to_owned()), None, true),
             ReadOutcome::Failed(failure) => (
                 None,

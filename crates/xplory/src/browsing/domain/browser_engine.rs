@@ -14,6 +14,7 @@ pub type BrowseResult<T> = Result<T, BrowseFailure>;
 #[async_trait]
 pub trait BrowserEngine: Send + Sync {
     fn is_available(&self) -> bool;
+    fn name(&self) -> &str;
     async fn open(&self, options: &PageOptions) -> BrowseResult<Box<dyn BrowserPage>>;
 }
 

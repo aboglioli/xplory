@@ -45,6 +45,12 @@ impl PagePool {
         self.engine.is_available()
     }
 
+    pub fn engine_name(&self) -> Option<String> {
+        self.engine
+            .is_available()
+            .then(|| self.engine.name().to_owned())
+    }
+
     pub async fn open(
         &self,
         mut options: PageOptions,

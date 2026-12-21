@@ -41,7 +41,12 @@ selector or a list of them), `main_content`, `query` (adds `excerpts`: the passa
 `max_age_seconds` (0 skips the cache), `wait_for` and `actions` for the browser.
 
 For a video on YouTube or Vimeo the site itself is asked first: `"want": ["metadata"]` comes back with
-`via: "site"` (title, author, thumbnail) without loading the page.
+`via: "site:oembed"` (title, author, thumbnail) without loading the page.
+
+Answers name the implementation that produced them, as `kind:name`: `via` and each `trace` step
+(`http`, `head`, `site:oembed`, `browser:cdp`, `cache`), the `source` of a metadata field (`open_graph`,
+`twitter`, `html`, `site_resolver:oembed`), `provider` in a search answer (`searxng`) and `runtime` in a run
+(`quickjs`). Compare the part before the colon when you only care about the kind.
 
 The answer is always HTTP 200 when the request was valid. Look at `ok`:
 

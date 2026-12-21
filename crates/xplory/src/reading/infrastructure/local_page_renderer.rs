@@ -29,6 +29,10 @@ impl PageRenderer for LocalPageRenderer {
         self.browsing.can_render()
     }
 
+    fn name(&self) -> Option<String> {
+        self.browsing.engine()
+    }
+
     async fn render(&self, request: &RenderRequest) -> Result<RenderedPage, ReadFailure> {
         let pairs = |name: &str, value: &str| (name.to_owned(), value.to_owned());
         let rendered = self

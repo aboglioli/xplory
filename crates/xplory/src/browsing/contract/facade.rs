@@ -10,6 +10,7 @@ use super::page_action::{PageAction, Viewport};
 #[async_trait]
 pub trait BrowsingFacade: Send + Sync {
     fn can_render(&self) -> bool;
+    fn engine(&self) -> Option<String>;
     async fn render_page(&self, command: RenderPageCommand) -> Result<RenderedPageDto>;
     async fn open_session(
         &self,

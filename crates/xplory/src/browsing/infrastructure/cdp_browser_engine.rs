@@ -168,6 +168,10 @@ impl Drop for CdpConnection {
 
 #[async_trait]
 impl BrowserEngine for CdpBrowserEngine {
+    fn name(&self) -> &str {
+        "cdp"
+    }
+
     fn is_available(&self) -> bool {
         true
     }

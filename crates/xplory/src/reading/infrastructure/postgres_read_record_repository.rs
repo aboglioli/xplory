@@ -17,7 +17,7 @@ use crate::postgres::{PostgresDatabase, database_error, version_column};
 use crate::reading::contract::ReadId;
 use crate::reading::domain::{
     BodyDigest, FailureCode, Part, ReadEffort, ReadFailure, ReadIntent, ReadOutcome, ReadRecord,
-    ReadRecordQuery, ReadRecordRepository, ReadStep, ReadVia, RequestHash, RequestedParts,
+    ReadRecordQuery, ReadRecordRepository, ReadVia, ReadWay, RequestHash, RequestedParts,
     RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
 };
 
@@ -108,8 +108,8 @@ impl ReadRecordRepository for PostgresReadRecordRepository {
         let intent = record.intent();
         let effort = record.effort();
         let (outcome, step, content, failure, source) = match record.outcome() {
-            ReadOutcome::Resolved { step, content } => {
-                ("resolved", Some(step.as_str()), Some(content), None, None)
+            ReadOutcome::Resolved { way, content } => {
+                ("resolved", Some(way.to_string()), Some(content), None, None)
             }
             ReadOutcome::Failed(failure) => ("failed", None, None, Some(failure), None),
             ReadOutcome::ServedFromCache { source, content } => (
@@ -231,13 +231,9 @@ fn record_from_row(row: &PgRow) -> Result<ReadRecord> {
     };
     let outcome = match row.try_get::<&str, _>("outcome").map_err(database_error)? {
         "resolved" => ReadOutcome::Resolved {
-            step: match text("step")?.as_deref() {
-                Some("site") => ReadStep::Site,
-                Some("head") => ReadStep::Head,
-                Some("http") => ReadStep::Http,
-                Some("browser") => ReadStep::Browser,
-                _ => return Err(corrupt("step")),
-            },
+            way: text("step")?
+                .and_then(|way| ReadWay::from_str(&way).ok())
+                .ok_or_else(|| corrupt("step"))?,
             content: content(row)?,
         },
         "served_from_cache" => ReadOutcome::ServedFromCache {

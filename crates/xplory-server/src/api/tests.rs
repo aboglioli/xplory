@@ -319,6 +319,7 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
     );
     assert_eq!(run["logs"], json!(["read true blocked_address"]));
     assert_eq!(run["calls"], 2);
+    assert_eq!(run["runtime"], "quickjs");
     assert!(
         cost >= 2,
         "a run costs itself plus what it read, got {cost}"
@@ -674,7 +675,8 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert_eq!(rendered["ok"], true, "{rendered}");
-    assert_eq!(rendered["via"], "browser");
+    assert_eq!(rendered["via"], "browser:cdp");
+    assert_eq!(rendered["trace"][0]["step"], "browser:cdp");
     assert_eq!(rendered["cost"], 5);
     assert_eq!(
         rendered["content"]["metadata"]["title"]["value"],

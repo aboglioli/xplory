@@ -31,7 +31,7 @@ pub use page::{
 pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPage};
 pub use program_reader::ProgramReader;
 pub use read_failure::{FailureCode, ReadFailure};
-pub use read_plan::{ReadPlan, ReadStep, ReadVia, is_sufficient};
+pub use read_plan::{ReadPlan, ReadStep, ReadVia, ReadWay, is_sufficient};
 pub use read_record::{
     ReadEffort, ReadIntent, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository,
     RequestHash, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,

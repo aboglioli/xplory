@@ -37,6 +37,10 @@ struct Sandbox {
 
 #[async_trait]
 impl ScriptRuntime for QuickJsScriptRuntime {
+    fn name(&self) -> &str {
+        "quickjs"
+    }
+
     async fn run(
         &self,
         run: ScriptRun,

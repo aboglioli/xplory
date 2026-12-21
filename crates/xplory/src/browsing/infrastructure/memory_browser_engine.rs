@@ -93,6 +93,10 @@ impl MemoryBrowserPage {
 
 #[async_trait]
 impl BrowserEngine for MemoryBrowserEngine {
+    fn name(&self) -> &str {
+        "memory"
+    }
+
     fn is_available(&self) -> bool {
         true
     }

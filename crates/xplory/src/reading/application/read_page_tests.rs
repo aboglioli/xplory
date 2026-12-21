@@ -82,6 +82,10 @@ impl PageRenderer for ScriptedRenderer {
         self.is_available
     }
 
+    fn name(&self) -> Option<String> {
+        self.is_available.then(|| "scripted".to_owned())
+    }
+
     async fn render(
         &self,
         request: &RenderRequest,
@@ -123,6 +127,10 @@ struct DescribingSite {
 
 #[async_trait]
 impl SiteMetadataResolver for DescribingSite {
+    fn name(&self) -> &str {
+        "describing"
+    }
+
     async fn resolve(
         &self,
         _address: &xplory_address::WebAddress,
@@ -135,10 +143,13 @@ impl SiteMetadataResolver for DescribingSite {
 fn described(title: &str) -> Arc<DescribingSite> {
     Arc::new(DescribingSite {
         outcome: Ok(Some(PageMetadata {
-            title: Some(Sourced::new(title.to_owned(), MetadataSource::SiteResolver)),
+            title: Some(Sourced::new(
+                title.to_owned(),
+                MetadataSource::site_resolver("describing"),
+            )),
             author: Some(Sourced::new(
                 "The channel".to_owned(),
-                MetadataSource::SiteResolver,
+                MetadataSource::site_resolver("describing"),
             )),
             ..PageMetadata::default()
         })),
@@ -289,7 +300,7 @@ async fn a_page_that_needs_scripts_escalates_to_the_browser() {
         .execute(command(&["markdown"], "auto"))
         .await
         .unwrap();
-    assert_eq!(read.via.as_deref(), Some("browser"));
+    assert_eq!(read.via.as_deref(), Some("browser:scripted"));
     assert_eq!(read.cost, 6);
     assert!(read.content.unwrap().markdown.unwrap().contains("Rendered"));
     let outcomes: Vec<&str> = read
@@ -349,7 +360,7 @@ async fn an_http_error_falls_through_to_the_browser() {
         .execute(command(&["text"], "auto"))
         .await
         .unwrap();
-    assert_eq!(read.via.as_deref(), Some("browser"));
+    assert_eq!(read.via.as_deref(), Some("browser:scripted"));
     assert_eq!(read.trace[0].outcome, "failed");
 }
 
@@ -697,10 +708,10 @@ async fn a_refusal_a_browser_may_pass_is_tried_in_the_browser() {
             .await
             .unwrap();
         assert!(read.ok, "{status}");
-        assert_eq!(read.via.as_deref(), Some("browser"));
+        assert_eq!(read.via.as_deref(), Some("browser:scripted"));
         assert_eq!(
             steps(&read),
-            [pair("http", "failed"), pair("browser", "answered")]
+            [pair("http", "failed"), pair("browser:scripted", "answered")]
         );
     }
 }
@@ -726,7 +737,7 @@ async fn an_error_page_in_the_browser_is_a_failure_not_content() {
     assert_eq!(failure.detail, "the server answered 429");
     assert_eq!(
         steps(&read),
-        [pair("http", "failed"), pair("browser", "failed")]
+        [pair("http", "failed"), pair("browser:scripted", "failed")]
     );
 
     let forced = fixture_with(Ok((200, ARTICLE)), true, 404, Vec::new());
@@ -790,14 +801,14 @@ async fn a_site_that_describes_the_address_answers_metadata_without_loading_the_
         .await
         .unwrap();
     assert!(read.ok);
-    assert_eq!(read.via.as_deref(), Some("site"));
+    assert_eq!(read.via.as_deref(), Some("site:describing"));
     assert_eq!(read.cost, 1);
-    assert_eq!(steps(&read), [pair("site", "answered")]);
+    assert_eq!(steps(&read), [pair("site:describing", "answered")]);
     let metadata = read.content.unwrap().metadata.unwrap();
     assert_eq!(metadata.title.unwrap().value, "A video");
     assert_eq!(
         metadata.author.unwrap().source,
-        MetadataSource::SiteResolver
+        MetadataSource::site_resolver("describing")
     );
     assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
     assert_eq!(*site.asked.lock().unwrap(), 1);
@@ -818,13 +829,13 @@ async fn what_the_site_says_survives_a_page_that_refuses_to_load() {
         .await
         .unwrap();
     assert!(read.ok);
-    assert_eq!(read.via.as_deref(), Some("site"));
+    assert_eq!(read.via.as_deref(), Some("site:describing"));
     assert_eq!(
         steps(&read),
         [
-            pair("site", "insufficient"),
+            pair("site:describing", "insufficient"),
             pair("http", "failed"),
-            pair("browser", "failed")
+            pair("browser:scripted", "failed")
         ]
     );
     let content = read.content.unwrap();
@@ -924,6 +935,6 @@ async fn the_status_the_server_gave_is_kept_when_the_browser_only_fails_to_load(
     );
     assert_eq!(
         steps(&read),
-        [pair("http", "failed"), pair("browser", "failed")]
+        [pair("http", "failed"), pair("browser:scripted", "failed")]
     );
 }

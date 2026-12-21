@@ -27,6 +27,7 @@ pub struct RunDto {
     pub cost: u64,
     pub calls: usize,
     pub elapsed_ms: u64,
+    pub runtime: String,
     pub program: Option<ProgramReferenceDto>,
 }
 

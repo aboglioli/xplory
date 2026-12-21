@@ -17,8 +17,8 @@ use crate::reading::domain::{
     BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
     PageDocument, PageMetadata, PageRenderer, Part, ProgramReader, ReadEffort, ReadFailure,
-    ReadIntent, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, RenderRequest,
-    RequestCookie, RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule,
+    ReadIntent, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay,
+    RenderRequest, RequestCookie, RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule,
     SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
 };
 
@@ -164,7 +164,7 @@ struct ParsedRead {
 struct Progress {
     trace: Vec<TraceStep>,
     cost: Cost,
-    answer: Option<(ReadStep, StepAnswer)>,
+    answer: Option<(ReadWay, StepAnswer)>,
     failure: Option<ReadFailure>,
     site_metadata: Option<PageMetadata>,
 }
@@ -451,7 +451,7 @@ impl ReadPage {
                     cost,
                 });
                 progress.answer = Some((
-                    ReadStep::Http,
+                    ReadStep::Http.into(),
                     StepAnswer {
                         final_address: read.address.clone(),
                         status: 200,
@@ -482,6 +482,7 @@ impl ReadPage {
             return;
         }
         for resolver in &self.deps.site_resolvers {
+            let way = ReadWay::by(ReadStep::Site, Some(resolver.name()));
             let started = self.deps.clock.now();
             let outcome = resolver.resolve(&read.address).await;
             let elapsed_ms =
@@ -492,7 +493,7 @@ impl ReadPage {
                 Err(failure) => {
                     progress.cost = progress.cost + cost;
                     progress.trace.push(TraceStep {
-                        step: ReadStep::Site.as_str().to_owned(),
+                        step: way.to_string(),
                         outcome: TraceOutcome::Failed,
                         detail: failure.to_string(),
                         elapsed_ms,
@@ -506,7 +507,7 @@ impl ReadPage {
                 && metadata.title.is_some();
             progress.cost = progress.cost + cost;
             progress.trace.push(TraceStep {
-                step: ReadStep::Site.as_str().to_owned(),
+                step: way.to_string(),
                 outcome: if is_sufficient {
                     TraceOutcome::Answered
                 } else {
@@ -518,7 +519,7 @@ impl ReadPage {
             });
             progress.site_metadata = Some(metadata.clone());
             progress.answer = Some((
-                ReadStep::Site,
+                way,
                 StepAnswer {
                     final_address: read.address.clone(),
                     status: 200,
@@ -559,6 +560,10 @@ impl ReadPage {
             Self::skip(progress, step.as_str());
             return false;
         }
+        let way = match step {
+            ReadStep::Browser => ReadWay::by(step, self.deps.renderer.name().as_deref()),
+            _ => step.into(),
+        };
         let started = self.deps.clock.now();
         let outcome = match step {
             ReadStep::Site => return true,
@@ -578,7 +583,7 @@ impl ReadPage {
                         .map(|read| described.filled_from(read));
                 }
                 progress.trace.push(TraceStep {
-                    step: step.as_str().to_owned(),
+                    step: way.to_string(),
                     outcome: if answer.is_sufficient {
                         TraceOutcome::Answered
                     } else {
@@ -588,13 +593,13 @@ impl ReadPage {
                     elapsed_ms,
                     cost,
                 });
-                progress.answer = Some((step, answer));
+                progress.answer = Some((way, answer));
                 true
             }
             Err(failure) => {
                 let is_final = failure.is_final();
                 progress.trace.push(TraceStep {
-                    step: step.as_str().to_owned(),
+                    step: way.to_string(),
                     outcome: TraceOutcome::Failed,
                     detail: failure.to_string(),
                     elapsed_ms,

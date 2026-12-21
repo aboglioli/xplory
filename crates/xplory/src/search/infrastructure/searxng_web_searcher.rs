@@ -88,6 +88,10 @@ impl SearxngWebSearcher {
 
 #[async_trait]
 impl WebSearcher for SearxngWebSearcher {
+    fn name(&self) -> &str {
+        "searxng"
+    }
+
     fn can_search(&self) -> bool {
         true
     }
@@ -227,6 +231,7 @@ mod tests {
                 "https://c.example/three"
             ]
         );
+        assert_eq!(found.provider, "searxng");
         assert_eq!(found.results[0].title, "First result");
         assert_eq!(found.results[0].snippet, "Aboutone");
         assert_eq!(found.results[0].source.as_deref(), Some("brave"));

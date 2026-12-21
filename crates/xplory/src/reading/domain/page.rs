@@ -4,14 +4,53 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xplory_address::WebAddress;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", from = "String")]
 pub enum MetadataSource {
     OpenGraph,
     Twitter,
     Html,
     StructuredData,
-    SiteResolver,
+    SiteResolver(String),
+    Other(String),
+}
+
+const SITE_RESOLVER: &str = "site_resolver";
+
+impl MetadataSource {
+    pub fn site_resolver(name: &str) -> Self {
+        Self::SiteResolver(name.to_owned())
+    }
+}
+
+impl From<MetadataSource> for String {
+    fn from(source: MetadataSource) -> Self {
+        match source {
+            MetadataSource::OpenGraph => "open_graph".to_owned(),
+            MetadataSource::Twitter => "twitter".to_owned(),
+            MetadataSource::Html => "html".to_owned(),
+            MetadataSource::StructuredData => "structured_data".to_owned(),
+            MetadataSource::SiteResolver(name) if name.is_empty() => SITE_RESOLVER.to_owned(),
+            MetadataSource::SiteResolver(name) => format!("{SITE_RESOLVER}:{name}"),
+            MetadataSource::Other(text) => text,
+        }
+    }
+}
+
+impl From<String> for MetadataSource {
+    fn from(text: String) -> Self {
+        match text.as_str() {
+            "open_graph" => Self::OpenGraph,
+            "twitter" => Self::Twitter,
+            "html" => Self::Html,
+            "structured_data" => Self::StructuredData,
+            SITE_RESOLVER => Self::SiteResolver(String::new()),
+            other => match other.strip_prefix("site_resolver:") {
+                Some(name) => Self::SiteResolver(name.to_owned()),
+                None => Self::Other(text),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,5 +154,32 @@ impl PageMetadata {
 impl<T> Sourced<T> {
     pub fn new(value: T, source: MetadataSource) -> Self {
         Self { value, source }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_reads_back_from_the_text_it_is_written_as() {
+        for (source, text) in [
+            (MetadataSource::OpenGraph, "open_graph"),
+            (MetadataSource::Twitter, "twitter"),
+            (MetadataSource::Html, "html"),
+            (MetadataSource::StructuredData, "structured_data"),
+            (
+                MetadataSource::site_resolver("oembed"),
+                "site_resolver:oembed",
+            ),
+            (MetadataSource::SiteResolver(String::new()), "site_resolver"),
+        ] {
+            let written = serde_json::to_string(&source).unwrap();
+            assert_eq!(written, format!("\"{text}\""));
+            assert_eq!(
+                serde_json::from_str::<MetadataSource>(&written).unwrap(),
+                source
+            );
+        }
     }
 }

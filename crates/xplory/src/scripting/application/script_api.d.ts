@@ -90,6 +90,7 @@ interface SearchOptions {
 interface Search {
   query: string;
   cost: number;
+  provider: string;
   results: { url: string; title: string; snippet: string; source: string | null; published_at: string | null }[];
 }
 

@@ -10,6 +10,7 @@ use crate::reading::domain::{
     RobotsRule, SiteMetadataResolver, Sourced,
 };
 
+const NAME: &str = "oembed";
 const MAX_ANSWER_BYTES: u64 = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -66,6 +67,10 @@ impl OembedSiteMetadataResolver {
 
 #[async_trait]
 impl SiteMetadataResolver for OembedSiteMetadataResolver {
+    fn name(&self) -> &str {
+        NAME
+    }
+
     async fn resolve(&self, address: &WebAddress) -> Result<Option<PageMetadata>, ReadFailure> {
         let Some(provider) = self
             .providers
@@ -118,7 +123,7 @@ impl SiteMetadataResolver for OembedSiteMetadataResolver {
                 .filter(|text| !text.is_empty())
                 .map(|value| Sourced {
                     value,
-                    source: MetadataSource::SiteResolver,
+                    source: MetadataSource::site_resolver(NAME),
                 })
         };
         Ok(Some(PageMetadata {
@@ -130,7 +135,7 @@ impl SiteMetadataResolver for OembedSiteMetadataResolver {
                 .and_then(|url| WebAddress::new(&url).ok())
                 .map(|value| Sourced {
                     value,
-                    source: MetadataSource::SiteResolver,
+                    source: MetadataSource::site_resolver(NAME),
                 }),
             ..PageMetadata::default()
         }))
@@ -208,7 +213,10 @@ mod tests {
         let address = WebAddress::new("https://m.youtube.com/watch?v=abc&t=1").unwrap();
         let metadata = resolver.resolve(&address).await.unwrap().unwrap();
         assert_eq!(metadata.title.as_ref().unwrap().value, "A talk");
-        assert_eq!(metadata.title.unwrap().source, MetadataSource::SiteResolver);
+        assert_eq!(
+            metadata.title.unwrap().source,
+            MetadataSource::site_resolver("oembed")
+        );
         assert_eq!(metadata.author.unwrap().value, "Someone");
         assert_eq!(metadata.site_name.unwrap().value, "YouTube");
         assert_eq!(

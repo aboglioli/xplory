@@ -38,6 +38,10 @@ struct EchoRuntime;
 
 #[async_trait]
 impl ScriptRuntime for EchoRuntime {
+    fn name(&self) -> &str {
+        "echo"
+    }
+
     async fn run(
         &self,
         run: ScriptRun,

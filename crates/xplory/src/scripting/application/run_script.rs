@@ -95,6 +95,7 @@ impl RunScript {
                     self.settings.run_cost.units(),
                     0,
                     0,
+                    self.runtime.name().to_owned(),
                     program,
                 ));
             }
@@ -124,6 +125,7 @@ impl RunScript {
             )
             .await;
         let cost = (self.settings.run_cost + host.finish().await).units();
+        let runtime = self.runtime.name().to_owned();
         Ok(match outcome {
             Ok(outcome) => RunDto {
                 ok: true,
@@ -133,6 +135,7 @@ impl RunScript {
                 cost,
                 calls: outcome.host_calls,
                 elapsed_ms: u64::try_from(outcome.elapsed.as_millis()).unwrap_or(u64::MAX),
+                runtime,
                 program,
             },
             Err(failure) => failed(
@@ -140,6 +143,7 @@ impl RunScript {
                 cost,
                 0,
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                runtime,
                 program,
             ),
         })
@@ -151,6 +155,7 @@ fn failed(
     cost: u64,
     calls: usize,
     elapsed_ms: u64,
+    runtime: String,
     program: Option<ProgramReferenceDto>,
 ) -> RunDto {
     RunDto {
@@ -164,6 +169,7 @@ fn failed(
         cost,
         calls,
         elapsed_ms,
+        runtime,
         program,
     }
 }

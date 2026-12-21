@@ -8,6 +8,10 @@ pub struct DisabledWebSearcher;
 
 #[async_trait]
 impl WebSearcher for DisabledWebSearcher {
+    fn name(&self) -> &str {
+        "none"
+    }
+
     fn can_search(&self) -> bool {
         false
     }

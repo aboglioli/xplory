@@ -259,7 +259,7 @@ fn metadata(html: &Html, base: &WebAddress, document_address: &WebAddress) -> Pa
                 &values.twitter
             };
             let address = base.join(map.get(*key)?).ok()?;
-            Some(Sourced::new(address, *source))
+            Some(Sourced::new(address, source.clone()))
         })
         .or_else(|| {
             link_addresses(html, base, "image_src")

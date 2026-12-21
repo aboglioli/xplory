@@ -26,6 +26,12 @@ pub enum ReadStep {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadWay {
+    step: ReadStep,
+    by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadPlan(Vec<ReadStep>);
 
 impl ReadVia {
@@ -80,6 +86,61 @@ impl ReadStep {
             Self::Http => "http",
             Self::Browser => "browser",
         }
+    }
+}
+
+impl ReadWay {
+    pub fn by(step: ReadStep, name: Option<&str>) -> Self {
+        Self {
+            step,
+            by: name
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+        }
+    }
+
+    pub fn step(&self) -> ReadStep {
+        self.step
+    }
+}
+
+impl From<ReadStep> for ReadWay {
+    fn from(step: ReadStep) -> Self {
+        Self { step, by: None }
+    }
+}
+
+impl fmt::Display for ReadWay {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.by {
+            Some(name) => write!(formatter, "{}:{name}", self.step.as_str()),
+            None => formatter.write_str(self.step.as_str()),
+        }
+    }
+}
+
+impl FromStr for ReadWay {
+    type Err = DomainError;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let (step, name) = match text.split_once(':') {
+            Some((step, name)) => (step, Some(name)),
+            None => (text, None),
+        };
+        let step = match step {
+            "site" => ReadStep::Site,
+            "head" => ReadStep::Head,
+            "http" => ReadStep::Http,
+            "browser" => ReadStep::Browser,
+            _ => {
+                return Err(DomainError::validation(
+                    "step",
+                    "is not a known way to read",
+                ));
+            }
+        };
+        Ok(Self::by(step, name))
     }
 }
 

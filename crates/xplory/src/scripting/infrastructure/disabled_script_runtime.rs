@@ -15,6 +15,10 @@ pub struct DisabledSourceTranslator;
 
 #[async_trait]
 impl ScriptRuntime for DisabledScriptRuntime {
+    fn name(&self) -> &str {
+        "none"
+    }
+
     async fn run(
         &self,
         _run: ScriptRun,

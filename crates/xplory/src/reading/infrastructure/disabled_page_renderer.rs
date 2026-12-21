@@ -19,6 +19,10 @@ impl PageRenderer for DisabledPageRenderer {
         false
     }
 
+    fn name(&self) -> Option<String> {
+        None
+    }
+
     async fn render(&self, _request: &RenderRequest) -> Result<RenderedPage, ReadFailure> {
         Err(ReadFailure::new(
             FailureCode::RenderUnavailable,

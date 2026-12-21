@@ -9,6 +9,10 @@ pub struct DisabledBrowserEngine;
 
 #[async_trait]
 impl BrowserEngine for DisabledBrowserEngine {
+    fn name(&self) -> &str {
+        "none"
+    }
+
     fn is_available(&self) -> bool {
         false
     }

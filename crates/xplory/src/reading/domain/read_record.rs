@@ -11,7 +11,7 @@ use crate::reading::contract::{
 
 use super::body_store::BodyDigest;
 use super::read_failure::ReadFailure;
-use super::read_plan::{ReadStep, ReadVia};
+use super::read_plan::{ReadVia, ReadWay};
 use super::requested_parts::RequestedParts;
 
 #[async_trait]
@@ -65,7 +65,7 @@ pub struct StoredContent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOutcome {
     Resolved {
-        step: ReadStep,
+        way: ReadWay,
         content: StoredContent,
     },
     Failed(ReadFailure),
@@ -163,12 +163,13 @@ impl TraceStep {
 impl ReadRecord {
     pub fn resolve(
         intent: ReadIntent,
-        step: ReadStep,
+        way: impl Into<ReadWay>,
         content: StoredContent,
         effort: ReadEffort,
         ids: &dyn IdGenerator,
         clock: &dyn Clock,
     ) -> Result<Self> {
+        let way = way.into();
         let id = ReadId::generate(ids);
         let now = clock.now();
         let mut events = EventCollector::new(OrganizationId::platform());
@@ -180,7 +181,7 @@ impl ReadRecord {
                 final_address: content.final_address.as_str().to_owned(),
                 parts: part_names(&intent.parts),
                 via: intent.via.to_string(),
-                step: step.as_str().to_owned(),
+                step: way.to_string(),
                 status: content.status,
                 content_digest: content.digest.as_str().to_owned(),
                 content_bytes: content.bytes,
@@ -198,7 +199,7 @@ impl ReadRecord {
         Ok(Self {
             id,
             intent,
-            outcome: ReadOutcome::Resolved { step, content },
+            outcome: ReadOutcome::Resolved { way, content },
             effort,
             recorded_at: now,
             events,
@@ -356,6 +357,7 @@ fn part_names(parts: &RequestedParts) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::reading::domain::ReadStep;
     use uuid::Uuid;
 
     use crate::kernel::{MemoryClock, MemoryIdGenerator};
