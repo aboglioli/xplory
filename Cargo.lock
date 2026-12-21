@@ -3013,6 +3013,7 @@ dependencies = [
  "bytes",
  "chrono",
  "dom_smoothie",
+ "ego-tree",
  "encoding_rs",
  "eventuary",
  "futures",

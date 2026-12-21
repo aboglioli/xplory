@@ -19,6 +19,7 @@ axum = { version = "0.8", features = ["macros"] }
 base64 = "0.23"
 bytes = "1"
 dom_smoothie = "0.20"
+ego-tree = "0.11"
 encoding_rs = "0.8"
 eventuary = "0.3.0"
 futures = "0.3"
