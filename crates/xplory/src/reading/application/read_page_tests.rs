@@ -87,6 +87,12 @@ impl PageRenderer for ScriptedRenderer {
         request: &RenderRequest,
     ) -> std::result::Result<RenderedPage, ReadFailure> {
         self.requests.lock().unwrap().push(request.clone());
+        if self.status == 0 {
+            return Err(ReadFailure::new(
+                FailureCode::Unreachable,
+                "the page could not be loaded",
+            ));
+        }
         Ok(RenderedPage {
             final_address: request.address.clone(),
             status: self.status,
@@ -895,4 +901,29 @@ fn selectors_are_one_string_or_a_list() {
     let many = many.into_command(key);
     assert_eq!(many.include.as_deref(), Some("main, article"));
     assert_eq!(many.exclude.as_deref(), Some("nav"));
+}
+
+#[tokio::test]
+async fn the_status_the_server_gave_is_kept_when_the_browser_only_fails_to_load() {
+    let fixture = fixture_with(
+        Ok((403, "<html><body>no</body></html>")),
+        true,
+        0,
+        Vec::new(),
+    );
+    let read = fixture
+        .application
+        .read_page
+        .execute(command(&["text"], "auto"))
+        .await
+        .unwrap();
+    assert!(!read.ok);
+    assert_eq!(
+        read.failure.clone().unwrap().detail,
+        "the server answered 403"
+    );
+    assert_eq!(
+        steps(&read),
+        [pair("http", "failed"), pair("browser", "failed")]
+    );
 }

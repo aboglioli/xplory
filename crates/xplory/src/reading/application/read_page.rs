@@ -600,7 +600,12 @@ impl ReadPage {
                     elapsed_ms,
                     cost,
                 });
-                if progress.answer.is_none() || is_final {
+                let says_less = !failure.names_a_status()
+                    && progress
+                        .failure
+                        .as_ref()
+                        .is_some_and(ReadFailure::names_a_status);
+                if is_final || (progress.answer.is_none() && !says_less) {
                     progress.failure = Some(failure);
                 }
                 if is_final {

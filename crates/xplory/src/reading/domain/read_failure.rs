@@ -65,6 +65,10 @@ impl ReadFailure {
         }
     }
 
+    pub fn names_a_status(&self) -> bool {
+        self.status.is_some()
+    }
+
     pub fn is_final(&self) -> bool {
         match self.code {
             FailureCode::BlockedAddress
