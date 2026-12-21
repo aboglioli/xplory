@@ -36,15 +36,18 @@ similar), `resources`, `response`, and with a browser `screenshot`, `network`, `
 what you will use; without `want` you get `metadata` and `markdown`.
 
 xplory picks the cheapest way that answers: one plain request when that is enough, a browser when the page
-needs one. Force one with `"via": "http"` or `"via": "browser"`. Useful options: `include` and `exclude` (CSS
-selectors), `main_content`, `query` (returns the passages that match), `max_chars`, `max_age_seconds` (0 skips
-the cache), `wait_for` and `actions` for the browser.
+needs one. Force one with `"via": "http"` or `"via": "browser"`. Useful options: `include` and `exclude` (a CSS
+selector or a list of them), `main_content`, `query` (adds `excerpts`: the passages that match), `max_chars`,
+`max_age_seconds` (0 skips the cache), `wait_for` and `actions` for the browser.
+
+For a video on YouTube or Vimeo the site itself is asked first: `"want": ["metadata"]` comes back with
+`via: "site"` (title, author, thumbnail) without loading the page.
 
 The answer is always HTTP 200 when the request was valid. Look at `ok`:
 
 - `ok: true`: `content` holds the parts; `via` says how it was read; `truncated` lists parts cut short.
 - `ok: false`: `failure.code` says why: `blocked_address`, `robots_disallowed`, `timeout`, `too_large`,
-  `http_error`, `unreachable`, `unsupported_content`, `render_unavailable`, `budget_exceeded`.
+  `http_error` (the detail carries the status; 404 and the like are not retried in a browser), `unreachable`, `unsupported_content`, `render_unavailable`, `budget_exceeded`.
   Do not retry `blocked_address`. `robots_disallowed` appears only on a server set to respect `robots.txt`;
   `"ignore_robots": true` skips it when your key allows that.
 

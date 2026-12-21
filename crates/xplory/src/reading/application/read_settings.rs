@@ -18,7 +18,7 @@ pub struct ReadSettings {
 impl ReadSettings {
     pub fn cost_of(&self, step: ReadStep) -> Cost {
         match step {
-            ReadStep::Head => self.head_cost,
+            ReadStep::Site | ReadStep::Head => self.head_cost,
             ReadStep::Http => self.http_cost,
             ReadStep::Browser => self.browser_cost,
         }

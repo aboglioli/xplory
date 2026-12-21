@@ -34,8 +34,8 @@ interface ReadOptions {
   timeout_ms?: number;
   max_bytes?: number;
   ignore_robots?: boolean;
-  include?: string;
-  exclude?: string;
+  include?: string | string[];
+  exclude?: string | string[];
   main_content?: boolean;
   query?: string;
   max_age_seconds?: number;

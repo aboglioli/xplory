@@ -23,7 +23,11 @@ pub enum FailureCode {
 pub struct ReadFailure {
     code: FailureCode,
     detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
 }
+
+const STATUSES_ANOTHER_WAY_MAY_PASS: [u16; 4] = [403, 406, 429, 503];
 
 impl FailureCode {
     pub fn as_str(&self) -> &'static str {
@@ -49,6 +53,29 @@ impl ReadFailure {
         Self {
             code,
             detail: detail.into(),
+            status: None,
+        }
+    }
+
+    pub fn refused_with_status(status: u16) -> Self {
+        Self {
+            code: FailureCode::HttpError,
+            detail: format!("the server answered {status}"),
+            status: Some(status),
+        }
+    }
+
+    pub fn is_final(&self) -> bool {
+        match self.code {
+            FailureCode::BlockedAddress
+            | FailureCode::RobotsDisallowed
+            | FailureCode::InvalidSelection
+            | FailureCode::ProfileBusy
+            | FailureCode::UnsupportedContent => true,
+            FailureCode::HttpError => self
+                .status
+                .is_some_and(|status| !STATUSES_ANOTHER_WAY_MAY_PASS.contains(&status)),
+            _ => false,
         }
     }
 
@@ -68,3 +95,54 @@ impl fmt::Display for ReadFailure {
 }
 
 impl std::error::Error for ReadFailure {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_no_other_way_can_change_is_final() {
+        for status in [400, 401, 404, 410, 451, 500, 502] {
+            assert!(
+                ReadFailure::refused_with_status(status).is_final(),
+                "{status}"
+            );
+        }
+        for code in [
+            FailureCode::BlockedAddress,
+            FailureCode::RobotsDisallowed,
+            FailureCode::InvalidSelection,
+            FailureCode::ProfileBusy,
+            FailureCode::UnsupportedContent,
+        ] {
+            assert!(ReadFailure::new(code, "no").is_final(), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_another_way_may_pass_is_not_final() {
+        for status in [403, 406, 429, 503] {
+            assert!(
+                !ReadFailure::refused_with_status(status).is_final(),
+                "{status}"
+            );
+        }
+        for code in [
+            FailureCode::Timeout,
+            FailureCode::Unreachable,
+            FailureCode::TooLarge,
+            FailureCode::RenderUnavailable,
+        ] {
+            assert!(!ReadFailure::new(code, "maybe").is_final(), "{code:?}");
+        }
+        assert!(!ReadFailure::new(FailureCode::HttpError, "a header is invalid").is_final());
+    }
+
+    #[test]
+    fn a_failure_stored_without_a_status_still_reads() {
+        let stored = r#"{"code":"http_error","detail":"the server answered 404"}"#;
+        let failure: ReadFailure = serde_json::from_str(stored).unwrap();
+        assert_eq!(failure.code(), FailureCode::HttpError);
+        assert!(!failure.is_final());
+    }
+}

@@ -232,6 +232,7 @@ fn record_from_row(row: &PgRow) -> Result<ReadRecord> {
     let outcome = match row.try_get::<&str, _>("outcome").map_err(database_error)? {
         "resolved" => ReadOutcome::Resolved {
             step: match text("step")?.as_deref() {
+                Some("site") => ReadStep::Site,
                 Some("head") => ReadStep::Head,
                 Some("http") => ReadStep::Http,
                 Some("browser") => ReadStep::Browser,

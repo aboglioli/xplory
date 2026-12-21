@@ -104,6 +104,15 @@ impl RequestedParts {
         self.0.iter().copied()
     }
 
+    pub fn with(mut self, part: Part) -> Self {
+        self.0.insert(part);
+        self
+    }
+
+    pub fn is_only_metadata(&self) -> bool {
+        self.0.iter().all(|part| *part == Part::Metadata)
+    }
+
     pub fn needs_browser(&self) -> bool {
         self.0.iter().any(Part::needs_browser)
     }

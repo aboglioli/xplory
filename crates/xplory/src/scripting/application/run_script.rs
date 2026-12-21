@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::Semaphore;
@@ -105,6 +105,7 @@ impl RunScript {
             .await
             .map_err(|_| DomainError::unavailable("scripts cannot run right now"))?;
         let host = self.hosts.host_for(&command.caller);
+        let started = Instant::now();
         let outcome = self
             .runtime
             .run(
@@ -134,7 +135,13 @@ impl RunScript {
                 elapsed_ms: u64::try_from(outcome.elapsed.as_millis()).unwrap_or(u64::MAX),
                 program,
             },
-            Err(failure) => failed(&failure, cost, 0, 0, program),
+            Err(failure) => failed(
+                &failure,
+                cost,
+                0,
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                program,
+            ),
         })
     }
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use xplory_address::WebAddress;
 
@@ -16,10 +16,10 @@ use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 use crate::reading::domain::{
     BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
-    PageDocument, PageRenderer, Part, ProgramReader, ReadEffort, ReadFailure, ReadIntent, ReadPlan,
-    ReadRecord, ReadRecordRepository, ReadStep, ReadVia, RenderRequest, RequestCookie,
-    RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule, SiteMetadataResolver,
-    StoredContent, TraceOutcome, TraceStep, is_sufficient,
+    PageDocument, PageMetadata, PageRenderer, Part, ProgramReader, ReadEffort, ReadFailure,
+    ReadIntent, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, RenderRequest,
+    RequestCookie, RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule,
+    SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
 };
 
 use super::read_dto::{ReadContentDto, ReadDto, ResponseDto, ScreenshotDto};
@@ -62,8 +62,8 @@ pub struct ReadPageRequest {
     pub timeout_ms: Option<u64>,
     pub max_bytes: Option<u64>,
     pub ignore_robots: bool,
-    pub include: Option<String>,
-    pub exclude: Option<String>,
+    pub include: Option<Selectors>,
+    pub exclude: Option<Selectors>,
     pub main_content: bool,
     pub query: Option<String>,
     pub max_age_seconds: Option<u64>,
@@ -74,6 +74,23 @@ pub struct ReadPageRequest {
     pub viewport: Option<Viewport>,
     pub profile: Option<String>,
     pub full_page: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Selectors {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Selectors {
+    fn into_selector(self) -> String {
+        match self {
+            Self::One(selector) => selector,
+            Self::Many(selectors) => selectors.join(", "),
+        }
+    }
 }
 
 impl ReadPageRequest {
@@ -88,8 +105,8 @@ impl ReadPageRequest {
             timeout_ms: self.timeout_ms,
             max_bytes: self.max_bytes,
             should_ignore_robots: self.ignore_robots,
-            include: self.include,
-            exclude: self.exclude,
+            include: self.include.map(Selectors::into_selector),
+            exclude: self.exclude.map(Selectors::into_selector),
             should_keep_main_content_only: self.main_content,
             query: self.query,
             max_age_seconds: self.max_age_seconds,
@@ -149,6 +166,7 @@ struct Progress {
     cost: Cost,
     answer: Option<(ReadStep, StepAnswer)>,
     failure: Option<ReadFailure>,
+    site_metadata: Option<PageMetadata>,
 }
 
 struct StepAnswer {
@@ -223,9 +241,12 @@ impl ReadPage {
             cost: Cost::FREE,
             answer: None,
             failure: None,
+            site_metadata: None,
         };
         if let Some(program) = read.via.program() {
             self.run_program(&read, program, &mut progress).await;
+        } else if read.parts.contains(Part::Metadata) {
+            self.ask_the_site(&read, &mut progress).await;
         }
         for step in plan.steps() {
             if progress
@@ -292,6 +313,11 @@ impl ReadPage {
                     .map(|part| Part::from_str(part))
                     .collect::<Result<Vec<_>>>()?,
             )?
+        };
+        let parts = if command.query.is_some() {
+            parts.with(Part::Excerpts)
+        } else {
+            parts
         };
         let via = ReadVia::from_str(&command.via)?;
         if via == ReadVia::Browser || parts.needs_browser() {
@@ -450,6 +476,63 @@ impl ReadPage {
         }
     }
 
+    async fn ask_the_site(&self, read: &ParsedRead, progress: &mut Progress) {
+        let cost = self.deps.settings.cost_of(ReadStep::Site);
+        if !Self::can_afford(read, progress, cost) {
+            return;
+        }
+        for resolver in &self.deps.site_resolvers {
+            let started = self.deps.clock.now();
+            let outcome = resolver.resolve(&read.address).await;
+            let elapsed_ms =
+                u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
+            let metadata = match outcome {
+                Ok(None) => continue,
+                Ok(Some(metadata)) => metadata,
+                Err(failure) => {
+                    progress.cost = progress.cost + cost;
+                    progress.trace.push(TraceStep {
+                        step: ReadStep::Site.as_str().to_owned(),
+                        outcome: TraceOutcome::Failed,
+                        detail: failure.to_string(),
+                        elapsed_ms,
+                        cost,
+                    });
+                    return;
+                }
+            };
+            let is_sufficient = read.via == ReadVia::Auto
+                && read.parts.is_only_metadata()
+                && metadata.title.is_some();
+            progress.cost = progress.cost + cost;
+            progress.trace.push(TraceStep {
+                step: ReadStep::Site.as_str().to_owned(),
+                outcome: if is_sufficient {
+                    TraceOutcome::Answered
+                } else {
+                    TraceOutcome::Insufficient
+                },
+                detail: "the site described the address".to_owned(),
+                elapsed_ms,
+                cost,
+            });
+            progress.site_metadata = Some(metadata.clone());
+            progress.answer = Some((
+                ReadStep::Site,
+                StepAnswer {
+                    final_address: read.address.clone(),
+                    status: 200,
+                    content: ReadContentDto {
+                        metadata: Some(metadata),
+                        ..ReadContentDto::default()
+                    },
+                    is_sufficient,
+                },
+            ));
+            return;
+        }
+    }
+
     fn can_afford(read: &ParsedRead, progress: &Progress, cost: Cost) -> bool {
         read.max_cost.is_none_or(|max| progress.cost + cost <= max)
     }
@@ -478,6 +561,7 @@ impl ReadPage {
         }
         let started = self.deps.clock.now();
         let outcome = match step {
+            ReadStep::Site => return true,
             ReadStep::Head | ReadStep::Http => self.fetch(read, step).await,
             ReadStep::Browser => self.render(read).await,
         };
@@ -485,7 +569,14 @@ impl ReadPage {
             u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
         progress.cost = progress.cost + cost;
         match outcome {
-            Ok(answer) => {
+            Ok(mut answer) => {
+                if let Some(described) = progress.site_metadata.clone() {
+                    answer.content.metadata = answer
+                        .content
+                        .metadata
+                        .take()
+                        .map(|read| described.filled_from(read));
+                }
                 progress.trace.push(TraceStep {
                     step: step.as_str().to_owned(),
                     outcome: if answer.is_sufficient {
@@ -501,13 +592,7 @@ impl ReadPage {
                 true
             }
             Err(failure) => {
-                let is_final = matches!(
-                    failure.code(),
-                    FailureCode::BlockedAddress
-                        | FailureCode::RobotsDisallowed
-                        | FailureCode::InvalidSelection
-                        | FailureCode::ProfileBusy
-                );
+                let is_final = failure.is_final();
                 progress.trace.push(TraceStep {
                     step: step.as_str().to_owned(),
                     outcome: TraceOutcome::Failed,
@@ -549,10 +634,7 @@ impl ReadPage {
             })
             .await?;
         if !fetched.is_success() {
-            return Err(ReadFailure::new(
-                FailureCode::HttpError,
-                format!("the server answered {}", fetched.status),
-            ));
+            return Err(ReadFailure::refused_with_status(fetched.status));
         }
         let response = ResponseDto {
             status: fetched.status,
@@ -608,6 +690,9 @@ impl ReadPage {
                 should_capture_accessibility: read.parts.contains(Part::Accessibility),
             })
             .await?;
+        if rendered.status >= 400 {
+            return Err(ReadFailure::refused_with_status(rendered.status));
+        }
         let document = PageDocument {
             address: rendered.final_address.clone(),
             content: rendered.content,
@@ -644,22 +729,10 @@ impl ReadPage {
         read: &ParsedRead,
         document: &PageDocument,
     ) -> std::result::Result<ExtractedParts, ReadFailure> {
-        let mut extracted = self
-            .deps
+        self.deps
             .extractor
             .extract(document, &read.extraction)
-            .await?;
-        if let Some(metadata) = extracted.metadata.take() {
-            let mut filled = metadata;
-            for resolver in &self.deps.site_resolvers {
-                if let Ok(Some(resolved)) = resolver.resolve(&read.address).await {
-                    filled = resolved.filled_from(filled);
-                    break;
-                }
-            }
-            extracted.metadata = Some(filled);
-        }
-        Ok(extracted)
+            .await
     }
 
     fn answer(

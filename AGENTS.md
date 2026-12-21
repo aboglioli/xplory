@@ -54,6 +54,11 @@ is the one place that chooses implementations and builds every context from sett
 - `robots.txt` is consulted only when `fetch.respect_robots` is on; it is off by default.
 - In a browser, `robots.txt` is checked for the address a read or a `goto` names, not for what the page loads
   or navigates to afterwards; the destination policy still applies to every connection.
+- A read stops at the first failure no other way could change (`ReadFailure::is_final`): a blocked address, a
+  document that is not a page, a status such as 404. Only 403, 406, 429 and 503 are tried again in a browser,
+  and an error status in the browser is a failure, never content.
+- A site that describes its own addresses (`SiteMetadataResolver`) is asked before the page when metadata is
+  wanted. Its answer is the whole read when nothing else was asked for, and it survives a page that fails.
 - A run of a script is not recorded in the history; the reads it makes are.
 - A read through a program costs the fixed program cost, whatever the program reads.
 

@@ -10,6 +10,8 @@
   match a query.
 - A destination policy for every outbound request: public addresses only unless allowed, the whole DNS answer
   checked, connections pinned, redirects followed one hop at a time; robots rules obeyed when the operator turns them on.
+- Metadata from sites that describe their own addresses (YouTube and Vimeo through oEmbed), asked before the
+  page and kept when the page refuses to load.
 - Web search through a SearXNG instance.
 - Rendering and browser sessions on a remote Chromium over the DevTools protocol, each page in its own context
   behind a proxy that applies the destination policy, with named cookie profiles.

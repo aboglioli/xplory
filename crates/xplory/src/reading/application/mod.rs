@@ -15,7 +15,7 @@ pub use admit_destination::AdmitDestination;
 pub use expire_reads::ExpireReads;
 pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
 pub use read_dto::{FailureDto, ReadContentDto, ReadDto, ResponseDto, ScreenshotDto, TraceStepDto};
-pub use read_page::{ReadPage, ReadPageCommand, ReadPageDeps, ReadPageRequest};
+pub use read_page::{ReadPage, ReadPageCommand, ReadPageDeps, ReadPageRequest, Selectors};
 pub use read_settings::ReadSettings;
 
 pub struct ReadingApplication {

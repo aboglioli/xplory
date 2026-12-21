@@ -11,8 +11,9 @@ use crate::access::contract::{Caller, Capability, KeyId};
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::domain::{
-    DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode, FetchedDocument, PageRenderer,
-    ReadFailure, RenderRequest, RenderedPage,
+    DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode, FetchedDocument, MetadataSource,
+    PageMetadata, PageRenderer, ReadFailure, RenderRequest, RenderedPage, SiteMetadataResolver,
+    Sourced,
 };
 use crate::reading::infrastructure::{
     DisabledProgramReader, EncodingDocumentDecoder, HtmlDocumentExtractor, MemoryBodyStore,
@@ -37,6 +38,7 @@ struct ScriptedFetcher {
 
 struct ScriptedRenderer {
     is_available: bool,
+    status: u16,
     requests: Mutex<Vec<RenderRequest>>,
 }
 
@@ -87,7 +89,7 @@ impl PageRenderer for ScriptedRenderer {
         self.requests.lock().unwrap().push(request.clone());
         Ok(RenderedPage {
             final_address: request.address.clone(),
-            status: 200,
+            status: self.status,
             content: RENDERED.to_owned(),
             screenshot: request
                 .should_capture_screenshot
@@ -108,9 +110,48 @@ struct Fixture {
     clock: Arc<MemoryClock>,
 }
 
+struct DescribingSite {
+    outcome: std::result::Result<Option<PageMetadata>, ReadFailure>,
+    asked: Mutex<u32>,
+}
+
+#[async_trait]
+impl SiteMetadataResolver for DescribingSite {
+    async fn resolve(
+        &self,
+        _address: &xplory_address::WebAddress,
+    ) -> std::result::Result<Option<PageMetadata>, ReadFailure> {
+        *self.asked.lock().unwrap() += 1;
+        self.outcome.clone()
+    }
+}
+
+fn described(title: &str) -> Arc<DescribingSite> {
+    Arc::new(DescribingSite {
+        outcome: Ok(Some(PageMetadata {
+            title: Some(Sourced::new(title.to_owned(), MetadataSource::SiteResolver)),
+            author: Some(Sourced::new(
+                "The channel".to_owned(),
+                MetadataSource::SiteResolver,
+            )),
+            ..PageMetadata::default()
+        })),
+        asked: Mutex::new(0),
+    })
+}
+
 fn fixture(
     whole: std::result::Result<(u16, &'static str), ReadFailure>,
     can_render: bool,
+) -> Fixture {
+    fixture_with(whole, can_render, 200, Vec::new())
+}
+
+fn fixture_with(
+    whole: std::result::Result<(u16, &'static str), ReadFailure>,
+    can_render: bool,
+    rendered_status: u16,
+    site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
 ) -> Fixture {
     let events = Arc::new(MemoryEventLog::new());
     let bodies = Arc::new(MemoryBodyStore::new());
@@ -121,6 +162,7 @@ fn fixture(
     });
     let renderer = Arc::new(ScriptedRenderer {
         is_available: can_render,
+        status: rendered_status,
         requests: Mutex::new(Vec::new()),
     });
     let application = ReadingApplication::new(
@@ -130,7 +172,7 @@ fn fixture(
             extractor: Arc::new(HtmlDocumentExtractor),
             renderer: Arc::<ScriptedRenderer>::clone(&renderer),
             programs: Arc::new(DisabledProgramReader),
-            site_resolvers: Vec::new(),
+            site_resolvers,
             records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
             bodies: Arc::<MemoryBodyStore>::clone(&bodies),
             fingerprinter: Arc::new(Sha256RequestFingerprinter),
@@ -605,4 +647,252 @@ async fn expired_reads_lose_their_record_and_their_stored_content() {
         .await
         .unwrap();
     assert!(listed.is_empty());
+}
+
+fn steps(read: &ReadDto) -> Vec<(String, String)> {
+    read.trace
+        .iter()
+        .map(|step| (step.step.clone(), step.outcome.clone()))
+        .collect()
+}
+
+fn pair(step: &str, outcome: &str) -> (String, String) {
+    (step.to_owned(), outcome.to_owned())
+}
+
+#[tokio::test]
+async fn a_page_that_does_not_exist_fails_without_trying_the_browser() {
+    for status in [404, 410, 401, 500] {
+        let fixture = fixture(Ok((status, "<html><body>no</body></html>")), true);
+        let read = fixture
+            .application
+            .read_page
+            .execute(command(&["markdown"], "auto"))
+            .await
+            .unwrap();
+        assert!(!read.ok, "{status}");
+        let failure = read.failure.clone().unwrap();
+        assert_eq!(failure.code, "http_error");
+        assert_eq!(failure.detail, format!("the server answered {status}"));
+        assert_eq!(read.cost, 1);
+        assert_eq!(steps(&read), [pair("http", "failed")]);
+        assert!(fixture.renderer.requests.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_a_browser_may_pass_is_tried_in_the_browser() {
+    for status in [403, 429, 503] {
+        let fixture = fixture(Ok((status, "<html><body>wait</body></html>")), true);
+        let read = fixture
+            .application
+            .read_page
+            .execute(command(&["markdown"], "auto"))
+            .await
+            .unwrap();
+        assert!(read.ok, "{status}");
+        assert_eq!(read.via.as_deref(), Some("browser"));
+        assert_eq!(
+            steps(&read),
+            [pair("http", "failed"), pair("browser", "answered")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_error_page_in_the_browser_is_a_failure_not_content() {
+    let fixture = fixture_with(
+        Ok((429, "<html><body>wait</body></html>")),
+        true,
+        429,
+        Vec::new(),
+    );
+    let read = fixture
+        .application
+        .read_page
+        .execute(command(&["markdown"], "auto"))
+        .await
+        .unwrap();
+    assert!(!read.ok);
+    assert!(read.content.is_none());
+    let failure = read.failure.clone().unwrap();
+    assert_eq!(failure.code, "http_error");
+    assert_eq!(failure.detail, "the server answered 429");
+    assert_eq!(
+        steps(&read),
+        [pair("http", "failed"), pair("browser", "failed")]
+    );
+
+    let forced = fixture_with(Ok((200, ARTICLE)), true, 404, Vec::new());
+    let read = forced
+        .application
+        .read_page
+        .execute(command(&["markdown"], "browser"))
+        .await
+        .unwrap();
+    assert_eq!(read.failure.unwrap().detail, "the server answered 404");
+}
+
+#[tokio::test]
+async fn a_document_that_is_not_a_page_fails_without_trying_the_browser() {
+    let fixture = fixture(
+        Err(ReadFailure::new(
+            FailureCode::UnsupportedContent,
+            "application/pdf is not a readable document",
+        )),
+        true,
+    );
+    let read = fixture
+        .application
+        .read_page
+        .execute(command(&["markdown"], "auto"))
+        .await
+        .unwrap();
+    assert!(!read.ok);
+    assert_eq!(read.failure.unwrap().code, "unsupported_content");
+    assert_eq!(read.cost, 1);
+    assert!(fixture.renderer.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_query_brings_the_passages_that_match_it() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    let mut asking = command(&["metadata"], "auto");
+    asking.query = Some("sufficiency rule".to_owned());
+    let read = fixture.application.read_page.execute(asking).await.unwrap();
+    let content = read.content.unwrap();
+    let excerpts = content.excerpts.unwrap();
+    assert!(!excerpts.is_empty());
+    assert!(excerpts[0].contains("sufficiency rule"));
+    assert!(content.text.is_none());
+    assert_eq!(read.via.as_deref(), Some("http"));
+}
+
+#[tokio::test]
+async fn a_site_that_describes_the_address_answers_metadata_without_loading_the_page() {
+    let site = described("A video");
+    let fixture = fixture_with(
+        Ok((429, "<html><body>wait</body></html>")),
+        true,
+        429,
+        vec![Arc::<DescribingSite>::clone(&site)],
+    );
+    let read = fixture
+        .application
+        .read_page
+        .execute(command(&["metadata"], "auto"))
+        .await
+        .unwrap();
+    assert!(read.ok);
+    assert_eq!(read.via.as_deref(), Some("site"));
+    assert_eq!(read.cost, 1);
+    assert_eq!(steps(&read), [pair("site", "answered")]);
+    let metadata = read.content.unwrap().metadata.unwrap();
+    assert_eq!(metadata.title.unwrap().value, "A video");
+    assert_eq!(
+        metadata.author.unwrap().source,
+        MetadataSource::SiteResolver
+    );
+    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
+    assert_eq!(*site.asked.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn what_the_site_says_survives_a_page_that_refuses_to_load() {
+    let fixture = fixture_with(
+        Ok((429, "<html><body>wait</body></html>")),
+        true,
+        429,
+        vec![described("A video")],
+    );
+    let read = fixture
+        .application
+        .read_page
+        .execute(command(&["metadata", "markdown"], "auto"))
+        .await
+        .unwrap();
+    assert!(read.ok);
+    assert_eq!(read.via.as_deref(), Some("site"));
+    assert_eq!(
+        steps(&read),
+        [
+            pair("site", "insufficient"),
+            pair("http", "failed"),
+            pair("browser", "failed")
+        ]
+    );
+    let content = read.content.unwrap();
+    assert_eq!(content.metadata.unwrap().title.unwrap().value, "A video");
+    assert!(content.markdown.is_none());
+}
+
+#[tokio::test]
+async fn what_the_site_says_wins_over_the_page_and_the_page_fills_the_rest() {
+    let site = described("The real title");
+    let fixture = fixture_with(
+        Ok((200, ARTICLE)),
+        true,
+        200,
+        vec![Arc::<DescribingSite>::clone(&site)],
+    );
+    let read = fixture
+        .application
+        .read_page
+        .execute(command(&["metadata", "markdown"], "auto"))
+        .await
+        .unwrap();
+    assert_eq!(read.via.as_deref(), Some("http"));
+    assert_eq!(read.cost, 2);
+    let content = read.content.unwrap();
+    let metadata = content.metadata.unwrap();
+    assert_eq!(metadata.title.unwrap().value, "The real title");
+    assert_eq!(metadata.language.as_deref(), None);
+    assert!(content.markdown.unwrap().starts_with("# An article"));
+    assert_eq!(*site.asked.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_site_that_does_not_know_the_address_or_fails_changes_nothing() {
+    for outcome in [
+        Ok(None),
+        Err(ReadFailure::new(FailureCode::Unreachable, "down")),
+    ] {
+        let has_failed = outcome.is_err();
+        let site = Arc::new(DescribingSite {
+            outcome,
+            asked: Mutex::new(0),
+        });
+        let fixture = fixture_with(Ok((200, ARTICLE)), true, 200, vec![site]);
+        let read = fixture
+            .application
+            .read_page
+            .execute(command(&["metadata"], "auto"))
+            .await
+            .unwrap();
+        assert!(read.ok);
+        assert_eq!(read.via.as_deref(), Some("head"));
+        assert_eq!(read.trace.len(), if has_failed { 2 } else { 1 });
+        assert_eq!(
+            read.content.unwrap().metadata.unwrap().title.unwrap().value,
+            "An article"
+        );
+    }
+}
+
+#[test]
+fn selectors_are_one_string_or_a_list() {
+    let one: ReadPageRequest =
+        serde_json::from_str(r#"{"url":"https://example.com/","include":"main"}"#).unwrap();
+    let many: ReadPageRequest = serde_json::from_str(
+        r#"{"url":"https://example.com/","include":["main","article"],"exclude":["nav"]}"#,
+    )
+    .unwrap();
+    let key = caller(&[Capability::Read]);
+    assert_eq!(
+        one.into_command(key.clone()).include.as_deref(),
+        Some("main")
+    );
+    let many = many.into_command(key);
+    assert_eq!(many.include.as_deref(), Some("main, article"));
+    assert_eq!(many.exclude.as_deref(), Some("nav"));
 }

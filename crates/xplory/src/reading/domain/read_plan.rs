@@ -19,6 +19,7 @@ pub enum ReadVia {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadStep {
+    Site,
     Head,
     Http,
     Browser,
@@ -74,6 +75,7 @@ impl fmt::Display for ReadVia {
 impl ReadStep {
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::Site => "site",
             Self::Head => "head",
             Self::Http => "http",
             Self::Browser => "browser",
