@@ -7,13 +7,14 @@ use super::database::PostgresDatabase;
 const IMAGE: &str = "docker.io/library/postgres";
 const TAG: &str = "18.7-alpine";
 
-pub(crate) struct TestDatabase {
-    pub(crate) database: PostgresDatabase,
+pub struct TestDatabase {
+    pub database: PostgresDatabase,
+    pub url: String,
     _container: ContainerAsync<GenericImage>,
 }
 
 impl TestDatabase {
-    pub(crate) async fn start() -> Self {
+    pub async fn start() -> Self {
         let container = GenericImage::new(IMAGE, TAG)
             .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(
@@ -34,6 +35,7 @@ impl TestDatabase {
         database.migrate().await.expect("the migrations apply");
         Self {
             database,
+            url,
             _container: container,
         }
     }

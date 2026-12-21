@@ -57,6 +57,7 @@ pub struct PageExchangeDto {
     pub resource_kind: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDto {
     pub id: String,
@@ -100,6 +101,7 @@ pub struct SessionStepCommand {
     pub should_ignore_robots: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionStepDto {
     pub url: Option<String>,

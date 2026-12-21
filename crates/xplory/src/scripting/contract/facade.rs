@@ -17,6 +17,7 @@ pub struct RunProgramCommand {
     pub input: Value,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunDto {
     pub ok: bool,
@@ -29,12 +30,14 @@ pub struct RunDto {
     pub program: Option<ProgramReferenceDto>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunFailureDto {
     pub code: String,
     pub detail: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramReferenceDto {
     pub name: String,

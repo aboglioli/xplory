@@ -1,3 +1,4 @@
+mod disabled_script_runtime;
 mod local_program_host_provider;
 mod memory_program_repository;
 #[cfg(feature = "postgres")]
@@ -11,6 +12,7 @@ mod swc_source_translator;
 #[cfg(all(test, feature = "postgres"))]
 mod conformance;
 
+pub use disabled_script_runtime::{DisabledScriptRuntime, DisabledSourceTranslator};
 pub use local_program_host_provider::LocalProgramHostProvider;
 pub use memory_program_repository::MemoryProgramRepository;
 #[cfg(feature = "postgres")]

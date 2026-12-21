@@ -1,0 +1,397 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::access::application::{AccessApplication, AccessApplicationDeps};
+use crate::access::contract::Cost;
+use crate::access::domain::{BudgetLedger, KeyRepository};
+use crate::access::infrastructure::{
+    MemoryBudgetLedger, MemoryKeyRepository, MemoryRequestLimiter, RandomTokenGenerator,
+    Sha256TokenHasher,
+};
+use crate::browsing::application::{
+    BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings,
+};
+use crate::browsing::contract::BrowsingFacade;
+use crate::browsing::domain::{BrowserEngine, ProfileStore};
+use crate::browsing::infrastructure::{
+    DisabledBrowserEngine, DiskProfileStore, LocalDestinationGuard, MemoryProfileStore,
+    PolicyForwardProxy,
+};
+use crate::event_log::MemoryEventLog;
+use crate::kernel::{Clock, DomainError, IdGenerator, Result, SystemClock, UuidV7IdGenerator};
+#[cfg(feature = "postgres")]
+use crate::postgres::PostgresDatabase;
+use crate::reading::application::{
+    AdmitDestination, ReadPageDeps, ReadSettings, ReadingApplication,
+};
+use crate::reading::domain::{
+    BodyStore, DestinationPolicy, DocumentFetcher, HostResolver, PageRenderer, ReadRecordRepository,
+};
+use crate::reading::infrastructure::{
+    DisabledPageRenderer, DiskBodyStore, EncodingDocumentDecoder, FetchSettings,
+    HtmlDocumentExtractor, LocalPageRenderer, LocalProgramReader, MemoryBodyStore,
+    MemoryReadRecordRepository, ReqwestDocumentFetcher, Sha256RequestFingerprinter,
+    TokioHostResolver,
+};
+use crate::scripting::application::{
+    ScriptingApplication, ScriptingApplicationDeps, ScriptingSettings,
+};
+use crate::scripting::contract::ScriptingFacade;
+use crate::scripting::domain::{ProgramRepository, ScriptRuntime, SourceTranslator};
+use crate::scripting::infrastructure::{
+    DisabledScriptRuntime, DisabledSourceTranslator, LocalProgramHostProvider,
+    MemoryProgramRepository, Sha256SourceVersioner,
+};
+use crate::search::application::SearchWeb;
+use crate::search::domain::WebSearcher;
+use crate::search::infrastructure::{DisabledWebSearcher, SearxngWebSearcher};
+
+#[derive(Debug, Clone)]
+pub struct DatabaseSettings {
+    pub url: String,
+    pub max_connections: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchSettings {
+    pub searxng_address: String,
+    pub timeout: Duration,
+    pub cost: Cost,
+    pub default_limit: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct BrowserSettings {
+    pub endpoint: String,
+    pub proxy_listen: SocketAddr,
+    pub proxy_address: Option<String>,
+    pub user_agent: Option<String>,
+    pub connect_timeout: Duration,
+    pub command_timeout: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct XplorySettings {
+    pub database: Option<DatabaseSettings>,
+    pub data_directory: Option<PathBuf>,
+    pub policy: DestinationPolicy,
+    pub fetch: FetchSettings,
+    pub read: ReadSettings,
+    pub retention: Duration,
+    pub search: Option<SearchSettings>,
+    pub browser: Option<BrowserSettings>,
+    pub browsing: BrowsingSettings,
+    pub scripting: Option<ScriptingSettings>,
+}
+
+pub struct Xplory {
+    pub access: AccessApplication,
+    pub reading: Arc<ReadingApplication>,
+    pub search: Arc<SearchWeb>,
+    pub browsing: Arc<BrowsingApplication>,
+    pub scripting: Arc<ScriptingApplication>,
+    can_search: bool,
+    can_render: bool,
+    can_run: bool,
+    #[cfg(feature = "postgres")]
+    database: Option<PostgresDatabase>,
+    _proxy: Option<PolicyForwardProxy>,
+}
+
+struct Stores {
+    keys: Arc<dyn KeyRepository>,
+    ledger: Arc<dyn BudgetLedger>,
+    records: Arc<dyn ReadRecordRepository>,
+    programs: Arc<dyn ProgramRepository>,
+    #[cfg(feature = "postgres")]
+    database: Option<PostgresDatabase>,
+}
+
+impl Default for XplorySettings {
+    fn default() -> Self {
+        Self {
+            database: None,
+            data_directory: None,
+            policy: DestinationPolicy::public_only(),
+            fetch: FetchSettings::default(),
+            read: ReadSettings::default(),
+            retention: Duration::from_secs(30 * 24 * 3600),
+            search: None,
+            browser: None,
+            browsing: BrowsingSettings::default(),
+            scripting: Some(ScriptingSettings::default()),
+        }
+    }
+}
+
+impl Xplory {
+    pub async fn start(settings: XplorySettings) -> Result<Self> {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let ids: Arc<dyn IdGenerator> = Arc::new(UuidV7IdGenerator);
+        let stores = Stores::open(settings.database.as_ref()).await?;
+        let (bodies, profiles): (Arc<dyn BodyStore>, Arc<dyn ProfileStore>) =
+            match &settings.data_directory {
+                Some(directory) => (
+                    Arc::new(DiskBodyStore::new(directory.join("bodies"))),
+                    Arc::new(DiskProfileStore::new(directory.join("profiles"))),
+                ),
+                None => (
+                    Arc::new(MemoryBodyStore::new()),
+                    Arc::new(MemoryProfileStore::new()),
+                ),
+            };
+
+        let access = AccessApplication::new(AccessApplicationDeps {
+            keys: stores.keys,
+            tokens: Arc::new(RandomTokenGenerator),
+            hasher: Arc::new(Sha256TokenHasher),
+            limiter: Arc::new(MemoryRequestLimiter::new()),
+            ledger: stores.ledger,
+            ids: Arc::clone(&ids),
+            clock: Arc::clone(&clock),
+        });
+
+        let policy = Arc::new(settings.policy);
+        let resolver: Arc<dyn HostResolver> = Arc::new(TokioHostResolver);
+        let max_dns_answers = settings.fetch.max_dns_answers;
+        let fetcher: Arc<dyn DocumentFetcher> = Arc::new(ReqwestDocumentFetcher::new(
+            Arc::clone(&policy),
+            Arc::clone(&resolver),
+            settings.fetch,
+        )?);
+        let admission = Arc::new(AdmitDestination::new(
+            policy,
+            resolver,
+            Arc::clone(&fetcher),
+            max_dns_answers,
+        ));
+        let guard = Arc::new(LocalDestinationGuard::new(admission));
+
+        let (engine, proxy) = match &settings.browser {
+            Some(browser) => {
+                let proxy =
+                    PolicyForwardProxy::start(browser.proxy_listen, Arc::clone(&guard) as _)
+                        .await?;
+                let address = browser
+                    .proxy_address
+                    .clone()
+                    .unwrap_or_else(|| proxy.local_address().to_string());
+                (
+                    browser_engine(browser, format!("http://{address}"))?,
+                    Some(proxy),
+                )
+            }
+            None => (
+                Arc::new(DisabledBrowserEngine) as Arc<dyn BrowserEngine>,
+                None,
+            ),
+        };
+        let can_render = engine.is_available();
+        let browsing = Arc::new(BrowsingApplication::new(BrowsingApplicationDeps {
+            engine,
+            profiles,
+            guard,
+            ids: Arc::clone(&ids),
+            clock: Arc::clone(&clock),
+            settings: settings.browsing,
+        }));
+        let renderer: Arc<dyn PageRenderer> = if can_render {
+            Arc::new(LocalPageRenderer::new(
+                Arc::clone(&browsing) as Arc<dyn BrowsingFacade>
+            ))
+        } else {
+            Arc::new(DisabledPageRenderer)
+        };
+
+        let session_cost = settings.read.browser_cost;
+        let program_reader = Arc::new(LocalProgramReader::new());
+        let reading = Arc::new(ReadingApplication::new(
+            ReadPageDeps {
+                fetcher,
+                decoder: Arc::new(EncodingDocumentDecoder),
+                extractor: Arc::new(HtmlDocumentExtractor),
+                renderer,
+                programs: Arc::clone(&program_reader) as _,
+                site_resolvers: Vec::new(),
+                records: stores.records,
+                bodies,
+                fingerprinter: Arc::new(Sha256RequestFingerprinter),
+                ids: Arc::clone(&ids),
+                clock: Arc::clone(&clock),
+                settings: settings.read,
+            },
+            settings.retention,
+        ));
+
+        let (searcher, search_cost, search_limit): (Arc<dyn WebSearcher>, Cost, usize) =
+            match &settings.search {
+                Some(search) => (
+                    Arc::new(SearxngWebSearcher::new(
+                        &search.searxng_address,
+                        search.timeout,
+                    )?),
+                    search.cost,
+                    search.default_limit,
+                ),
+                None => (Arc::new(DisabledWebSearcher), Cost::new(1), 10),
+            };
+        let can_search = searcher.can_search();
+        let search = Arc::new(SearchWeb::new(searcher, search_cost, search_limit));
+
+        let (translator, runtime) = script_engine(settings.scripting.is_some());
+        let can_run = settings.scripting.is_some() && cfg!(feature = "scripting");
+        let scripting = Arc::new(ScriptingApplication::new(ScriptingApplicationDeps {
+            programs: stores.programs,
+            translator,
+            versioner: Arc::new(Sha256SourceVersioner),
+            runtime,
+            hosts: Arc::new(LocalProgramHostProvider::new(
+                Arc::clone(&reading),
+                Arc::clone(&search),
+                Arc::clone(&browsing),
+                session_cost,
+            )),
+            ids,
+            clock,
+            settings: settings.scripting.unwrap_or_default(),
+        }));
+        program_reader.connect(&(Arc::clone(&scripting) as Arc<dyn ScriptingFacade>));
+
+        Ok(Self {
+            access,
+            reading,
+            search,
+            browsing,
+            scripting,
+            can_search,
+            can_render,
+            can_run,
+            #[cfg(feature = "postgres")]
+            database: stores.database,
+            _proxy: proxy,
+        })
+    }
+
+    pub fn can_search(&self) -> bool {
+        self.can_search
+    }
+
+    pub fn can_render(&self) -> bool {
+        self.can_render
+    }
+
+    pub fn can_run(&self) -> bool {
+        self.can_run
+    }
+
+    pub async fn is_ready(&self) -> bool {
+        #[cfg(feature = "postgres")]
+        if let Some(database) = &self.database {
+            return database.is_reachable().await;
+        }
+        true
+    }
+
+    pub async fn maintain(&self) -> Result<()> {
+        self.reading.expire_reads.execute().await?;
+        self.browsing.close_idle_sessions.execute().await?;
+        Ok(())
+    }
+
+    pub async fn stop(&self) {
+        self.browsing.close_idle_sessions.close_all().await;
+    }
+}
+
+impl Stores {
+    async fn open(database: Option<&DatabaseSettings>) -> Result<Self> {
+        let Some(settings) = database else {
+            let events = Arc::new(MemoryEventLog::new());
+            return Ok(Self {
+                keys: Arc::new(MemoryKeyRepository::new(Arc::clone(&events))),
+                ledger: Arc::new(MemoryBudgetLedger::new()),
+                records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
+                programs: Arc::new(MemoryProgramRepository::new(events)),
+                #[cfg(feature = "postgres")]
+                database: None,
+            });
+        };
+        Self::postgres(settings).await
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn postgres(settings: &DatabaseSettings) -> Result<Self> {
+        use crate::access::infrastructure::{PostgresBudgetLedger, PostgresKeyRepository};
+        use crate::reading::infrastructure::PostgresReadRecordRepository;
+        use crate::scripting::infrastructure::PostgresProgramRepository;
+
+        let database = PostgresDatabase::connect(&settings.url, settings.max_connections).await?;
+        let pending = database.pending_migrations().await?;
+        if !pending.is_empty() {
+            return Err(DomainError::unavailable(format!(
+                "the database is missing migrations ({}); run the migrate command first",
+                pending.join(", ")
+            )));
+        }
+        Ok(Self {
+            keys: Arc::new(PostgresKeyRepository::new(&database)),
+            ledger: Arc::new(PostgresBudgetLedger::new(&database)),
+            records: Arc::new(PostgresReadRecordRepository::new(&database)),
+            programs: Arc::new(PostgresProgramRepository::new(&database)),
+            database: Some(database),
+        })
+    }
+
+    #[cfg(not(feature = "postgres"))]
+    async fn postgres(_settings: &DatabaseSettings) -> Result<Self> {
+        Err(DomainError::unavailable(
+            "this build has no PostgreSQL support",
+        ))
+    }
+}
+
+#[cfg(feature = "browser")]
+fn browser_engine(settings: &BrowserSettings, proxy: String) -> Result<Arc<dyn BrowserEngine>> {
+    use crate::browsing::infrastructure::{CdpBrowserEngine, CdpSettings};
+
+    Ok(Arc::new(CdpBrowserEngine::new(CdpSettings {
+        endpoint: settings.endpoint.clone(),
+        proxy: Some(proxy),
+        user_agent: settings.user_agent.clone(),
+        connect_timeout: settings.connect_timeout,
+        command_timeout: settings.command_timeout,
+    })))
+}
+
+#[cfg(not(feature = "browser"))]
+fn browser_engine(_settings: &BrowserSettings, _proxy: String) -> Result<Arc<dyn BrowserEngine>> {
+    Err(DomainError::unavailable(
+        "this build has no browser support",
+    ))
+}
+
+#[cfg(feature = "scripting")]
+fn script_engine(is_enabled: bool) -> (Arc<dyn SourceTranslator>, Arc<dyn ScriptRuntime>) {
+    use crate::scripting::infrastructure::{QuickJsScriptRuntime, SwcSourceTranslator};
+
+    if is_enabled {
+        return (
+            Arc::new(SwcSourceTranslator),
+            Arc::new(QuickJsScriptRuntime),
+        );
+    }
+    (
+        Arc::new(DisabledSourceTranslator),
+        Arc::new(DisabledScriptRuntime),
+    )
+}
+
+#[cfg(not(feature = "scripting"))]
+fn script_engine(_is_enabled: bool) -> (Arc<dyn SourceTranslator>, Arc<dyn ScriptRuntime>) {
+    (
+        Arc::new(DisabledSourceTranslator),
+        Arc::new(DisabledScriptRuntime),
+    )
+}

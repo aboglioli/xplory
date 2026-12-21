@@ -44,6 +44,10 @@ swc_ts_fast_strip = "62"
 testcontainers = "0.29"
 thiserror = "2"
 url = "2"
+utoipa = "6"
+clap = { version = "4.6", features = ["derive", "env"] }
+figment = { version = "0.10", features = ["toml", "env"] }
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

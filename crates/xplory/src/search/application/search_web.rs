@@ -19,6 +19,7 @@ pub struct SearchWebCommand {
     pub site: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchWebRequest {
@@ -42,6 +43,7 @@ impl SearchWebRequest {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchDto {
     pub query: String,
@@ -49,6 +51,7 @@ pub struct SearchDto {
     pub results: Vec<SearchResultDto>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchResultDto {
     pub url: String,

@@ -6,6 +6,7 @@ use crate::reading::domain::{
     TraceStep,
 };
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadDto {
     pub id: String,
@@ -23,12 +24,14 @@ pub struct ReadDto {
     pub trace: Vec<TraceStepDto>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureDto {
     pub code: String,
     pub detail: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceStepDto {
     pub step: String,
@@ -38,9 +41,11 @@ pub struct TraceStepDto {
     pub cost: u64,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReadContentDto {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
     pub metadata: Option<PageMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -49,10 +54,13 @@ pub struct ReadContentDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Vec<Object>>))]
     pub links: Option<Vec<PageLink>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
     pub structured: Option<StructuredData>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Vec<Object>>))]
     pub resources: Option<Vec<PageResource>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpts: Option<Vec<String>>,
@@ -61,6 +69,7 @@ pub struct ReadContentDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<ScreenshotDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Vec<Object>>))]
     pub network: Option<Vec<NetworkExchange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accessibility: Option<Value>,
@@ -70,16 +79,19 @@ pub struct ReadContentDto {
     pub truncated: Vec<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseDto {
     pub status: u16,
     pub final_url: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<Vec<String>>))]
     pub headers: Vec<(String, String)>,
     pub redirects: u32,
     pub elapsed_ms: u64,
     pub is_truncated: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotDto {
     pub media_type: String,

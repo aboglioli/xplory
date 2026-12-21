@@ -50,6 +50,7 @@ pub struct ReadPageCommand {
     pub should_capture_full_page: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReadPageRequest {

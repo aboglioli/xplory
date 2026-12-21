@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::domain::Key;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyDto {
     pub id: String,
@@ -17,6 +18,7 @@ pub struct KeyDto {
     pub revoked_at: Option<String>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssuedKeyDto {
     pub key: KeyDto,
