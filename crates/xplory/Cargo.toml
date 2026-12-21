@@ -11,6 +11,7 @@ repository.workspace = true
 default = []
 postgres = ["dep:sqlx", "eventuary/postgres"]
 browser = ["dep:chromiumoxide"]
+scripting = ["dep:rquickjs", "dep:swc_common", "dep:swc_ts_fast_strip"]
 
 [dependencies]
 xplory-address.workspace = true
@@ -25,6 +26,7 @@ futures.workspace = true
 hex.workspace = true
 htmd.workspace = true
 rand.workspace = true
+rquickjs = { workspace = true, optional = true }
 reqwest.workspace = true
 scraper.workspace = true
 sha2.workspace = true
@@ -34,6 +36,8 @@ eventuary.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, optional = true }
+swc_common = { workspace = true, optional = true }
+swc_ts_fast_strip = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

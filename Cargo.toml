@@ -27,6 +27,7 @@ futures = "0.3"
 hex = "0.4"
 htmd = "0.8"
 rand = "0.10"
+rquickjs = "0.15"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "gzip", "brotli", "stream", "json", "query"] }
 scraper = "0.29"
 sha2 = "0.11"
@@ -38,6 +39,8 @@ uuid = { version = "1", features = ["v7", "serde"] }
 psl = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+swc_common = "28"
+swc_ts_fast_strip = "62"
 testcontainers = "0.29"
 thiserror = "2"
 url = "2"

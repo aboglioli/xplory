@@ -19,6 +19,29 @@ pub struct SearchWebCommand {
     pub site: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchWebRequest {
+    pub query: String,
+    pub limit: Option<usize>,
+    pub language: Option<String>,
+    pub freshness: Option<String>,
+    pub site: Option<String>,
+}
+
+impl SearchWebRequest {
+    pub fn into_command(self, caller: Caller) -> SearchWebCommand {
+        SearchWebCommand {
+            caller,
+            query: self.query,
+            limit: self.limit,
+            language: self.language,
+            freshness: self.freshness,
+            site: self.site,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchDto {
     pub query: String,

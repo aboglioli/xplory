@@ -1,0 +1,116 @@
+/**
+ * The API a script receives. A script is exactly one function:
+ *
+ *   async (xplory: Xplory, input: unknown) => { ... return value; }
+ *
+ * TypeScript types are removed before it runs; nothing is type-checked.
+ * Only the returned value comes back, as JSON. There are no imports, no
+ * timers, no network and no file system: everything goes through `xplory`.
+ */
+interface Xplory {
+  /** Read one page. The answer has the same shape as `POST /v1/read`. */
+  read(url: string, options?: ReadOptions): Promise<Read>;
+  /** Search the web. The answer has the same shape as `POST /v1/search`. */
+  search(query: string, options?: SearchOptions): Promise<Search>;
+  browser: {
+    /** Open a browser page of your own. It is closed when the script ends. */
+    open(options?: { profile?: string; viewport?: { width: number; height: number } }): Promise<Page>;
+  };
+  /** Pause, at most 60 seconds a call. */
+  sleep(milliseconds: number): Promise<void>;
+  /** Write a line to the logs returned with the result. `console.log` does the same. */
+  log(...values: unknown[]): void;
+}
+
+type Part =
+  | 'metadata' | 'text' | 'markdown' | 'html' | 'links' | 'structured' | 'resources'
+  | 'response' | 'screenshot' | 'network' | 'accessibility';
+
+interface ReadOptions {
+  want?: Part[];
+  via?: 'auto' | 'head' | 'http' | 'browser';
+  headers?: Record<string, string>;
+  cookies?: Record<string, string>;
+  timeout_ms?: number;
+  max_bytes?: number;
+  ignore_robots?: boolean;
+  include?: string;
+  exclude?: string;
+  main_content?: boolean;
+  query?: string;
+  max_age_seconds?: number;
+  max_cost?: number;
+  max_chars?: number;
+  wait_for?: string;
+  actions?: Action[];
+  viewport?: { width: number; height: number };
+  profile?: string;
+  full_page?: boolean;
+}
+
+type Action =
+  | { action: 'click'; selector: string }
+  | { action: 'fill'; selector: string; value: string }
+  | { action: 'select'; selector: string; value: string }
+  | { action: 'press'; key: string }
+  | { action: 'hover'; selector: string }
+  | { action: 'scroll_to'; selector: string }
+  | { action: 'scroll_to_bottom' }
+  | { action: 'wait_for'; selector: string }
+  | { action: 'wait'; milliseconds: number };
+
+interface Read {
+  id: string;
+  ok: boolean;
+  url: string;
+  final_url: string | null;
+  status: number | null;
+  via: string | null;
+  cached: boolean;
+  cost: number;
+  failure: { code: string; detail: string } | null;
+  content: {
+    metadata?: Record<string, unknown>;
+    text?: string;
+    markdown?: string;
+    html?: string;
+    links?: { url: string; text: string; kind: string }[];
+    structured?: unknown[];
+    [part: string]: unknown;
+  } | null;
+}
+
+interface SearchOptions {
+  limit?: number;
+  language?: string;
+  freshness?: 'day' | 'week' | 'month' | 'year';
+  site?: string;
+}
+
+interface Search {
+  query: string;
+  cost: number;
+  results: { url: string; title: string; snippet: string; source: string | null; published_at: string | null }[];
+}
+
+interface Page {
+  readonly id: string;
+  goto(url: string, options?: { ignoreRobots?: boolean }): Promise<{ url: string | null; status: number | null }>;
+  click(selector: string): Promise<void>;
+  fill(selector: string, value: string): Promise<void>;
+  select(selector: string, value: string): Promise<void>;
+  press(key: string): Promise<void>;
+  hover(selector: string): Promise<void>;
+  scrollTo(selector: string): Promise<void>;
+  scrollToBottom(): Promise<void>;
+  waitFor(selector: string): Promise<void>;
+  wait(milliseconds: number): Promise<void>;
+  /** Run a function inside the page. It cannot see the script's variables; pass what it needs as the argument. */
+  evaluate<T = unknown>(script: string | ((argument: any) => T | Promise<T>), argument?: unknown): Promise<T>;
+  content(): Promise<string>;
+  text(): Promise<string>;
+  find(text: string): Promise<unknown>;
+  screenshot(options?: { fullPage?: boolean }): Promise<string>;
+  url(): Promise<string>;
+  close(): Promise<void>;
+}

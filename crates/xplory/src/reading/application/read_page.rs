@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -5,6 +6,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use serde::Deserialize;
 use serde_json::json;
 use xplory_address::WebAddress;
 
@@ -46,6 +48,59 @@ pub struct ReadPageCommand {
     pub viewport: Option<Viewport>,
     pub profile: Option<String>,
     pub should_capture_full_page: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReadPageRequest {
+    pub url: String,
+    pub want: Vec<String>,
+    pub via: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub cookies: BTreeMap<String, String>,
+    pub timeout_ms: Option<u64>,
+    pub max_bytes: Option<u64>,
+    pub ignore_robots: bool,
+    pub include: Option<String>,
+    pub exclude: Option<String>,
+    pub main_content: bool,
+    pub query: Option<String>,
+    pub max_age_seconds: Option<u64>,
+    pub max_cost: Option<u64>,
+    pub max_chars: Option<usize>,
+    pub wait_for: Option<String>,
+    pub actions: Vec<PageAction>,
+    pub viewport: Option<Viewport>,
+    pub profile: Option<String>,
+    pub full_page: bool,
+}
+
+impl ReadPageRequest {
+    pub fn into_command(self, caller: Caller) -> ReadPageCommand {
+        ReadPageCommand {
+            caller,
+            url: self.url,
+            want: self.want,
+            via: self.via.unwrap_or_else(|| "auto".to_owned()),
+            headers: self.headers.into_iter().collect(),
+            cookies: self.cookies.into_iter().collect(),
+            timeout_ms: self.timeout_ms,
+            max_bytes: self.max_bytes,
+            should_ignore_robots: self.ignore_robots,
+            include: self.include,
+            exclude: self.exclude,
+            should_keep_main_content_only: self.main_content,
+            query: self.query,
+            max_age_seconds: self.max_age_seconds,
+            max_cost: self.max_cost,
+            max_chars: self.max_chars,
+            wait_for: self.wait_for,
+            actions: self.actions,
+            viewport: self.viewport,
+            profile: self.profile,
+            should_capture_full_page: self.full_page,
+        }
+    }
 }
 
 pub struct ReadPageDeps {
