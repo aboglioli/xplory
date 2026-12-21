@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+version = "0.1.0"
+license = "MIT"
+repository = "https://github.com/aboglioli/xplory"
+
+[workspace.dependencies]
+xplory-address = { path = "crates/xplory-address" }
+
+psl = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = "2"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+await_holding_lock = "warn"
+clone_on_ref_ptr = "warn"
+collapsible_if = "warn"
+needless_collect = "warn"
+redundant_closure = "warn"
+str_to_string = "warn"

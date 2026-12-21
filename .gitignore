@@ -1,0 +1,5 @@
+/target
+/.worktrees
+/config/*.toml
+!/config/*.example.toml
+.env
