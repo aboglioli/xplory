@@ -1,11 +1,19 @@
+mod body_store;
 mod destination_policy;
 mod document_extractor;
 mod document_fetcher;
 mod host_resolver;
 mod page;
+mod page_renderer;
+mod program_reader;
 mod read_failure;
+mod read_plan;
+mod read_record;
+mod request_fingerprinter;
 mod requested_parts;
+mod site_metadata_resolver;
 
+pub use body_store::{BodyDigest, BodyStore};
 pub use destination_policy::{DestinationPolicy, PrivateAllowance};
 pub use document_extractor::{
     ContentSelection, DocumentDecoder, DocumentExtractor, DocumentKind, ExtractionRequest,
@@ -20,5 +28,14 @@ pub use page::{
     ExtractedParts, LinkKind, MetadataSource, PageLink, PageMetadata, PageResource, PageSignals,
     ResourceKind, Sourced, StructuredData,
 };
+pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPage};
+pub use program_reader::ProgramReader;
 pub use read_failure::{FailureCode, ReadFailure};
+pub use read_plan::{ReadPlan, ReadStep, ReadVia, is_sufficient};
+pub use read_record::{
+    ReadEffort, ReadIntent, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository,
+    RequestHash, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
+};
+pub use request_fingerprinter::RequestFingerprinter;
 pub use requested_parts::{Part, RequestedParts};
+pub use site_metadata_resolver::SiteMetadataResolver;

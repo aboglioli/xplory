@@ -1,16 +1,33 @@
+mod disabled_page_renderer;
+mod disk_body_store;
 mod encoding_document_decoder;
 mod fetch_settings;
 mod host_pacer;
 mod html_document_extractor;
+mod memory_body_store;
 mod memory_host_resolver;
+mod memory_read_record_repository;
+#[cfg(feature = "postgres")]
+mod postgres_read_record_repository;
 mod reqwest_document_fetcher;
 mod reqwest_policy_resolver;
 mod robots_rules;
+mod sha256_request_fingerprinter;
 mod tokio_host_resolver;
 
+#[cfg(all(test, feature = "postgres"))]
+mod conformance;
+
+pub use disabled_page_renderer::{DisabledPageRenderer, DisabledProgramReader};
+pub use disk_body_store::DiskBodyStore;
 pub use encoding_document_decoder::EncodingDocumentDecoder;
 pub use fetch_settings::FetchSettings;
 pub use html_document_extractor::HtmlDocumentExtractor;
+pub use memory_body_store::MemoryBodyStore;
 pub use memory_host_resolver::MemoryHostResolver;
+pub use memory_read_record_repository::MemoryReadRecordRepository;
+#[cfg(feature = "postgres")]
+pub use postgres_read_record_repository::PostgresReadRecordRepository;
 pub use reqwest_document_fetcher::ReqwestDocumentFetcher;
+pub use sha256_request_fingerprinter::Sha256RequestFingerprinter;
 pub use tokio_host_resolver::TokioHostResolver;

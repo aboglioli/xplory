@@ -1,4 +1,5 @@
 pub mod access;
+pub mod browsing;
 pub mod event_log;
 pub mod kernel;
 #[cfg(feature = "postgres")]

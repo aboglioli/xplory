@@ -1,0 +1,650 @@
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
+use serde_json::json;
+use xplory_address::WebAddress;
+
+use crate::access::contract::{Caller, Capability, Cost};
+use crate::browsing::contract::{PageAction, Viewport};
+use crate::kernel::{Clock, DomainError, IdGenerator, Result};
+use crate::reading::domain::{
+    BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
+    DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
+    PageDocument, PageRenderer, Part, ProgramReader, ReadEffort, ReadFailure, ReadIntent, ReadPlan,
+    ReadRecord, ReadRecordRepository, ReadStep, ReadVia, RenderRequest, RequestCookie,
+    RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule, SiteMetadataResolver,
+    StoredContent, TraceOutcome, TraceStep, is_sufficient,
+};
+
+use super::read_dto::{ReadContentDto, ReadDto, ResponseDto, ScreenshotDto};
+use super::read_settings::ReadSettings;
+
+#[derive(Debug, Clone)]
+pub struct ReadPageCommand {
+    pub caller: Caller,
+    pub url: String,
+    pub want: Vec<String>,
+    pub via: String,
+    pub headers: Vec<(String, String)>,
+    pub cookies: Vec<(String, String)>,
+    pub timeout_ms: Option<u64>,
+    pub max_bytes: Option<u64>,
+    pub should_ignore_robots: bool,
+    pub include: Option<String>,
+    pub exclude: Option<String>,
+    pub should_keep_main_content_only: bool,
+    pub query: Option<String>,
+    pub max_age_seconds: Option<u64>,
+    pub max_cost: Option<u64>,
+    pub max_chars: Option<usize>,
+    pub wait_for: Option<String>,
+    pub actions: Vec<PageAction>,
+    pub viewport: Option<Viewport>,
+    pub profile: Option<String>,
+    pub should_capture_full_page: bool,
+}
+
+pub struct ReadPageDeps {
+    pub fetcher: Arc<dyn DocumentFetcher>,
+    pub decoder: Arc<dyn DocumentDecoder>,
+    pub extractor: Arc<dyn DocumentExtractor>,
+    pub renderer: Arc<dyn PageRenderer>,
+    pub programs: Arc<dyn ProgramReader>,
+    pub site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
+    pub records: Arc<dyn ReadRecordRepository>,
+    pub bodies: Arc<dyn BodyStore>,
+    pub fingerprinter: Arc<dyn RequestFingerprinter>,
+    pub ids: Arc<dyn IdGenerator>,
+    pub clock: Arc<dyn Clock>,
+    pub settings: ReadSettings,
+}
+
+pub struct ReadPage {
+    deps: ReadPageDeps,
+}
+
+struct ParsedRead {
+    caller: Caller,
+    address: WebAddress,
+    parts: RequestedParts,
+    via: ReadVia,
+    headers: Vec<RequestHeader>,
+    cookies: Vec<RequestCookie>,
+    timeout: Option<Duration>,
+    max_bytes: Option<u64>,
+    robots: RobotsRule,
+    extraction: ExtractionRequest,
+    max_age: Duration,
+    max_cost: Option<Cost>,
+    max_chars: usize,
+    wait_for: Option<String>,
+    actions: Vec<PageAction>,
+    viewport: Viewport,
+    profile: Option<String>,
+    should_capture_full_page: bool,
+}
+
+struct Progress {
+    trace: Vec<TraceStep>,
+    cost: Cost,
+    answer: Option<(ReadStep, StepAnswer)>,
+    failure: Option<ReadFailure>,
+}
+
+struct StepAnswer {
+    final_address: WebAddress,
+    status: u16,
+    content: ReadContentDto,
+    is_sufficient: bool,
+}
+
+impl ParsedRead {
+    fn is_cacheable(&self) -> bool {
+        self.headers.iter().all(|header| !header.is_credential())
+            && self.cookies.is_empty()
+            && self.profile.is_none()
+            && self.actions.is_empty()
+            && self.via.program().is_none()
+            && !self.max_age.is_zero()
+    }
+
+    fn carries_credentials(&self) -> bool {
+        !self.cookies.is_empty()
+            || self.headers.iter().any(RequestHeader::is_credential)
+            || self.profile.is_some()
+    }
+
+    fn canonical(&self) -> String {
+        json!({
+            "address": self.address.cache_key(),
+            "parts": self.parts.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
+            "via": self.via.to_string(),
+            "headers": self.headers.iter().map(|header| (header.name(), header.value())).collect::<Vec<_>>(),
+            "include": self.extraction.selection.include,
+            "exclude": self.extraction.selection.exclude,
+            "main": self.extraction.selection.should_keep_main_content_only,
+            "query": self.extraction.query,
+            "robots": self.robots == RobotsRule::Obey,
+            "max_chars": self.max_chars,
+            "wait_for": self.wait_for,
+            "viewport": [self.viewport.width, self.viewport.height],
+            "full_page": self.should_capture_full_page,
+        })
+        .to_string()
+    }
+}
+
+impl ReadPage {
+    pub fn new(deps: ReadPageDeps) -> Self {
+        Self { deps }
+    }
+
+    pub async fn execute(&self, command: ReadPageCommand) -> Result<ReadDto> {
+        let read = self.parse(command)?;
+        let plan = ReadPlan::new(&read.via, &read.parts, self.deps.renderer.can_render())?;
+        let request_hash = read
+            .is_cacheable()
+            .then(|| self.deps.fingerprinter.fingerprint(&read.canonical()));
+        let intent = ReadIntent {
+            key_id: read.caller.key_id(),
+            address: read.address.clone(),
+            parts: read.parts.clone(),
+            via: read.via.clone(),
+            request_hash: request_hash.clone(),
+        };
+        if let Some(hash) = &request_hash
+            && let Some(served) = self.serve_from_cache(&intent, hash, read.max_age).await?
+        {
+            return Ok(served);
+        }
+        let started = self.deps.clock.now();
+        let mut progress = Progress {
+            trace: Vec::new(),
+            cost: Cost::FREE,
+            answer: None,
+            failure: None,
+        };
+        if let Some(program) = read.via.program() {
+            self.run_program(&read, program, &mut progress).await;
+        }
+        for step in plan.steps() {
+            if progress
+                .answer
+                .as_ref()
+                .is_some_and(|(_, answer)| answer.is_sufficient)
+            {
+                break;
+            }
+            if !self.take_step(&read, *step, &mut progress).await {
+                break;
+            }
+        }
+        let elapsed_ms =
+            u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
+        let effort = ReadEffort {
+            cost: progress.cost,
+            elapsed_ms,
+            trace: progress.trace,
+        };
+        let Some((step, answer)) = progress.answer else {
+            let failure = progress.failure.unwrap_or_else(|| {
+                ReadFailure::new(FailureCode::Unreachable, "no step could answer")
+            });
+            let mut record =
+                ReadRecord::fail(intent, failure, effort, &*self.deps.ids, &*self.deps.clock)?;
+            self.deps.records.save(&mut record).await?;
+            return Ok(ReadDto::new(&record, None));
+        };
+        let body = serde_json::to_vec(&answer.content)
+            .map_err(|_| DomainError::unavailable("the read content could not be stored"))?;
+        let bytes = body.len() as u64;
+        let digest = self.deps.bodies.put(Bytes::from(body)).await?;
+        let mut record = ReadRecord::resolve(
+            intent,
+            step,
+            StoredContent {
+                final_address: answer.final_address,
+                status: answer.status,
+                digest,
+                bytes,
+            },
+            effort,
+            &*self.deps.ids,
+            &*self.deps.clock,
+        )?;
+        self.deps.records.save(&mut record).await?;
+        Ok(ReadDto::new(&record, Some(answer.content)))
+    }
+
+    fn parse(&self, command: ReadPageCommand) -> Result<ParsedRead> {
+        let caller = command.caller;
+        caller.require(Capability::Read)?;
+        let address = WebAddress::new(&command.url)
+            .map_err(|error| DomainError::validation("url", error.to_string()))?
+            .without_fragment();
+        let parts = if command.want.is_empty() {
+            RequestedParts::default_parts()
+        } else {
+            RequestedParts::new(
+                command
+                    .want
+                    .iter()
+                    .map(|part| Part::from_str(part))
+                    .collect::<Result<Vec<_>>>()?,
+            )?
+        };
+        let via = ReadVia::from_str(&command.via)?;
+        if via == ReadVia::Browser || parts.needs_browser() {
+            caller.require(Capability::Render)?;
+        }
+        if via.program().is_some() {
+            caller.require(Capability::Run)?;
+        }
+        if command.should_ignore_robots {
+            caller.require(Capability::IgnoreRobots)?;
+        }
+        if let Some(profile) = &command.profile {
+            caller.require_profile(profile)?;
+        }
+        if command
+            .query
+            .as_ref()
+            .is_some_and(|query| query.chars().count() > 500)
+        {
+            return Err(DomainError::validation(
+                "query",
+                "must be at most 500 characters",
+            ));
+        }
+        if command.actions.len() > 50 {
+            return Err(DomainError::validation(
+                "render.actions",
+                "must be at most 50 actions",
+            ));
+        }
+        Ok(ParsedRead {
+            address,
+            parts: parts.clone(),
+            via,
+            headers: command
+                .headers
+                .iter()
+                .map(|(name, value)| RequestHeader::new(name, value))
+                .collect::<Result<_>>()?,
+            cookies: command
+                .cookies
+                .iter()
+                .map(|(name, value)| RequestCookie::new(name, value))
+                .collect::<Result<_>>()?,
+            timeout: command.timeout_ms.map(Duration::from_millis),
+            max_bytes: command.max_bytes,
+            robots: if command.should_ignore_robots {
+                RobotsRule::Ignore
+            } else {
+                RobotsRule::Obey
+            },
+            extraction: ExtractionRequest {
+                parts,
+                selection: ContentSelection {
+                    include: command.include,
+                    exclude: command.exclude,
+                    should_keep_main_content_only: command.should_keep_main_content_only,
+                },
+                query: command.query,
+            },
+            max_age: command
+                .max_age_seconds
+                .map_or(self.deps.settings.default_max_age, Duration::from_secs),
+            max_cost: command.max_cost.map(Cost::new),
+            max_chars: command
+                .max_chars
+                .unwrap_or(self.deps.settings.max_part_chars)
+                .min(self.deps.settings.max_part_chars),
+            wait_for: command.wait_for,
+            actions: command.actions,
+            viewport: command.viewport.unwrap_or(Viewport::DESKTOP),
+            profile: command.profile,
+            should_capture_full_page: command.should_capture_full_page,
+            caller,
+        })
+    }
+
+    async fn serve_from_cache(
+        &self,
+        intent: &ReadIntent,
+        hash: &crate::reading::domain::RequestHash,
+        max_age: Duration,
+    ) -> Result<Option<ReadDto>> {
+        let not_before = self.deps.clock.now()
+            - chrono::TimeDelta::from_std(max_age).unwrap_or(chrono::TimeDelta::MAX);
+        let Some(source) = self.deps.records.find_fresh(hash, not_before).await? else {
+            return Ok(None);
+        };
+        let Some(stored) = source.content() else {
+            return Ok(None);
+        };
+        let Some(body) = self.deps.bodies.get(&stored.digest).await? else {
+            return Ok(None);
+        };
+        let Ok(content) = serde_json::from_slice::<ReadContentDto>(&body) else {
+            return Ok(None);
+        };
+        let mut record = ReadRecord::serve_from_cache(
+            intent.clone(),
+            &source,
+            &*self.deps.ids,
+            &*self.deps.clock,
+        )?;
+        self.deps.records.save(&mut record).await?;
+        Ok(Some(ReadDto::new(&record, Some(content))))
+    }
+
+    async fn run_program(&self, read: &ParsedRead, program: &str, progress: &mut Progress) {
+        let cost = self.deps.settings.program_cost;
+        let step_name = format!("program:{program}");
+        if !Self::can_afford(read, progress, cost) {
+            Self::skip(progress, &step_name);
+            return;
+        }
+        let started = self.deps.clock.now();
+        let outcome = self
+            .deps
+            .programs
+            .read(program, &read.address, &read.caller)
+            .await;
+        let elapsed_ms =
+            u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
+        progress.cost = progress.cost + cost;
+        match outcome {
+            Ok(value) => {
+                progress.trace.push(TraceStep {
+                    step: step_name,
+                    outcome: TraceOutcome::Answered,
+                    detail: "the program returned a value".to_owned(),
+                    elapsed_ms,
+                    cost,
+                });
+                progress.answer = Some((
+                    ReadStep::Http,
+                    StepAnswer {
+                        final_address: read.address.clone(),
+                        status: 200,
+                        content: ReadContentDto {
+                            program: Some(value),
+                            ..ReadContentDto::default()
+                        },
+                        is_sufficient: true,
+                    },
+                ));
+            }
+            Err(failure) => {
+                progress.trace.push(TraceStep {
+                    step: step_name,
+                    outcome: TraceOutcome::Failed,
+                    detail: failure.to_string(),
+                    elapsed_ms,
+                    cost,
+                });
+                progress.failure = Some(failure);
+            }
+        }
+    }
+
+    fn can_afford(read: &ParsedRead, progress: &Progress, cost: Cost) -> bool {
+        read.max_cost.is_none_or(|max| progress.cost + cost <= max)
+    }
+
+    fn skip(progress: &mut Progress, step: &str) {
+        progress.trace.push(TraceStep {
+            step: step.to_owned(),
+            outcome: TraceOutcome::Skipped,
+            detail: "the step costs more than the budget of this read allows".to_owned(),
+            elapsed_ms: 0,
+            cost: Cost::FREE,
+        });
+        if progress.answer.is_none() {
+            progress.failure = Some(ReadFailure::new(
+                FailureCode::BudgetExceeded,
+                format!("the {step} step costs more than the budget of this read allows"),
+            ));
+        }
+    }
+
+    async fn take_step(&self, read: &ParsedRead, step: ReadStep, progress: &mut Progress) -> bool {
+        let cost = self.deps.settings.cost_of(step);
+        if !Self::can_afford(read, progress, cost) {
+            Self::skip(progress, step.as_str());
+            return false;
+        }
+        let started = self.deps.clock.now();
+        let outcome = match step {
+            ReadStep::Head | ReadStep::Http => self.fetch(read, step).await,
+            ReadStep::Browser => self.render(read).await,
+        };
+        let elapsed_ms =
+            u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
+        progress.cost = progress.cost + cost;
+        match outcome {
+            Ok(answer) => {
+                progress.trace.push(TraceStep {
+                    step: step.as_str().to_owned(),
+                    outcome: if answer.is_sufficient {
+                        TraceOutcome::Answered
+                    } else {
+                        TraceOutcome::Insufficient
+                    },
+                    detail: format!("status {}", answer.status),
+                    elapsed_ms,
+                    cost,
+                });
+                progress.answer = Some((step, answer));
+                true
+            }
+            Err(failure) => {
+                let is_final = matches!(
+                    failure.code(),
+                    FailureCode::BlockedAddress
+                        | FailureCode::RobotsDisallowed
+                        | FailureCode::InvalidSelection
+                        | FailureCode::ProfileBusy
+                );
+                progress.trace.push(TraceStep {
+                    step: step.as_str().to_owned(),
+                    outcome: TraceOutcome::Failed,
+                    detail: failure.to_string(),
+                    elapsed_ms,
+                    cost,
+                });
+                if progress.answer.is_none() || is_final {
+                    progress.failure = Some(failure);
+                }
+                if is_final {
+                    progress.answer = None;
+                }
+                !is_final
+            }
+        }
+    }
+
+    async fn fetch(
+        &self,
+        read: &ParsedRead,
+        step: ReadStep,
+    ) -> std::result::Result<StepAnswer, ReadFailure> {
+        let fetched = self
+            .deps
+            .fetcher
+            .fetch(&DocumentRequest {
+                address: read.address.clone(),
+                extent: if step == ReadStep::Head {
+                    DocumentExtent::Head
+                } else {
+                    DocumentExtent::Whole
+                },
+                headers: read.headers.clone(),
+                cookies: read.cookies.clone(),
+                timeout: read.timeout,
+                max_bytes: read.max_bytes,
+                robots: read.robots,
+            })
+            .await?;
+        if !fetched.is_success() {
+            return Err(ReadFailure::new(
+                FailureCode::HttpError,
+                format!("the server answered {}", fetched.status),
+            ));
+        }
+        let response = ResponseDto {
+            status: fetched.status,
+            final_url: fetched.final_address.as_str().to_owned(),
+            headers: fetched
+                .headers
+                .iter()
+                .map(|(name, value)| {
+                    let is_secret =
+                        name.eq_ignore_ascii_case("set-cookie") && read.carries_credentials();
+                    (
+                        name.clone(),
+                        if is_secret {
+                            "[redacted]".to_owned()
+                        } else {
+                            value.clone()
+                        },
+                    )
+                })
+                .collect(),
+            redirects: fetched.redirects,
+            elapsed_ms: u64::try_from(fetched.elapsed.as_millis()).unwrap_or(u64::MAX),
+            is_truncated: fetched.is_truncated,
+        };
+        let document = self.deps.decoder.decode(&fetched).await?;
+        let extracted = self.extract(read, &document).await?;
+        Ok(self.answer(
+            read,
+            fetched.final_address,
+            fetched.status,
+            extracted,
+            Some(response),
+        ))
+    }
+
+    async fn render(&self, read: &ParsedRead) -> std::result::Result<StepAnswer, ReadFailure> {
+        let rendered = self
+            .deps
+            .renderer
+            .render(&RenderRequest {
+                address: read.address.clone(),
+                headers: read.headers.clone(),
+                cookies: read.cookies.clone(),
+                timeout: read.timeout.unwrap_or(self.deps.settings.render_timeout),
+                wait_for: read.wait_for.clone(),
+                actions: read.actions.clone(),
+                viewport: read.viewport,
+                profile: read.profile.clone(),
+                should_obey_robots: read.robots == RobotsRule::Obey,
+                should_capture_screenshot: read.parts.contains(Part::Screenshot),
+                should_capture_full_page: read.should_capture_full_page,
+                should_record_network: read.parts.contains(Part::Network),
+                should_capture_accessibility: read.parts.contains(Part::Accessibility),
+            })
+            .await?;
+        let document = PageDocument {
+            address: rendered.final_address.clone(),
+            content: rendered.content,
+            kind: DocumentKind::Markup,
+        };
+        let extracted = self.extract(read, &document).await?;
+        let response = read.parts.contains(Part::Response).then(|| ResponseDto {
+            status: rendered.status,
+            final_url: rendered.final_address.as_str().to_owned(),
+            headers: Vec::new(),
+            redirects: 0,
+            elapsed_ms: u64::try_from(rendered.elapsed.as_millis()).unwrap_or(u64::MAX),
+            is_truncated: false,
+        });
+        let mut answer = self.answer(
+            read,
+            rendered.final_address,
+            rendered.status,
+            extracted,
+            response,
+        );
+        answer.is_sufficient = true;
+        answer.content.screenshot = rendered.screenshot.map(|image| ScreenshotDto {
+            media_type: "image/png".to_owned(),
+            base64: STANDARD.encode(image),
+        });
+        answer.content.network = rendered.network;
+        answer.content.accessibility = rendered.accessibility;
+        Ok(answer)
+    }
+
+    async fn extract(
+        &self,
+        read: &ParsedRead,
+        document: &PageDocument,
+    ) -> std::result::Result<ExtractedParts, ReadFailure> {
+        let mut extracted = self
+            .deps
+            .extractor
+            .extract(document, &read.extraction)
+            .await?;
+        if let Some(metadata) = extracted.metadata.take() {
+            let mut filled = metadata;
+            for resolver in &self.deps.site_resolvers {
+                if let Ok(Some(resolved)) = resolver.resolve(&read.address).await {
+                    filled = resolved.filled_from(filled);
+                    break;
+                }
+            }
+            extracted.metadata = Some(filled);
+        }
+        Ok(extracted)
+    }
+
+    fn answer(
+        &self,
+        read: &ParsedRead,
+        final_address: WebAddress,
+        status: u16,
+        extracted: ExtractedParts,
+        response: Option<ResponseDto>,
+    ) -> StepAnswer {
+        let is_enough = is_sufficient(&read.parts, &extracted);
+        let mut truncated = Vec::new();
+        let mut bounded = |name: &str, part: Option<String>| {
+            part.map(|text| {
+                if text.chars().count() <= read.max_chars {
+                    return text;
+                }
+                truncated.push(name.to_owned());
+                text.chars().take(read.max_chars).collect()
+            })
+        };
+        let text = bounded("text", extracted.text);
+        let markdown = bounded("markdown", extracted.markdown);
+        let html = bounded("html", extracted.html);
+        StepAnswer {
+            final_address,
+            status,
+            content: ReadContentDto {
+                metadata: extracted.metadata,
+                text,
+                markdown,
+                html,
+                links: extracted.links,
+                structured: extracted.structured,
+                resources: extracted.resources,
+                excerpts: extracted.excerpts,
+                response: response.filter(|_| read.parts.contains(Part::Response)),
+                truncated,
+                ..ReadContentDto::default()
+            },
+            is_sufficient: is_enough,
+        }
+    }
+}
