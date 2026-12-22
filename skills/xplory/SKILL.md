@@ -35,10 +35,32 @@ curl -s "$XPLORY_URL/v1/read" -H "Authorization: Bearer $XPLORY_KEY" -H 'content
 similar), `resources`, `response`, and with a browser `screenshot`, `network`, `accessibility`. Ask only for
 what you will use; without `want` you get `metadata` and `markdown`.
 
-xplory picks the cheapest way that answers: one plain request when that is enough, a browser when the page
-needs one. Force one with `"via": "http"` or `"via": "browser"`. Useful options: `include` and `exclude` (a CSS
-selector or a list of them), `main_content`, `query` (adds `excerpts`: the passages that match), `max_chars`,
-`max_age_seconds` (0 skips the cache), `wait_for` and `actions` for the browser.
+xplory picks the cheapest way that can do everything you asked: one plain request when that is enough, a
+browser when the page or your request needs one. Options come in four groups:
+
+```json
+{
+  "url": "https://shop.example/p/1",
+  "want": ["metadata", "text"],
+  "request": { "headers": {"accept-language": "es"}, "cookies": {}, "timeout_ms": 10000, "ignore_robots": false },
+  "page":    { "wait_for": "div.price", "actions": [], "viewport": {"width": 1280, "height": 800}, "profile": null, "full_page": false },
+  "select":  { "include": ["main"], "exclude": ["nav"], "main_content": false, "query": "price", "max_chars": 20000 },
+  "limits":  { "max_age_seconds": 300, "max_cost": 10, "max_bytes": 5000000 }
+}
+```
+
+- `request` is how the site is asked. It works on every way.
+- `page` is a live page: wait for an element, act on it, pick a viewport or a profile. Sending it, even empty
+  (`"page": {}`), makes the read use the browser directly.
+- `select` keeps part of the content: `include` and `exclude` take a CSS selector or a list, `main_content`
+  keeps the article, `query` adds `excerpts` (the passages that match). It works the same over plain HTTP and
+  in the browser.
+- `limits`: `max_age_seconds: 0` skips the cache; `max_cost` stops the read before it spends more.
+
+`"via"` forces a way: `head`, `http`, `browser` or `program:<name>`. A way that cannot do what you asked is
+refused with `422` naming the group (`page`, `select` or `want`); nothing is silently ignored.
+`GET /v1/capabilities` lists every way of this server in `ways`: its cost, the parts it answers and the groups
+it honours.
 
 For a video on YouTube or Vimeo the site itself is asked first: `"want": ["metadata"]` comes back with
 `via: "site:oembed"` (title, author, thumbnail) without loading the page.
@@ -54,7 +76,7 @@ The answer is always HTTP 200 when the request was valid. Look at `ok`:
 - `ok: false`: `failure.code` says why: `blocked_address`, `robots_disallowed`, `timeout`, `too_large`,
   `http_error` (the detail carries the status; 404 and the like are not retried in a browser), `unreachable`, `unsupported_content`, `render_unavailable`, `budget_exceeded`.
   Do not retry `blocked_address`. `robots_disallowed` appears only on a server set to respect `robots.txt`;
-  `"ignore_robots": true` skips it when your key allows that.
+  `"request": {"ignore_robots": true}` skips it when your key allows that.
 
 Prefer `structured` on product pages: the name, price, currency and availability are usually there and are
 steadier than selectors.

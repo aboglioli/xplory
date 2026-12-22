@@ -24,28 +24,36 @@ interface Xplory {
 
 type Part =
   | 'metadata' | 'text' | 'markdown' | 'html' | 'links' | 'structured' | 'resources'
-  | 'response' | 'screenshot' | 'network' | 'accessibility';
+  | 'response' | 'excerpts' | 'screenshot' | 'network' | 'accessibility';
 
 interface ReadOptions {
   want?: Part[];
-  via?: 'auto' | 'head' | 'http' | 'browser';
-  headers?: Record<string, string>;
-  cookies?: Record<string, string>;
-  timeout_ms?: number;
-  max_bytes?: number;
-  ignore_robots?: boolean;
-  include?: string | string[];
-  exclude?: string | string[];
-  main_content?: boolean;
-  query?: string;
-  max_age_seconds?: number;
-  max_cost?: number;
-  max_chars?: number;
-  wait_for?: string;
-  actions?: Action[];
-  viewport?: { width: number; height: number };
-  profile?: string;
-  full_page?: boolean;
+  /** `auto` uses the cheapest way that can do everything asked. A way that cannot is refused, never ignored. */
+  via?: 'auto' | 'head' | 'http' | 'browser' | `program:${string}`;
+  /** How the site is asked. Works on every way. */
+  request?: {
+    headers?: Record<string, string>;
+    cookies?: Record<string, string>;
+    timeout_ms?: number;
+    ignore_robots?: boolean;
+  };
+  /** A live page. Its presence, even empty, means the read uses the browser. */
+  page?: {
+    wait_for?: string;
+    actions?: Action[];
+    viewport?: { width: number; height: number };
+    profile?: string;
+    full_page?: boolean;
+  };
+  /** Which content to keep. Works over http and the browser alike. */
+  select?: {
+    include?: string | string[];
+    exclude?: string | string[];
+    main_content?: boolean;
+    query?: string;
+    max_chars?: number;
+  };
+  limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number };
 }
 
 type Action =

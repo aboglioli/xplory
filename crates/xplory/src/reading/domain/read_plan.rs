@@ -26,6 +26,13 @@ pub enum ReadStep {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadNeeds {
+    parts: RequestedParts,
+    needs_a_page: bool,
+    selects_content: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadWay {
     step: ReadStep,
     by: Option<String>,
@@ -89,6 +96,80 @@ impl ReadStep {
     }
 }
 
+impl ReadNeeds {
+    pub fn new(parts: RequestedParts, needs_a_page: bool, selects_content: bool) -> Self {
+        Self {
+            parts,
+            needs_a_page,
+            selects_content,
+        }
+    }
+
+    pub fn parts(&self) -> &RequestedParts {
+        &self.parts
+    }
+
+    pub fn needs_a_page(&self) -> bool {
+        self.needs_a_page
+    }
+
+    pub fn is_met_by_a_description(&self) -> bool {
+        self.unmet_by(ReadStep::Site).is_none()
+    }
+
+    fn unmet_by(&self, step: ReadStep) -> Option<(&'static str, String)> {
+        if self.needs_a_page && !step.drives_a_page() {
+            return Some((
+                "page",
+                format!(
+                    "{} cannot wait, act or use a profile; use via browser or auto",
+                    step.as_str()
+                ),
+            ));
+        }
+        if self.selects_content && !step.reads_the_body() {
+            return Some((
+                "select",
+                format!("{} has no page body to select from", step.as_str()),
+            ));
+        }
+        self.parts
+            .iter()
+            .find(|part| !step.answers(*part))
+            .map(|part| {
+                (
+                    "want",
+                    format!("{} cannot answer {}", step.as_str(), part.as_str()),
+                )
+            })
+    }
+}
+
+impl ReadStep {
+    pub const ALL: [Self; 4] = [Self::Site, Self::Head, Self::Http, Self::Browser];
+
+    pub fn answers(&self, part: Part) -> bool {
+        match self {
+            Self::Site => part == Part::Metadata,
+            Self::Head => matches!(part, Part::Metadata | Part::Response),
+            Self::Http => !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility),
+            Self::Browser => true,
+        }
+    }
+
+    pub fn can_be_forced(&self) -> bool {
+        *self != Self::Site
+    }
+
+    pub fn drives_a_page(&self) -> bool {
+        *self == Self::Browser
+    }
+
+    pub fn reads_the_body(&self) -> bool {
+        matches!(self, Self::Http | Self::Browser)
+    }
+}
+
 impl ReadWay {
     pub fn by(step: ReadStep, name: Option<&str>) -> Self {
         Self {
@@ -145,35 +226,27 @@ impl FromStr for ReadWay {
 }
 
 impl ReadPlan {
-    pub fn new(via: &ReadVia, parts: &RequestedParts, can_render: bool) -> Result<Self> {
+    pub fn new(via: &ReadVia, needs: &ReadNeeds, can_render: bool) -> Result<Self> {
+        let forced = |step: ReadStep| match needs.unmet_by(step) {
+            Some((field, reason)) => Err(DomainError::validation(field, reason)),
+            None => Ok(vec![step]),
+        };
         let steps = match via {
-            ReadVia::Head if parts.is_answered_by_the_head() => vec![ReadStep::Head],
-            ReadVia::Head => {
-                return Err(DomainError::validation(
-                    "via",
-                    "head answers only the metadata and response parts",
-                ));
-            }
-            ReadVia::Http if parts.needs_browser() => {
-                return Err(DomainError::validation(
-                    "via",
-                    "screenshot, network and accessibility need the browser",
-                ));
-            }
-            ReadVia::Http => vec![ReadStep::Http],
-            ReadVia::Browser => vec![ReadStep::Browser],
+            ReadVia::Head => forced(ReadStep::Head)?,
+            ReadVia::Http => forced(ReadStep::Http)?,
+            ReadVia::Browser => forced(ReadStep::Browser)?,
             ReadVia::Program(_) => Vec::new(),
-            ReadVia::Auto if parts.needs_browser() => vec![ReadStep::Browser],
             ReadVia::Auto => {
-                let mut steps = Vec::new();
-                if parts.is_answered_by_the_head() {
-                    steps.push(ReadStep::Head);
+                let able: Vec<ReadStep> = [ReadStep::Head, ReadStep::Http, ReadStep::Browser]
+                    .into_iter()
+                    .filter(|step| needs.unmet_by(*step).is_none())
+                    .filter(|step| can_render || *step != ReadStep::Browser)
+                    .collect();
+                if able.is_empty() {
+                    vec![ReadStep::Browser]
+                } else {
+                    able
                 }
-                steps.push(ReadStep::Http);
-                if can_render {
-                    steps.push(ReadStep::Browser);
-                }
-                steps
             }
         };
         Ok(Self(steps))
@@ -216,35 +289,91 @@ mod tests {
         RequestedParts::new(list.iter().copied()).unwrap()
     }
 
+    fn wanting(list: &[Part]) -> ReadNeeds {
+        ReadNeeds::new(parts(list), false, false)
+    }
+
     #[test]
     fn auto_starts_at_the_cheapest_step_that_can_answer() {
-        let metadata = ReadPlan::new(&ReadVia::Auto, &parts(&[Part::Metadata]), true).unwrap();
+        let metadata = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Metadata]), true).unwrap();
         assert_eq!(
             metadata.steps(),
             [ReadStep::Head, ReadStep::Http, ReadStep::Browser]
         );
-        let text = ReadPlan::new(&ReadVia::Auto, &parts(&[Part::Text]), true).unwrap();
+        let text = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Text]), true).unwrap();
         assert_eq!(text.steps(), [ReadStep::Http, ReadStep::Browser]);
-        let screenshot = ReadPlan::new(&ReadVia::Auto, &parts(&[Part::Screenshot]), true).unwrap();
+        let screenshot =
+            ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Screenshot]), true).unwrap();
         assert_eq!(screenshot.steps(), [ReadStep::Browser]);
     }
 
     #[test]
     fn auto_never_plans_the_browser_when_nothing_can_render() {
-        let plan = ReadPlan::new(&ReadVia::Auto, &parts(&[Part::Text]), false).unwrap();
+        let plan = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Text]), false).unwrap();
         assert_eq!(plan.steps(), [ReadStep::Http]);
     }
 
     #[test]
-    fn an_explicit_step_that_cannot_answer_is_refused() {
-        assert!(ReadPlan::new(&ReadVia::Head, &parts(&[Part::Text]), true).is_err());
-        assert!(ReadPlan::new(&ReadVia::Http, &parts(&[Part::Screenshot]), true).is_err());
+    fn auto_goes_straight_to_the_browser_when_a_page_is_needed() {
+        for can_render in [true, false] {
+            let needs = ReadNeeds::new(parts(&[Part::Metadata, Part::Text]), true, false);
+            let plan = ReadPlan::new(&ReadVia::Auto, &needs, can_render).unwrap();
+            assert_eq!(plan.steps(), [ReadStep::Browser], "{can_render}");
+        }
+    }
+
+    #[test]
+    fn auto_skips_the_head_when_content_is_selected() {
+        let needs = ReadNeeds::new(parts(&[Part::Metadata]), false, true);
+        let plan = ReadPlan::new(&ReadVia::Auto, &needs, true).unwrap();
+        assert_eq!(plan.steps(), [ReadStep::Http, ReadStep::Browser]);
+        assert!(!needs.is_met_by_a_description());
+        assert!(wanting(&[Part::Metadata]).is_met_by_a_description());
+        assert!(!wanting(&[Part::Metadata, Part::Text]).is_met_by_a_description());
+    }
+
+    #[test]
+    fn an_explicit_step_that_cannot_answer_is_refused_naming_the_field() {
+        let field = |via: ReadVia, needs: ReadNeeds| match ReadPlan::new(&via, &needs, true) {
+            Err(DomainError::Validation { field, .. }) => Some(field),
+            _ => None,
+        };
         assert_eq!(
-            ReadPlan::new(&ReadVia::Browser, &parts(&[Part::Text]), false)
+            field(ReadVia::Head, wanting(&[Part::Text])).as_deref(),
+            Some("want")
+        );
+        assert_eq!(
+            field(ReadVia::Http, wanting(&[Part::Screenshot])).as_deref(),
+            Some("want")
+        );
+        let with_page = ReadNeeds::new(parts(&[Part::Text]), true, false);
+        assert_eq!(
+            field(ReadVia::Http, with_page.clone()).as_deref(),
+            Some("page")
+        );
+        assert_eq!(field(ReadVia::Head, with_page).as_deref(), Some("page"));
+        let selecting = ReadNeeds::new(parts(&[Part::Metadata]), false, true);
+        assert_eq!(field(ReadVia::Head, selecting).as_deref(), Some("select"));
+        assert_eq!(
+            ReadPlan::new(&ReadVia::Browser, &wanting(&[Part::Text]), false)
                 .unwrap()
                 .steps(),
             [ReadStep::Browser]
         );
+    }
+
+    #[test]
+    fn every_part_has_a_way_and_the_browser_answers_them_all() {
+        for part in crate::reading::domain::ALL_PARTS {
+            assert!(ReadStep::Browser.answers(part), "{part:?}");
+            assert_eq!(
+                ReadStep::Http.answers(part),
+                !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility)
+            );
+        }
+        assert!(ReadStep::Site.answers(Part::Metadata));
+        assert!(!ReadStep::Site.answers(Part::Response));
+        assert!(ReadStep::Head.answers(Part::Response));
     }
 
     #[test]

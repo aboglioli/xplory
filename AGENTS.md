@@ -45,6 +45,11 @@ is the one place that chooses implementations and builds every context from sett
 
 ## Known exceptions
 
+- A read request has four groups (`request`, `page`, `select`, `limits`) and `ReadStep` owns the table of what
+  each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan` is built from `ReadNeeds`: `auto`
+  keeps only the ways that meet every need, and a forced way that does not is a validation error naming the
+  group. An option is never dropped silently; a new option declares which ways honour it in that table, and
+  `GET /v1/capabilities` publishes it through `DescribeWays`.
 - Retention removes expired reads and their stored content without recording events: it is housekeeping, not
   a change a consumer could act on.
 - The daily cost ledger and the request limiter are counters, not aggregates, and record no events. The

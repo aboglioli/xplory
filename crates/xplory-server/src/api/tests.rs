@@ -268,7 +268,10 @@ async fn a_page_that_cannot_be_read_is_an_answer_and_a_bad_request_is_a_problem(
         json!({ "url": "https://example.com/", "want": ["everything"] }),
         json!({ "url": "https://example.com/", "surprise": true }),
         json!({ "url": "https://example.com/", "via": "browser" }),
+        json!({ "url": "https://example.com/", "request": { "ignore_robots": true } }),
         json!({ "url": "https://example.com/", "ignore_robots": true }),
+        json!({ "url": "https://example.com/", "via": "http", "page": { "wait_for": "main" } }),
+        json!({ "url": "https://example.com/", "via": "head", "want": ["metadata"], "select": { "include": "main" } }),
     ] {
         let response = server
             .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
@@ -459,6 +462,16 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
     assert_eq!(capabilities["search"], false);
     assert_eq!(capabilities["render"], false);
     assert_eq!(capabilities["run"], true);
+    let ways = capabilities["ways"].as_array().unwrap();
+    let way = |name: &str| ways.iter().find(|way| way["way"] == name).unwrap();
+    assert_eq!(way("http")["via"], "http");
+    assert_eq!(way("http")["selects_content"], true);
+    assert_eq!(way("http")["drives_a_page"], false);
+    assert_eq!(way("head")["answers"], json!(["metadata", "response"]));
+    let browser = ways.iter().find(|way| way["via"] == "browser").unwrap();
+    assert_eq!(browser["available"], false);
+    assert_eq!(browser["drives_a_page"], true);
+    assert_eq!(browser["answers"].as_array().unwrap().len(), 12);
     assert_eq!(
         capabilities["capabilities"],
         json!(["read", "search", "render", "admin"])
@@ -667,7 +680,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
 
     let mut rendered = Value::Null;
     for _ in 0..20 {
-        let body = json!({ "url": url, "via": "browser", "want": ["metadata", "text", "screenshot"], "max_age_seconds": 0 });
+        let body = json!({ "url": url, "via": "browser", "want": ["metadata", "text", "screenshot"], "limits": { "max_age_seconds": 0 } });
         rendered = server.post("/v1/read", &key, body).await.1;
         if rendered["ok"] == true {
             break;

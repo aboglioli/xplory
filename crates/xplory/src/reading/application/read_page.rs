@@ -17,7 +17,7 @@ use crate::reading::domain::{
     BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
     PageDocument, PageMetadata, PageRenderer, Part, ProgramReader, ReadEffort, ReadFailure,
-    ReadIntent, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay,
+    ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay,
     RenderRequest, RequestCookie, RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule,
     SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
 };
@@ -43,6 +43,7 @@ pub struct ReadPageCommand {
     pub max_age_seconds: Option<u64>,
     pub max_cost: Option<u64>,
     pub max_chars: Option<usize>,
+    pub needs_a_page: bool,
     pub wait_for: Option<String>,
     pub actions: Vec<PageAction>,
     pub viewport: Option<Viewport>,
@@ -55,25 +56,60 @@ pub struct ReadPageCommand {
 #[serde(default, deny_unknown_fields)]
 pub struct ReadPageRequest {
     pub url: String,
+    /// The parts to return. Without it: `metadata` and `markdown`.
     pub want: Vec<String>,
+    /// `auto` (the cheapest way that can answer everything asked), `head`, `http`, `browser` or `program:<name>`.
     pub via: Option<String>,
+    /// How the site is asked. Applies to every way.
+    pub request: RequestOptions,
+    /// A live page to drive. Its presence means the read needs a browser.
+    pub page: Option<PageOptions>,
+    /// Which content of the page to keep. Applies to every way that reads the body.
+    pub select: SelectOptions,
+    pub limits: LimitOptions,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RequestOptions {
     pub headers: BTreeMap<String, String>,
     pub cookies: BTreeMap<String, String>,
     pub timeout_ms: Option<u64>,
-    pub max_bytes: Option<u64>,
     pub ignore_robots: bool,
-    pub include: Option<Selectors>,
-    pub exclude: Option<Selectors>,
-    pub main_content: bool,
-    pub query: Option<String>,
-    pub max_age_seconds: Option<u64>,
-    pub max_cost: Option<u64>,
-    pub max_chars: Option<usize>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PageOptions {
     pub wait_for: Option<String>,
     pub actions: Vec<PageAction>,
     pub viewport: Option<Viewport>,
     pub profile: Option<String>,
+    /// Capture the whole page in a screenshot, not only the viewport.
     pub full_page: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SelectOptions {
+    pub include: Option<Selectors>,
+    pub exclude: Option<Selectors>,
+    pub main_content: bool,
+    /// Adds `excerpts`: the passages that match.
+    pub query: Option<String>,
+    pub max_chars: Option<usize>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LimitOptions {
+    pub max_age_seconds: Option<u64>,
+    pub max_cost: Option<u64>,
+    pub max_bytes: Option<u64>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -95,28 +131,31 @@ impl Selectors {
 
 impl ReadPageRequest {
     pub fn into_command(self, caller: Caller) -> ReadPageCommand {
+        let needs_a_page = self.page.is_some();
+        let page = self.page.unwrap_or_default();
         ReadPageCommand {
             caller,
             url: self.url,
             want: self.want,
             via: self.via.unwrap_or_else(|| "auto".to_owned()),
-            headers: self.headers.into_iter().collect(),
-            cookies: self.cookies.into_iter().collect(),
-            timeout_ms: self.timeout_ms,
-            max_bytes: self.max_bytes,
-            should_ignore_robots: self.ignore_robots,
-            include: self.include.map(Selectors::into_selector),
-            exclude: self.exclude.map(Selectors::into_selector),
-            should_keep_main_content_only: self.main_content,
-            query: self.query,
-            max_age_seconds: self.max_age_seconds,
-            max_cost: self.max_cost,
-            max_chars: self.max_chars,
-            wait_for: self.wait_for,
-            actions: self.actions,
-            viewport: self.viewport,
-            profile: self.profile,
-            should_capture_full_page: self.full_page,
+            headers: self.request.headers.into_iter().collect(),
+            cookies: self.request.cookies.into_iter().collect(),
+            timeout_ms: self.request.timeout_ms,
+            max_bytes: self.limits.max_bytes,
+            should_ignore_robots: self.request.ignore_robots,
+            include: self.select.include.map(Selectors::into_selector),
+            exclude: self.select.exclude.map(Selectors::into_selector),
+            should_keep_main_content_only: self.select.main_content,
+            query: self.select.query,
+            max_age_seconds: self.limits.max_age_seconds,
+            max_cost: self.limits.max_cost,
+            max_chars: self.select.max_chars,
+            needs_a_page,
+            wait_for: page.wait_for,
+            actions: page.actions,
+            viewport: page.viewport,
+            profile: page.profile,
+            should_capture_full_page: page.full_page,
         }
     }
 }
@@ -144,6 +183,7 @@ struct ParsedRead {
     caller: Caller,
     address: WebAddress,
     parts: RequestedParts,
+    needs: ReadNeeds,
     via: ReadVia,
     headers: Vec<RequestHeader>,
     cookies: Vec<RequestCookie>,
@@ -204,6 +244,7 @@ impl ParsedRead {
             "query": self.extraction.query,
             "robots": self.robots == RobotsRule::Obey,
             "max_chars": self.max_chars,
+            "page": self.needs.needs_a_page(),
             "wait_for": self.wait_for,
             "viewport": [self.viewport.width, self.viewport.height],
             "full_page": self.should_capture_full_page,
@@ -219,7 +260,7 @@ impl ReadPage {
 
     pub async fn execute(&self, command: ReadPageCommand) -> Result<ReadDto> {
         let read = self.parse(command)?;
-        let plan = ReadPlan::new(&read.via, &read.parts, self.deps.renderer.can_render())?;
+        let plan = ReadPlan::new(&read.via, &read.needs, self.deps.renderer.can_render())?;
         let request_hash = read
             .is_cacheable()
             .then(|| self.deps.fingerprinter.fingerprint(&read.canonical()));
@@ -320,7 +361,17 @@ impl ReadPage {
             parts
         };
         let via = ReadVia::from_str(&command.via)?;
-        if via == ReadVia::Browser || parts.needs_browser() {
+        let needs_a_page = command.needs_a_page
+            || command.wait_for.is_some()
+            || !command.actions.is_empty()
+            || command.viewport.is_some()
+            || command.profile.is_some()
+            || command.should_capture_full_page;
+        let selects_content = command.include.is_some()
+            || command.exclude.is_some()
+            || command.should_keep_main_content_only;
+        let needs = ReadNeeds::new(parts.clone(), needs_a_page, selects_content);
+        if via == ReadVia::Browser || parts.needs_browser() || needs_a_page {
             caller.require(Capability::Render)?;
         }
         if via.program().is_some() {
@@ -351,6 +402,7 @@ impl ReadPage {
         Ok(ParsedRead {
             address,
             parts: parts.clone(),
+            needs,
             via,
             headers: command
                 .headers
@@ -503,7 +555,7 @@ impl ReadPage {
                 }
             };
             let is_sufficient = read.via == ReadVia::Auto
-                && read.parts.is_only_metadata()
+                && read.needs.is_met_by_a_description()
                 && metadata.title.is_some();
             progress.cost = progress.cost + cost;
             progress.trace.push(TraceStep {
@@ -702,6 +754,15 @@ impl ReadPage {
             .await?;
         if rendered.status >= 400 {
             return Err(ReadFailure::refused_with_status(rendered.status));
+        }
+        if read
+            .max_bytes
+            .is_some_and(|limit| rendered.content.len() as u64 > limit)
+        {
+            return Err(ReadFailure::new(
+                FailureCode::TooLarge,
+                "the rendered page is larger than the limit of this read",
+            ));
         }
         let document = PageDocument {
             address: rendered.final_address.clone(),

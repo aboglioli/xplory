@@ -4,6 +4,11 @@
 
 ### Added
 
+- A read request grouped by what each option affects: `request` (headers, cookies, timeout, robots), `page`
+  (wait, actions, viewport, profile), `select` (include, exclude, main content, query) and `limits`. Anything
+  in `page` sends the read to the browser directly, and a forced way that cannot do what was asked answers
+  `422` naming the group instead of ignoring it. `limits.max_bytes` also bounds a rendered page.
+- `GET /v1/capabilities` lists every way to read with its cost, the parts it answers and the groups it honours.
 - Reading pages through a cost-ordered plan: head, plain HTTP, browser or a stored program, with a cache, a
   history of every read and stored content.
 - Extraction of metadata with its source, text, Markdown, links, structured data, resources and passages that

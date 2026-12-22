@@ -8,6 +8,7 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 use xplory::access::contract::{Caller, Capability};
 use xplory::kernel::DomainError;
+use xplory::reading::application::ReadWayDto;
 
 use super::problem::{FieldError, ProblemBody};
 use super::{ApiState, Problem, admin, reads, scripts, search, sessions};
@@ -37,6 +38,8 @@ pub(crate) struct CapabilitiesDto {
     caller: String,
     /// What your key may do.
     capabilities: Vec<String>,
+    /// Every way this server can read a page, cheapest first: what each answers and which request groups it honours.
+    ways: Vec<ReadWayDto>,
 }
 
 #[derive(OpenApi)]
@@ -107,6 +110,7 @@ pub(crate) async fn capabilities(
             .filter(|capability| caller.can(**capability))
             .map(|capability| capability.as_str().to_owned())
             .collect(),
+        ways: state.xplory.reading.describe_ways.execute(),
     })
 }
 

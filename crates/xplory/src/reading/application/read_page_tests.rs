@@ -8,6 +8,7 @@ use chrono::TimeDelta;
 use uuid::Uuid;
 
 use crate::access::contract::{Caller, Capability, KeyId};
+use crate::browsing::contract::{PageAction, Viewport};
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::domain::{
@@ -91,6 +92,12 @@ impl PageRenderer for ScriptedRenderer {
         request: &RenderRequest,
     ) -> std::result::Result<RenderedPage, ReadFailure> {
         self.requests.lock().unwrap().push(request.clone());
+        if !self.is_available {
+            return Err(ReadFailure::new(
+                FailureCode::RenderUnavailable,
+                "no browser is configured",
+            ));
+        }
         if self.status == 0 {
             return Err(ReadFailure::new(
                 FailureCode::Unreachable,
@@ -236,6 +243,7 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         max_age_seconds: None,
         max_cost: None,
         max_chars: None,
+        needs_a_page: false,
         wait_for: None,
         actions: Vec::new(),
         viewport: None,
@@ -530,7 +538,7 @@ async fn invalid_input_names_its_field() {
         (bad_url, "url"),
         (command(&["everything"], "auto"), "want"),
         (command(&["text"], "teleport"), "via"),
-        (command(&["text"], "head"), "via"),
+        (command(&["text"], "head"), "want"),
         (bad_header, "header"),
     ] {
         let error = fixture
@@ -899,9 +907,10 @@ async fn a_site_that_does_not_know_the_address_or_fails_changes_nothing() {
 #[test]
 fn selectors_are_one_string_or_a_list() {
     let one: ReadPageRequest =
-        serde_json::from_str(r#"{"url":"https://example.com/","include":"main"}"#).unwrap();
+        serde_json::from_str(r#"{"url":"https://example.com/","select":{"include":"main"}}"#)
+            .unwrap();
     let many: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/","include":["main","article"],"exclude":["nav"]}"#,
+        r#"{"url":"https://example.com/","select":{"include":["main","article"],"exclude":["nav"]}}"#,
     )
     .unwrap();
     let key = caller(&[Capability::Read]);
@@ -914,27 +923,123 @@ fn selectors_are_one_string_or_a_list() {
     assert_eq!(many.exclude.as_deref(), Some("nav"));
 }
 
-#[tokio::test]
-async fn the_status_the_server_gave_is_kept_when_the_browser_only_fails_to_load() {
-    let fixture = fixture_with(
-        Ok((403, "<html><body>no</body></html>")),
-        true,
-        0,
-        Vec::new(),
+#[test]
+fn a_request_is_grouped_and_an_option_outside_its_group_is_refused() {
+    let request: ReadPageRequest = serde_json::from_str(
+        r#"{"url":"https://example.com/","want":["text"],
+            "request":{"headers":{"accept-language":"es"},"timeout_ms":2000,"ignore_robots":true},
+            "page":{},
+            "select":{"main_content":true,"query":"price","max_chars":50},
+            "limits":{"max_age_seconds":0,"max_cost":9,"max_bytes":1000}}"#,
+    )
+    .unwrap();
+    let command = request.into_command(caller(&[Capability::Read]));
+    assert!(command.needs_a_page);
+    assert_eq!(
+        command.headers,
+        [("accept-language".to_owned(), "es".to_owned())]
     );
+    assert_eq!(command.timeout_ms, Some(2000));
+    assert!(command.should_ignore_robots && command.should_keep_main_content_only);
+    assert_eq!(
+        (command.max_cost, command.max_bytes, command.max_chars),
+        (Some(9), Some(1000), Some(50))
+    );
+    for flat in [
+        r#"{"url":"https://example.com/","wait_for":"main"}"#,
+        r#"{"url":"https://example.com/","include":"main"}"#,
+        r#"{"url":"https://example.com/","page":{"headers":{}}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ReadPageRequest>(flat).is_err(),
+            "{flat}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn anything_that_needs_a_live_page_goes_straight_to_the_browser() {
+    for prepare in [
+        (|command: &mut ReadPageCommand| command.wait_for = Some("main".to_owned()))
+            as fn(&mut ReadPageCommand),
+        |command| command.needs_a_page = true,
+        |command| {
+            command.viewport = Some(Viewport {
+                width: 390,
+                height: 844,
+            })
+        },
+        |command| command.actions = vec![PageAction::ScrollToBottom],
+    ] {
+        let fixture = fixture(Ok((200, ARTICLE)), true);
+        let mut asking = command(&["metadata", "markdown"], "auto");
+        prepare(&mut asking);
+        let read = fixture.application.read_page.execute(asking).await.unwrap();
+        assert_eq!(read.via.as_deref(), Some("browser:scripted"));
+        assert_eq!(steps(&read), [pair("browser:scripted", "answered")]);
+        assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_way_that_cannot_do_what_was_asked_is_refused_naming_the_group() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    let mut waiting = command(&["text"], "http");
+    waiting.wait_for = Some("main".to_owned());
+    let mut selecting = command(&["metadata"], "head");
+    selecting.include = Some("main".to_owned());
+    for (asking, field) in [
+        (waiting, "page"),
+        (selecting, "select"),
+        (command(&["text"], "head"), "want"),
+        (command(&["screenshot"], "http"), "want"),
+    ] {
+        let refused = fixture
+            .application
+            .read_page
+            .execute(asking)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::Validation);
+        assert!(refused.to_string().contains(field), "{refused}");
+    }
+    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
+    assert!(fixture.renderer.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_page_is_needed_and_nothing_can_render_fails_without_a_partial_answer() {
+    let fixture = fixture(Ok((200, ARTICLE)), false);
+    let mut waiting = command(&["text"], "auto");
+    waiting.wait_for = Some("main".to_owned());
+    let read = fixture.application.read_page.execute(waiting).await;
+    let is_refused = match read {
+        Ok(read) => !read.ok && read.content.is_none(),
+        Err(error) => error.code() == ErrorCode::Unavailable,
+    };
+    assert!(is_refused);
+    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn selecting_content_reads_the_body_even_when_only_metadata_is_wanted() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    let mut selecting = command(&["metadata"], "auto");
+    selecting.include = Some("article".to_owned());
     let read = fixture
         .application
         .read_page
-        .execute(command(&["text"], "auto"))
+        .execute(selecting)
         .await
         .unwrap();
-    assert!(!read.ok);
-    assert_eq!(
-        read.failure.clone().unwrap().detail,
-        "the server answered 403"
-    );
-    assert_eq!(
-        steps(&read),
-        [pair("http", "failed"), pair("browser:scripted", "failed")]
-    );
+    assert_eq!(read.via.as_deref(), Some("http"));
+}
+
+#[tokio::test]
+async fn a_rendered_page_larger_than_the_limit_is_refused() {
+    let fixture = fixture(Ok((200, SHELL)), true);
+    let mut small = command(&["markdown"], "browser");
+    small.max_bytes = Some(20);
+    let read = fixture.application.read_page.execute(small).await.unwrap();
+    assert_eq!(read.failure.unwrap().code, "too_large");
 }

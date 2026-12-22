@@ -1,0 +1,83 @@
+use std::sync::Arc;
+
+use serde::Serialize;
+
+use crate::reading::domain::{ALL_PARTS, PageRenderer, ReadStep, ReadWay, SiteMetadataResolver};
+
+use super::ReadSettings;
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReadWayDto {
+    /// The way as answers name it in `via` and `trace`.
+    pub way: String,
+    /// What to send in `via` to force it. Without it, only `auto` uses this way.
+    pub via: Option<String>,
+    pub available: bool,
+    pub cost: u64,
+    /// The `want` parts this way can answer.
+    pub answers: Vec<String>,
+    /// Whether `request.headers` and `request.cookies` reach the site this way.
+    pub sends_request_options: bool,
+    /// Whether the `page` group works this way.
+    pub drives_a_page: bool,
+    /// Whether the `select` group works this way.
+    pub selects_content: bool,
+}
+
+pub struct DescribeWays {
+    renderer: Arc<dyn PageRenderer>,
+    site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
+    settings: ReadSettings,
+}
+
+impl DescribeWays {
+    pub fn new(
+        renderer: Arc<dyn PageRenderer>,
+        site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
+        settings: ReadSettings,
+    ) -> Self {
+        Self {
+            renderer,
+            site_resolvers,
+            settings,
+        }
+    }
+
+    pub fn execute(&self) -> Vec<ReadWayDto> {
+        let sites = self
+            .site_resolvers
+            .iter()
+            .map(|resolver| (ReadWay::by(ReadStep::Site, Some(resolver.name())), true));
+        let transports = [
+            (ReadWay::from(ReadStep::Head), true),
+            (ReadWay::from(ReadStep::Http), true),
+            (
+                ReadWay::by(ReadStep::Browser, self.renderer.name().as_deref()),
+                self.renderer.can_render(),
+            ),
+        ];
+        sites
+            .chain(transports)
+            .map(|(way, available)| self.described(&way, available))
+            .collect()
+    }
+
+    fn described(&self, way: &ReadWay, available: bool) -> ReadWayDto {
+        let step = way.step();
+        ReadWayDto {
+            way: way.to_string(),
+            via: step.can_be_forced().then(|| step.as_str().to_owned()),
+            available,
+            cost: self.settings.cost_of(step).units(),
+            answers: ALL_PARTS
+                .into_iter()
+                .filter(|part| step.answers(*part))
+                .map(|part| part.as_str().to_owned())
+                .collect(),
+            sends_request_options: step.can_be_forced(),
+            drives_a_page: step.drives_a_page(),
+            selects_content: step.reads_the_body(),
+        }
+    }
+}

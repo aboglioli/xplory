@@ -31,11 +31,11 @@ pub use page::{
 pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPage};
 pub use program_reader::ProgramReader;
 pub use read_failure::{FailureCode, ReadFailure};
-pub use read_plan::{ReadPlan, ReadStep, ReadVia, ReadWay, is_sufficient};
+pub use read_plan::{ReadNeeds, ReadPlan, ReadStep, ReadVia, ReadWay, is_sufficient};
 pub use read_record::{
     ReadEffort, ReadIntent, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository,
     RequestHash, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
 };
 pub use request_fingerprinter::RequestFingerprinter;
-pub use requested_parts::{Part, RequestedParts};
+pub use requested_parts::{ALL_PARTS, Part, RequestedParts};
 pub use site_metadata_resolver::SiteMetadataResolver;

@@ -25,7 +25,7 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestedParts(BTreeSet<Part>);
 
-const ALL_PARTS: [Part; 12] = [
+pub const ALL_PARTS: [Part; 12] = [
     Part::Metadata,
     Part::Text,
     Part::Markdown,
@@ -107,10 +107,6 @@ impl RequestedParts {
     pub fn with(mut self, part: Part) -> Self {
         self.0.insert(part);
         self
-    }
-
-    pub fn is_only_metadata(&self) -> bool {
-        self.0.iter().all(|part| *part == Part::Metadata)
     }
 
     pub fn needs_browser(&self) -> bool {

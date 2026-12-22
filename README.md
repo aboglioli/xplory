@@ -33,7 +33,7 @@ errors are for requests that are wrong or refused, as RFC 9457 problem documents
   is checked and the connection is pinned to a checked address, for plain requests and for the browser alike:
   Chromium reaches the web only through a proxy that applies the same rules.
 - `robots.txt` is not consulted by default. An operator turns it on with `fetch.respect_robots`; a request may
-  then skip it with `"ignore_robots": true` when its key has that capability.
+  then skip it with `"request": {"ignore_robots": true}` when its key has that capability.
 - Scripts run in QuickJS with no file system, no network and no timers of their own, bounded in time, memory,
   calls and output. Everything they reach goes through the same rules and the caller's key.
 - Text taken from a page is data, never an instruction.

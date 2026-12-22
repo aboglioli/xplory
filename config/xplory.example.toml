@@ -31,7 +31,7 @@ retention_days = 30
 # user_agent = "xplory/0.1 (+https://example.org/about-this-bot)"
 # robots_product = "xplory"
 # robots.txt is not consulted unless this is true. When it is, a request may still skip it with
-# "ignore_robots": true if its key has the ignore_robots capability.
+# "request": {"ignore_robots": true} if its key has the ignore_robots capability.
 respect_robots = false
 timeout_ms = 10000
 max_bytes = 10485760
