@@ -208,9 +208,40 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     assert_eq!(again["cached"], true);
     assert_eq!(again["cost"], 0);
 
+    let batch = json!({ "reads": [
+        { "url": url, "select": { "extract": { "name": "h1", "links": { "selector": "a", "attribute": "href", "all": true } } } },
+        { "url": "not a url" },
+        { "url": format!("{}/missing", server.site), "want": ["text"] },
+    ] });
+    let response = server
+        .call(Method::POST, "/v1/reads", Some(&key), Some(batch))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let spent = response.headers()["x-xplory-cost"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let batch: Value = response.json().await.unwrap();
+    let reads = batch["reads"].as_array().unwrap();
+    assert_eq!(reads.len(), 3);
+    assert!(
+        reads[0]["read"]["content"]["extracted"]["name"].is_string(),
+        "{batch}"
+    );
+    assert!(
+        reads[0]["read"]["content"]["extracted"]["links"]
+            .to_string()
+            .contains("/specs")
+    );
+    assert_eq!(reads[1]["refused"]["code"], "validation");
+    assert_eq!(reads[2]["read"]["failure"]["code"], "http_error");
+    assert_eq!(batch["cost"].to_string(), spent);
+    let (status, _) = server.post("/v1/reads", &key, json!({ "reads": [] })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
     let (status, history) = server.get("/v1/reads?limit=10", &key).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_eq!(history.as_array().unwrap().len(), 4);
     let (status, stored) = server
         .get(&format!("/v1/reads/{}", read["id"].as_str().unwrap()), &key)
         .await;

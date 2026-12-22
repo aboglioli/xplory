@@ -4,6 +4,7 @@ mod expire_reads;
 mod get_read;
 mod read_dto;
 mod read_page;
+mod read_pages;
 mod read_settings;
 
 #[cfg(test)]
@@ -21,10 +22,12 @@ pub use read_page::{
     FieldRuleSpec, FieldSpec, LimitOptions, PageOptions, ReadPage, ReadPageCommand, ReadPageDeps,
     ReadPageRequest, RequestOptions, SelectOptions, Selectors,
 };
+pub use read_pages::{BatchReadDto, ReadBatchDto, ReadPages, ReadPagesRequest, RefusedReadDto};
 pub use read_settings::ReadSettings;
 
 pub struct ReadingApplication {
-    pub read_page: ReadPage,
+    pub read_page: Arc<ReadPage>,
+    pub read_pages: ReadPages,
     pub get_read: GetRead,
     pub list_reads: ListReads,
     pub expire_reads: ExpireReads,
@@ -33,21 +36,23 @@ pub struct ReadingApplication {
 
 impl ReadingApplication {
     pub fn new(deps: ReadPageDeps, retention: Duration) -> Self {
+        let records = Arc::clone(&deps.records);
+        let bodies = Arc::clone(&deps.bodies);
+        let clock = Arc::clone(&deps.clock);
+        let history_page_size = deps.settings.history_page_size;
+        let describe_ways = DescribeWays::new(
+            Arc::clone(&deps.renderer),
+            deps.site_resolvers.iter().map(Arc::clone).collect(),
+            deps.settings.clone(),
+        );
+        let read_page = Arc::new(ReadPage::new(deps));
         Self {
-            get_read: GetRead::new(Arc::clone(&deps.records), Arc::clone(&deps.bodies)),
-            list_reads: ListReads::new(Arc::clone(&deps.records), deps.settings.history_page_size),
-            expire_reads: ExpireReads::new(
-                Arc::clone(&deps.records),
-                Arc::clone(&deps.bodies),
-                Arc::clone(&deps.clock),
-                retention,
-            ),
-            describe_ways: DescribeWays::new(
-                Arc::clone(&deps.renderer),
-                deps.site_resolvers.iter().map(Arc::clone).collect(),
-                deps.settings.clone(),
-            ),
-            read_page: ReadPage::new(deps),
+            get_read: GetRead::new(Arc::clone(&records), Arc::clone(&bodies)),
+            list_reads: ListReads::new(Arc::clone(&records), history_page_size),
+            expire_reads: ExpireReads::new(records, bodies, clock, retention),
+            describe_ways,
+            read_pages: ReadPages::new(Arc::clone(&read_page)),
+            read_page,
         }
     }
 }

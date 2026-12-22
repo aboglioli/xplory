@@ -4,6 +4,8 @@
 
 ### Added
 
+- `POST /v1/reads` reads up to 20 pages in one request, a few at a time, and answers each in order: the read,
+  or why that one request was refused.
 - Page actions `type`, `check`, `uncheck`, `wait_for_url`, `go_back` and `reload`; `text=` and `role=`
   selectors in every action; and `$eval`, `$$eval`, `textContent`, `getAttribute`, `count`, `isVisible` and
   `title` on a script's page.

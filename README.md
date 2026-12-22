@@ -12,13 +12,14 @@ Status: first version in development. The API under `/v1` may still change befor
 
 | Endpoint | Does |
 |---|---|
-| `POST /v1/read` | reads one page: metadata, text, Markdown, links, structured data, screenshot |
+| `POST /v1/read` | reads one page: metadata, text, Markdown, links, structured data, named fields, screenshot |
+| `POST /v1/reads` | reads up to 20 pages in one request |
 | `GET /v1/reads`, `GET /v1/reads/{id}` | the history of your reads and their stored content |
 | `POST /v1/search` | searches the web through a SearXNG instance |
 | `POST /v1/run` | runs a JavaScript or TypeScript function in a sandbox next to the browser |
 | `PUT /v1/programs/{name}` | stores a script to run by name or to read pages through |
 | `POST /v1/sessions` | opens a browser page of your own to drive step by step |
-| `GET /v1/capabilities` | what this server and your key can do |
+| `GET /v1/capabilities` | what this server and your key can do, and what each way to read supports |
 | `GET /openapi.json` | the complete contract |
 
 Every request carries a key (`Authorization: Bearer xpl_…`). A key has capabilities, a per-minute limit and

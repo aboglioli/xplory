@@ -5,7 +5,9 @@ use axum::response::Response;
 use serde::Deserialize;
 use utoipa::IntoParams;
 use xplory::access::contract::Caller;
-use xplory::reading::application::{GetReadQuery, ListReadsQuery, ReadDto, ReadPageRequest};
+use xplory::reading::application::{
+    GetReadQuery, ListReadsQuery, ReadBatchDto, ReadDto, ReadPageRequest, ReadPagesRequest,
+};
 
 use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};
 use super::{ApiResult, ApiState, charged};
@@ -46,6 +48,33 @@ pub(crate) async fn read_page(
         .execute(request.into_command(caller))
         .await?;
     Ok(charged(StatusCode::OK, &read, read.cost))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/reads",
+    tag = "read",
+    request_body = ReadPagesRequest,
+    responses(
+        (status = 200, description = "One entry per read, in the order asked: the read, or why that one request was refused", body = ReadBatchDto),
+        (status = 401, body = ProblemBody),
+        (status = 422, body = ProblemBody),
+        (status = 429, body = ProblemBody),
+    ),
+    security(("key" = []))
+)]
+pub(crate) async fn read_pages(
+    State(state): State<ApiState>,
+    Extension(caller): Extension<Caller>,
+    ApiJson(request): ApiJson<ReadPagesRequest>,
+) -> ApiResult<Response> {
+    let batch = state
+        .xplory
+        .reading
+        .read_pages
+        .execute(caller, request)
+        .await?;
+    Ok(charged(StatusCode::OK, &batch, batch.cost))
 }
 
 #[utoipa::path(

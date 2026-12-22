@@ -102,7 +102,7 @@ pub(crate) fn charged<T: Serialize>(status: StatusCode, body: &T, cost: u64) -> 
 pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
     let versioned = Router::new()
         .route("/read", post(reads::read_page))
-        .route("/reads", get(reads::list_reads))
+        .route("/reads", get(reads::list_reads).post(reads::read_pages))
         .route("/reads/{id}", get(reads::get_read))
         .route("/search", post(search::search_web))
         .route("/run", post(scripts::run_script))

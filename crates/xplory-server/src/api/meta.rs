@@ -50,6 +50,7 @@ pub(crate) struct CapabilitiesDto {
     ),
     paths(
         reads::read_page,
+        reads::read_pages,
         reads::list_reads,
         reads::get_read,
         search::search_web,
