@@ -46,6 +46,7 @@ const MAX_CAPTURED_BODIES: usize = 20;
 const MAX_CAPTURED_CHARS: usize = 200_000;
 const MAX_ACCESSIBILITY_NODES: usize = 3000;
 const MAX_WAIT_ACTION: Duration = Duration::from_secs(15);
+const NAVIGATION_GRACE: Duration = Duration::from_secs(8);
 const SETTLE_SCRIPT: &str = r#"() => new Promise((resolve) => {
   const quiet = 300, limit = 3000, started = Date.now();
   let timer = setTimeout(finish, quiet);
@@ -347,12 +348,16 @@ impl CdpBrowserPage {
             .user_gesture(true)
             .build()
             .map_err(|error| BrowseFailure::new(BrowseFailureKind::Script, error))?;
-        let result = self
-            .page
-            .evaluate_expression(params)
-            .await
-            .map_err(script_failure)?;
-        Ok(result.value().cloned().unwrap_or(Value::Null))
+        let deadline = Instant::now() + NAVIGATION_GRACE;
+        loop {
+            match self.page.evaluate_expression(params.clone()).await {
+                Ok(result) => return Ok(result.value().cloned().unwrap_or(Value::Null)),
+                Err(error) if is_between_documents(&error) && Instant::now() < deadline => {
+                    sleep(POLL_INTERVAL).await;
+                }
+                Err(error) => return Err(script_failure(error)),
+            }
+        }
     }
 
     async fn wait_for(&self, selector: &str) -> BrowseResult<String> {
@@ -453,7 +458,16 @@ impl BrowserPage for CdpBrowserPage {
     }
 
     async fn content(&self) -> BrowseResult<String> {
-        self.page.content().await.map_err(cdp_failure)
+        let deadline = Instant::now() + NAVIGATION_GRACE;
+        loop {
+            match self.page.content().await {
+                Ok(content) => return Ok(content),
+                Err(error) if is_between_documents(&error) && Instant::now() < deadline => {
+                    sleep(POLL_INTERVAL).await;
+                }
+                Err(error) => return Err(cdp_failure(error)),
+            }
+        }
     }
 
     async fn evaluate(&self, script: &str, argument: &Value) -> BrowseResult<Value> {
@@ -859,6 +873,12 @@ fn cookie_param(cookie: &BrowserCookie) -> BrowseResult<CookieParam> {
 
 fn unavailable(detail: impl Into<String>) -> BrowseFailure {
     BrowseFailure::new(BrowseFailureKind::Unavailable, detail)
+}
+
+fn is_between_documents(error: &CdpError) -> bool {
+    error
+        .to_string()
+        .contains("Cannot find context with specified id")
 }
 
 fn cdp_failure(error: CdpError) -> BrowseFailure {

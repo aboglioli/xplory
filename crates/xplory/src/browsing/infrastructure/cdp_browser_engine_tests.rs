@@ -33,6 +33,9 @@ const APP: &str = r#"<!doctype html><html><head><title>Shop</title></head><body>
 <input id="live" aria-label="Live" oninput="document.getElementById('typed').textContent = this.value.length + ':' + this.value">
 <p id="typed"></p>
 <a href="/second" id="next">Second page</a>
+<form action="/order" method="get"><input name="who"><select name="size"><option value="s">Small</option><option value="l">Large</option></select>
+<input type="radio" name="pay" value="card"><input type="radio" name="pay" value="cash"><textarea name="memo"></textarea>
+<button type="submit">Send order</button></form>
 <img src="/pixel.png">
 <script>
   setTimeout(() => { document.getElementById('title').textContent = 'Ready ' + document.cookie; }, 150);
@@ -102,6 +105,15 @@ async fn stage() -> Stage {
     let recorded = Arc::clone(&seen);
     let router = Router::new()
         .route("/", get(app))
+        .route(
+            "/order",
+            get(|uri: axum::http::Uri| async move {
+                Html(format!(
+                    "<html><body><h1>Ordered</h1><p id=\"sent\">{}</p></body></html>",
+                    uri.query().unwrap_or_default()
+                ))
+            }),
+        )
         .route(
             "/second",
             get(|| async {
@@ -439,6 +451,33 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     .unwrap();
     act(PageAction::Reload).await.unwrap();
     assert_eq!(text_of(&*driven, "#out").await, json!(""));
+    let fill = |selector: &str, value: &str| PageAction::Fill {
+        selector: selector.to_owned(),
+        value: value.to_owned(),
+    };
+    for action in [
+        fill("input[name=who]", "Ada"),
+        PageAction::Select {
+            selector: "select[name=size]".to_owned(),
+            value: "l".to_owned(),
+        },
+        PageAction::Check {
+            selector: "input[name=pay][value=cash]".to_owned(),
+        },
+        fill("textarea[name=memo]", "ring twice"),
+        PageAction::Click {
+            selector: "role=button[name=\"Send order\"]".to_owned(),
+        },
+    ] {
+        act(action).await.unwrap();
+    }
+    assert!(driven.content().await.unwrap().contains("Ordered"));
+    assert_eq!(
+        text_of(&*driven, "#sent").await,
+        json!("who=Ada&size=l&pay=cash&memo=ring+twice")
+    );
+    act(PageAction::GoBack).await.unwrap();
+
     let unknown = act(PageAction::Click {
         selector: "text=nothing says this".to_owned(),
     })

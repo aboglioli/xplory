@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- A page action that navigates, such as submitting a form, no longer breaks the next step: reading the page
+  waits for the new document instead of failing on the one that was left.
+
 ### Added
 
 - `POST /v1/reads` reads up to 20 pages in one request, a few at a time, and answers each in order: the read,
