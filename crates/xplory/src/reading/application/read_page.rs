@@ -73,6 +73,7 @@ pub struct ReadPageRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RequestOptions {
+    /// Sent to the site that was asked for, never to the other sites its page loads.
     pub headers: BTreeMap<String, String>,
     pub cookies: BTreeMap<String, String>,
     pub timeout_ms: Option<u64>,

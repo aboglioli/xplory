@@ -9,6 +9,8 @@ use xplory_address::WebAddress;
 
 use crate::browsing::contract::{PageAction, Viewport};
 
+use super::scoped_headers::ScopedHeaders;
+
 pub type BrowseResult<T> = Result<T, BrowseFailure>;
 
 #[async_trait]
@@ -36,7 +38,7 @@ pub trait BrowserPage: Send + Sync {
 pub struct PageOptions {
     pub viewport: Viewport,
     pub timeout: Duration,
-    pub headers: Vec<(String, String)>,
+    pub headers: ScopedHeaders,
     pub cookies: Vec<BrowserCookie>,
     pub should_record_exchanges: bool,
 }

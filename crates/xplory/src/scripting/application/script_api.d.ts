@@ -30,7 +30,7 @@ interface ReadOptions {
   want?: Part[];
   /** `auto` uses the cheapest way that can do everything asked. A way that cannot is refused, never ignored. */
   via?: 'auto' | 'head' | 'http' | 'browser' | `program:${string}`;
-  /** How the site is asked. Works on every way. */
+  /** How the site is asked. Works on every way; headers go only to the site asked for. */
   request?: {
     headers?: Record<string, string>;
     cookies?: Record<string, string>;

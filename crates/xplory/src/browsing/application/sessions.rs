@@ -15,6 +15,7 @@ use crate::browsing::contract::{
 };
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, DestinationGuard, PageOptions, ProfileName,
+    ScopedHeaders,
 };
 use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 
@@ -195,7 +196,7 @@ impl OpenSession {
                 PageOptions {
                     viewport: viewport.unwrap_or(Viewport::DESKTOP),
                     timeout: registry.settings.page_timeout,
-                    headers: Vec::new(),
+                    headers: ScopedHeaders::none(),
                     cookies: Vec::new(),
                     should_record_exchanges: false,
                 },

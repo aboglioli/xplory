@@ -45,6 +45,8 @@ is the one place that chooses implementations and builds every context from sett
 
 ## Known exceptions
 
+- Caller headers in a browser page are written by request interception (`ScopedHeaders::reaching` decides per
+  destination), never by a page-wide extra-headers setting, which would send them to every third party.
 - A read request has four groups (`request`, `page`, `select`, `limits`) and `ReadStep` owns the table of what
   each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan` is built from `ReadNeeds`: `auto`
   keeps only the ways that meet every need, and a forced way that does not is a validation error naming the

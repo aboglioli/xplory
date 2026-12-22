@@ -1,5 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,7 +17,7 @@ use xplory_address::WebAddress;
 use crate::browsing::contract::{PageAction, Viewport};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    DestinationGuard, PageOptions,
+    DestinationGuard, PageOptions, ScopedHeaders,
 };
 
 use super::{CdpBrowserEngine, CdpSettings, PolicyForwardProxy};
@@ -43,7 +43,8 @@ struct TestSiteGuard {
 #[async_trait]
 impl DestinationGuard for TestSiteGuard {
     async fn admit_connection(&self, host: &str, port: u16) -> BrowseResult<Vec<IpAddr>> {
-        if host == "site.test" && port == self.origin_port {
+        if ["site.test", "cdn.site.test", "other.test"].contains(&host) && port == self.origin_port
+        {
             return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         }
         Err(BrowseFailure::new(
@@ -61,8 +62,11 @@ impl DestinationGuard for TestSiteGuard {
     }
 }
 
+type Seen = Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>;
+
 struct Stage {
     engine: CdpBrowserEngine,
+    seen: Seen,
     origin_port: u16,
     _proxy: PolicyForwardProxy,
     _container: ContainerAsync<GenericImage>,
@@ -73,15 +77,43 @@ async fn app(headers: HeaderMap) -> Html<String> {
         .get("x-extra")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("none");
-    Html(APP.replace("</body>", &format!("<p id=\"extra\">{extra}</p></body>")))
+    let port = headers
+        .get("host")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|host| host.split(':').nth(1))
+        .unwrap_or_default();
+    Html(APP.replace(
+        "</body>",
+        &format!(
+            "<p id=\"extra\">{extra}</p><img src=\"http://cdn.site.test:{port}/pixel.png\">\
+             <img src=\"http://other.test:{port}/pixel.png\"></body>"
+        ),
+    ))
 }
 
 async fn stage() -> Stage {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin_port = listener.local_addr().unwrap().port();
-    let router = Router::new()
-        .route("/", get(app))
-        .route("/pixel.png", get(|| async { "" }));
+    let seen = Seen::default();
+    let recorded = Arc::clone(&seen);
+    let router = Router::new().route("/", get(app)).route(
+        "/pixel.png",
+        get(move |headers: HeaderMap| async move {
+            let read = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned)
+            };
+            let host = read("host").unwrap_or_default();
+            let host = host.split(':').next().unwrap_or_default().to_owned();
+            recorded
+                .lock()
+                .unwrap()
+                .push((host, read("x-extra"), read("authorization")));
+            ""
+        }),
+    );
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let proxy = PolicyForwardProxy::start(
         "0.0.0.0:0".parse().unwrap(),
@@ -114,20 +146,31 @@ async fn stage() -> Stage {
     }
     Stage {
         engine,
+        seen,
         origin_port,
         _proxy: proxy,
         _container: container,
     }
 }
 
-fn options(cookies: Vec<BrowserCookie>, should_record_exchanges: bool) -> PageOptions {
+fn options(
+    home: &WebAddress,
+    cookies: Vec<BrowserCookie>,
+    should_record_exchanges: bool,
+) -> PageOptions {
     PageOptions {
         viewport: Viewport {
             width: 900,
             height: 600,
         },
         timeout: Duration::from_secs(20),
-        headers: vec![("x-extra".to_owned(), "from-xplory".to_owned())],
+        headers: ScopedHeaders::new(
+            home.clone(),
+            vec![
+                ("x-extra".to_owned(), "from-xplory".to_owned()),
+                ("authorization".to_owned(), "Bearer secret".to_owned()),
+            ],
+        ),
         cookies,
         should_record_exchanges,
     }
@@ -158,7 +201,7 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     };
     let page = stage
         .engine
-        .open(&options(vec![cookie], true))
+        .open(&options(&home, vec![cookie], true))
         .await
         .unwrap();
 
@@ -225,6 +268,26 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
         json!(42)
     );
 
+    let seen = stage.seen.lock().unwrap().clone();
+    let sent_to = |host: &str| {
+        seen.iter()
+            .find(|(seen_host, _, _)| seen_host == host)
+            .map(|(_, extra, authorization)| (extra.clone(), authorization.clone()))
+            .unwrap_or_else(|| panic!("{host} was never asked: {seen:?}"))
+    };
+    assert_eq!(
+        sent_to("site.test"),
+        (
+            Some("from-xplory".to_owned()),
+            Some("Bearer secret".to_owned())
+        )
+    );
+    assert_eq!(
+        sent_to("cdn.site.test"),
+        (Some("from-xplory".to_owned()), None)
+    );
+    assert_eq!(sent_to("other.test"), (None, None));
+
     let screenshot = page.screenshot(true).await.unwrap();
     assert_eq!(&screenshot[..8], b"\x89PNG\r\n\x1a\n");
     let tree = page.accessibility().await.unwrap();
@@ -264,7 +327,7 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
 
     let fresh = stage
         .engine
-        .open(&options(Vec::new(), false))
+        .open(&options(&home, Vec::new(), false))
         .await
         .unwrap();
     fresh.goto(&home).await.unwrap();

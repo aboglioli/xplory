@@ -9,8 +9,11 @@ use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::{
     SetDeviceMetricsOverrideParams, SetUserAgentOverrideParams,
 };
+use chromiumoxide::cdp::browser_protocol::fetch::{
+    ContinueRequestParams, EnableParams as InterceptParams, EventRequestPaused, HeaderEntry,
+};
 use chromiumoxide::cdp::browser_protocol::network::{
-    CookieParam, EnableParams, EventResponseReceived, Headers, SetExtraHttpHeadersParams,
+    CookieParam, EnableParams, EventResponseReceived,
 };
 use chromiumoxide::cdp::browser_protocol::storage::{GetCookiesParams, SetCookiesParams};
 use chromiumoxide::cdp::browser_protocol::target::{
@@ -31,7 +34,7 @@ use xplory_address::WebAddress;
 use crate::browsing::contract::PageAction;
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    PageExchange, PageOptions,
+    PageExchange, PageOptions, ScopedHeaders,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -111,6 +114,7 @@ struct CdpBrowserPage {
     timeout: Duration,
     exchanges: Arc<Mutex<Vec<PageExchange>>>,
     recorder: Option<JoinHandle<()>>,
+    header_writer: Option<JoinHandle<()>>,
     is_closed: AtomicBool,
 }
 
@@ -247,18 +251,11 @@ impl CdpBrowserEngine {
         page.execute(EnableParams::default())
             .await
             .map_err(cdp_failure)?;
-        if !options.headers.is_empty() {
-            let headers: serde_json::Map<String, Value> = options
-                .headers
-                .iter()
-                .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-                .collect();
-            page.execute(SetExtraHttpHeadersParams::new(Headers::new(Value::Object(
-                headers,
-            ))))
-            .await
-            .map_err(cdp_failure)?;
-        }
+        let header_writer = if options.headers.is_empty() {
+            None
+        } else {
+            Some(write_scoped_headers(&page, options.headers.clone()).await?)
+        };
         let exchanges = Arc::new(Mutex::new(Vec::new()));
         let recorder = if options.should_record_exchanges {
             let mut events = page
@@ -292,6 +289,7 @@ impl CdpBrowserEngine {
             timeout: options.timeout,
             exchanges,
             recorder,
+            header_writer,
             is_closed: AtomicBool::new(false),
         }))
     }
@@ -530,8 +528,8 @@ impl BrowserPage for CdpBrowserPage {
         if self.is_closed.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        if let Some(recorder) = &self.recorder {
-            recorder.abort();
+        for task in self.recorder.iter().chain(&self.header_writer) {
+            task.abort();
         }
         let closed = self.page.clone().close().await;
         let disposed = self
@@ -545,8 +543,8 @@ impl BrowserPage for CdpBrowserPage {
 
 impl Drop for CdpBrowserPage {
     fn drop(&mut self) {
-        if let Some(recorder) = &self.recorder {
-            recorder.abort();
+        for task in self.recorder.iter().chain(&self.header_writer) {
+            task.abort();
         }
         if self.is_closed.load(Ordering::SeqCst) {
             return;
@@ -559,6 +557,47 @@ impl Drop for CdpBrowserPage {
             let _ = connection.browser.dispose_browser_context(context).await;
         });
     }
+}
+
+async fn write_scoped_headers(page: &Page, headers: ScopedHeaders) -> BrowseResult<JoinHandle<()>> {
+    let mut paused = page
+        .event_listener::<EventRequestPaused>()
+        .await
+        .map_err(cdp_failure)?;
+    page.execute(InterceptParams::default())
+        .await
+        .map_err(cdp_failure)?;
+    let page = page.clone();
+    Ok(tokio::spawn(async move {
+        while let Some(event) = paused.next().await {
+            let mut resumed = ContinueRequestParams::new(event.request_id.clone());
+            resumed.headers = WebAddress::new(&event.request.url)
+                .ok()
+                .map(|destination| headers.reaching(&destination))
+                .filter(|added| !added.is_empty())
+                .map(|added| merged_headers(event.request.headers.inner(), &added));
+            let _ = page.execute(resumed).await;
+        }
+    }))
+}
+
+fn merged_headers(sent: &Value, added: &[(&str, &str)]) -> Vec<HeaderEntry> {
+    let kept = sent
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| {
+            !added
+                .iter()
+                .any(|(other, _)| name.eq_ignore_ascii_case(other))
+        })
+        .filter_map(|(name, value)| Some(HeaderEntry::new(name.clone(), value.as_str()?)));
+    kept.chain(
+        added
+            .iter()
+            .map(|(name, value)| HeaderEntry::new(*name, *value)),
+    )
+    .collect()
 }
 
 fn cookie_param(cookie: &BrowserCookie) -> BrowseResult<CookieParam> {

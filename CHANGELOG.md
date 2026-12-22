@@ -4,6 +4,8 @@
 
 ### Added
 
+- Caller headers in the browser reach only the site asked for: all of them to its origin, none of the
+  credentials to other hosts of the same site, nothing to any other site.
 - A read request grouped by what each option affects: `request` (headers, cookies, timeout, robots), `page`
   (wait, actions, viewport, profile), `select` (include, exclude, main content, query) and `limits`. Anything
   in `page` sends the read to the browser directly, and a forced way that cannot do what was asked answers

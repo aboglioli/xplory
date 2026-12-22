@@ -49,7 +49,8 @@ browser when the page or your request needs one. Options come in four groups:
 }
 ```
 
-- `request` is how the site is asked. It works on every way.
+- `request` is how the site is asked. It works on every way. Headers go only to the site you asked for,
+  never to the other sites its page loads.
 - `page` is a live page: wait for an element, act on it, pick a viewport or a profile. Sending it, even empty
   (`"page": {}`), makes the read use the browser directly.
 - `select` keeps part of the content: `include` and `exclude` take a CSS selector or a list, `main_content`

@@ -9,7 +9,7 @@ use xplory_address::WebAddress;
 use crate::browsing::contract::{PageAction, PageExchangeDto, RenderPageCommand, RenderedPageDto};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, DestinationGuard, PageOptions,
-    ProfileName,
+    ProfileName, ScopedHeaders,
 };
 use crate::kernel::{DomainError, Result};
 
@@ -77,7 +77,7 @@ impl RenderPage {
                 PageOptions {
                     viewport: command.viewport,
                     timeout: deadline,
-                    headers: command.headers.clone(),
+                    headers: ScopedHeaders::new(address.clone(), command.headers.clone()),
                     cookies,
                     should_record_exchanges: command.should_record_network,
                 },

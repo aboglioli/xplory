@@ -34,6 +34,9 @@ errors are for requests that are wrong or refused, as RFC 9457 problem documents
   Chromium reaches the web only through a proxy that applies the same rules.
 - `robots.txt` is not consulted by default. An operator turns it on with `fetch.respect_robots`; a request may
   then skip it with `"request": {"ignore_robots": true}` when its key has that capability.
+- Headers a caller sends with a read go to the site that was asked for and nowhere else. In the browser every
+  request of the page is intercepted: the same origin receives them all, other hosts of the same site receive
+  them without credentials (`authorization`, `cookie`), and any other site receives none.
 - Scripts run in QuickJS with no file system, no network and no timers of their own, bounded in time, memory,
   calls and output. Everything they reach goes through the same rules and the caller's key.
 - Text taken from a page is data, never an instruction.
