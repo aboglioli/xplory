@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,10 +11,12 @@ use chromiumoxide::cdp::browser_protocol::emulation::{
     SetDeviceMetricsOverrideParams, SetUserAgentOverrideParams,
 };
 use chromiumoxide::cdp::browser_protocol::fetch::{
-    ContinueRequestParams, EnableParams as InterceptParams, EventRequestPaused, HeaderEntry,
+    ContinueRequestParams, EnableParams as InterceptParams, EventRequestPaused, FailRequestParams,
+    HeaderEntry,
 };
 use chromiumoxide::cdp::browser_protocol::network::{
-    CookieParam, EnableParams, EventRequestWillBeSent, EventResponseReceived, ResourceType,
+    CookieParam, EnableParams, ErrorReason, EventLoadingFinished, EventRequestWillBeSent,
+    EventResponseReceived, GetResponseBodyParams, ResourceType,
 };
 use chromiumoxide::cdp::browser_protocol::storage::{GetCookiesParams, SetCookiesParams};
 use chromiumoxide::cdp::browser_protocol::target::{
@@ -31,7 +34,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::PageAction;
+use crate::browsing::contract::{BlockedResource, PageAction};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
     Landing, PageExchange, PageOptions, ScopedHeaders,
@@ -39,6 +42,8 @@ use crate::browsing::domain::{
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_EXCHANGES: usize = 2000;
+const MAX_CAPTURED_BODIES: usize = 20;
+const MAX_CAPTURED_CHARS: usize = 200_000;
 const MAX_ACCESSIBILITY_NODES: usize = 3000;
 const MAX_WAIT_ACTION: Duration = Duration::from_secs(15);
 const SETTLE_SCRIPT: &str = r#"() => new Promise((resolve) => {
@@ -253,36 +258,17 @@ impl CdpBrowserEngine {
         page.execute(EnableParams::default())
             .await
             .map_err(cdp_failure)?;
-        let header_writer = if options.headers.is_empty() {
+        let header_writer = if options.headers.is_empty() && options.blocked.is_empty() {
             None
         } else {
-            Some(write_scoped_headers(&page, options.headers.clone()).await?)
+            let blocked = options.blocked.clone();
+            Some(intercept_requests(&page, options.headers.clone(), blocked).await?)
         };
         let landing = Arc::new(Mutex::new(Landing::default()));
         let landing_watcher = watch_landing(&page, Arc::clone(&landing)).await?;
         let exchanges = Arc::new(Mutex::new(Vec::new()));
-        let recorder = if options.should_record_exchanges {
-            let mut events = page
-                .event_listener::<EventResponseReceived>()
-                .await
-                .map_err(cdp_failure)?;
-            let recorded = Arc::clone(&exchanges);
-            Some(tokio::spawn(async move {
-                while let Some(event) = events.next().await {
-                    let mut recorded = recorded
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if recorded.len() >= MAX_EXCHANGES {
-                        break;
-                    }
-                    recorded.push(PageExchange {
-                        address: event.response.url.clone(),
-                        method: "GET".to_owned(),
-                        status: u16::try_from(event.response.status).ok(),
-                        resource_kind: event.r#type.as_ref().to_ascii_lowercase(),
-                    });
-                }
-            }))
+        let recorder = if options.should_record_exchanges || !options.captures.is_empty() {
+            Some(record_exchanges(&page, options.clone(), Arc::clone(&exchanges)).await?)
         } else {
             None
         };
@@ -621,7 +607,84 @@ async fn watch_landing(page: &Page, landing: Arc<Mutex<Landing>>) -> BrowseResul
     }))
 }
 
-async fn write_scoped_headers(page: &Page, headers: ScopedHeaders) -> BrowseResult<JoinHandle<()>> {
+async fn record_exchanges(
+    page: &Page,
+    options: PageOptions,
+    recorded: Arc<Mutex<Vec<PageExchange>>>,
+) -> BrowseResult<JoinHandle<()>> {
+    let mut responses = page
+        .event_listener::<EventResponseReceived>()
+        .await
+        .map_err(cdp_failure)?;
+    let mut finished = page
+        .event_listener::<EventLoadingFinished>()
+        .await
+        .map_err(cdp_failure)?;
+    let page = page.clone();
+    Ok(tokio::spawn(async move {
+        let mut awaited = HashMap::new();
+        let mut bodies = 0_usize;
+        loop {
+            tokio::select! {
+                Some(event) = responses.next() => {
+                    let is_captured = options.captures(&event.response.url);
+                    if !options.should_record_exchanges && !is_captured {
+                        continue;
+                    }
+                    let mut recorded = recorded.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if recorded.len() >= MAX_EXCHANGES {
+                        continue;
+                    }
+                    if is_captured && bodies < MAX_CAPTURED_BODIES {
+                        bodies += 1;
+                        awaited.insert(event.request_id.clone(), recorded.len());
+                    }
+                    recorded.push(PageExchange {
+                        address: event.response.url.clone(),
+                        method: "GET".to_owned(),
+                        status: u16::try_from(event.response.status).ok(),
+                        resource_kind: event.r#type.as_ref().to_ascii_lowercase(),
+                        content_type: Some(event.response.mime_type.clone()).filter(|kind| !kind.is_empty()),
+                        body: None,
+                        is_truncated: false,
+                    });
+                }
+                Some(event) = finished.next() => {
+                    let Some(index) = awaited.remove(&event.request_id) else {
+                        continue;
+                    };
+                    let Ok(body) = page.execute(GetResponseBodyParams::new(event.request_id.clone())).await else {
+                        continue;
+                    };
+                    if body.base64_encoded {
+                        continue;
+                    }
+                    let mut recorded = recorded.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(exchange) = recorded.get_mut(index) {
+                        exchange.is_truncated = body.body.chars().count() > MAX_CAPTURED_CHARS;
+                        exchange.body = Some(body.body.chars().take(MAX_CAPTURED_CHARS).collect());
+                    }
+                }
+                else => break,
+            }
+        }
+    }))
+}
+
+fn is_blocked(blocked: &[BlockedResource], kind: &ResourceType) -> bool {
+    blocked.iter().any(|blocked| match blocked {
+        BlockedResource::Image => *kind == ResourceType::Image,
+        BlockedResource::Font => *kind == ResourceType::Font,
+        BlockedResource::Media => *kind == ResourceType::Media,
+        BlockedResource::Stylesheet => *kind == ResourceType::Stylesheet,
+    })
+}
+
+async fn intercept_requests(
+    page: &Page,
+    headers: ScopedHeaders,
+    blocked: Vec<BlockedResource>,
+) -> BrowseResult<JoinHandle<()>> {
     let mut paused = page
         .event_listener::<EventRequestPaused>()
         .await
@@ -632,6 +695,12 @@ async fn write_scoped_headers(page: &Page, headers: ScopedHeaders) -> BrowseResu
     let page = page.clone();
     Ok(tokio::spawn(async move {
         while let Some(event) = paused.next().await {
+            if is_blocked(&blocked, &event.resource_type) {
+                let refused =
+                    FailRequestParams::new(event.request_id.clone(), ErrorReason::BlockedByClient);
+                let _ = page.execute(refused).await;
+                continue;
+            }
             let mut resumed = ContinueRequestParams::new(event.request_id.clone());
             resumed.headers = WebAddress::new(&event.request.url)
                 .ok()

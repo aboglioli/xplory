@@ -74,6 +74,9 @@ pub struct ReadContentDto {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Vec<Object>>))]
     pub network: Option<Vec<NetworkExchange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Vec<Object>>))]
+    pub captured: Option<Vec<NetworkExchange>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accessibility: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<Value>,

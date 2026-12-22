@@ -8,13 +8,13 @@ use chrono::TimeDelta;
 use uuid::Uuid;
 
 use crate::access::contract::{Caller, Capability, KeyId};
-use crate::browsing::contract::{PageAction, Viewport};
+use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::domain::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode, FetchedDocument, MetadataSource,
-    PageMetadata, PageRenderer, ReadFailure, RenderRequest, RenderedPage, SiteMetadataResolver,
-    Sourced,
+    NetworkExchange, PageMetadata, PageRenderer, ReadFailure, RenderRequest, RenderedPage,
+    SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
     DisabledProgramReader, EncodingDocumentDecoder, HtmlDocumentExtractor, MemoryBodyStore,
@@ -117,6 +117,17 @@ impl PageRenderer for ScriptedRenderer {
                 .should_capture_screenshot
                 .then(|| Bytes::from_static(b"png")),
             network: None,
+            captured: (!request.captures.is_empty()).then(|| {
+                vec![NetworkExchange {
+                    address: "https://example.com/api/items".to_owned(),
+                    method: "GET".to_owned(),
+                    status: Some(200),
+                    resource_kind: "fetch".to_owned(),
+                    content_type: Some("application/json".to_owned()),
+                    body: Some(r#"{"items":[1]}"#.to_owned()),
+                    is_truncated: false,
+                }]
+            }),
             accessibility: None,
             elapsed: Duration::from_millis(900),
         })
@@ -255,6 +266,8 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         viewport: None,
         profile: None,
         should_capture_full_page: false,
+        blocked: Vec::new(),
+        captures: Vec::new(),
     }
 }
 
@@ -1128,6 +1141,47 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
             .execute(rootless.into_command(caller(&[Capability::Read])))
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn blocking_and_capturing_use_the_browser_and_return_what_the_page_loaded() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    let request: ReadPageRequest = serde_json::from_str(
+        r#"{"url":"https://example.com/article","want":["metadata"],
+            "page":{"block":["image","font"],"capture":["/api/"]}}"#,
+    )
+    .unwrap();
+    let read = fixture
+        .application
+        .read_page
+        .execute(request.into_command(caller(&[Capability::Read, Capability::Render])))
+        .await
+        .unwrap();
+    assert_eq!(read.via.as_deref(), Some("browser:scripted"));
+    let sent = fixture.renderer.requests.lock().unwrap()[0].clone();
+    assert_eq!(
+        sent.blocked,
+        [BlockedResource::Image, BlockedResource::Font]
+    );
+    assert_eq!(sent.captures, ["/api/"]);
+    let captured = read.content.unwrap().captured.unwrap();
+    assert_eq!(captured[0].body.as_deref(), Some(r#"{"items":[1]}"#));
+
+    let mut empty = command(&["metadata"], "auto");
+    empty.captures = vec![" ".to_owned()];
+    let refused = fixture
+        .application
+        .read_page
+        .execute(empty)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("page.capture"), "{refused}");
+    assert!(
+        serde_json::from_str::<ReadPageRequest>(
+            r#"{"url":"https://example.com/","page":{"block":["script"]}}"#
+        )
+        .is_err()
     );
 }
 

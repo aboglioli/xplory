@@ -79,6 +79,8 @@ impl RenderPage {
                     timeout: deadline,
                     headers: ScopedHeaders::new(address.clone(), command.headers.clone()),
                     cookies,
+                    blocked: command.blocked.clone(),
+                    captures: command.captures.clone(),
                     should_record_exchanges: command.should_record_network,
                 },
                 profile,
@@ -133,22 +135,33 @@ impl RenderPage {
         } else {
             None
         };
-        let network = if command.should_record_network {
-            Some(
-                page.exchanges()
-                    .await
-                    .into_iter()
-                    .map(|exchange| PageExchangeDto {
-                        url: exchange.address,
-                        method: exchange.method,
-                        status: exchange.status,
-                        resource_kind: exchange.resource_kind,
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        };
+        let exchanges: Vec<PageExchangeDto> = page
+            .exchanges()
+            .await
+            .into_iter()
+            .map(|exchange| PageExchangeDto {
+                url: exchange.address,
+                method: exchange.method,
+                status: exchange.status,
+                resource_kind: exchange.resource_kind,
+                content_type: exchange.content_type,
+                body: exchange.body,
+                is_truncated: exchange.is_truncated,
+            })
+            .collect();
+        let captured = (!command.captures.is_empty()).then(|| {
+            exchanges
+                .iter()
+                .filter(|exchange| {
+                    command
+                        .captures
+                        .iter()
+                        .any(|part| exchange.url.contains(part.as_str()))
+                })
+                .cloned()
+                .collect()
+        });
+        let network = command.should_record_network.then_some(exchanges);
         let final_url = page.address().await?.map_or_else(
             || address.as_str().to_owned(),
             |current| current.as_str().to_owned(),
@@ -161,6 +174,7 @@ impl RenderPage {
             content,
             screenshot_base64,
             network,
+            captured,
             accessibility,
             elapsed_ms: 0,
         })

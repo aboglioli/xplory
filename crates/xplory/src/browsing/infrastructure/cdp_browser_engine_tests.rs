@@ -14,7 +14,7 @@ use testcontainers::{ContainerAsync, GenericImage};
 use tokio::net::TcpListener;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{PageAction, Viewport};
+use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
     DestinationGuard, PageOptions, ScopedHeaders,
@@ -96,24 +96,30 @@ async fn stage() -> Stage {
     let origin_port = listener.local_addr().unwrap().port();
     let seen = Seen::default();
     let recorded = Arc::clone(&seen);
-    let router = Router::new().route("/", get(app)).route(
-        "/pixel.png",
-        get(move |headers: HeaderMap| async move {
-            let read = |name: &str| {
-                headers
-                    .get(name)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned)
-            };
-            let host = read("host").unwrap_or_default();
-            let host = host.split(':').next().unwrap_or_default().to_owned();
-            recorded
-                .lock()
-                .unwrap()
-                .push((host, read("x-extra"), read("authorization")));
-            ""
-        }),
-    );
+    let router = Router::new()
+        .route("/", get(app))
+        .route(
+            "/data.json",
+            get(|| async { ([("content-type", "application/json")], r#"{"price":100}"#) }),
+        )
+        .route(
+            "/pixel.png",
+            get(move |headers: HeaderMap| async move {
+                let read = |name: &str| {
+                    headers
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned)
+                };
+                let host = read("host").unwrap_or_default();
+                let host = host.split(':').next().unwrap_or_default().to_owned();
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((host, read("x-extra"), read("authorization")));
+                ""
+            }),
+        );
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let proxy = PolicyForwardProxy::start(
         "0.0.0.0:0".parse().unwrap(),
@@ -172,6 +178,8 @@ fn options(
             ],
         ),
         cookies,
+        blocked: Vec::new(),
+        captures: Vec::new(),
         should_record_exchanges,
     }
 }
@@ -343,6 +351,42 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     fresh.goto(&home).await.unwrap();
     assert_eq!(text_of(&*fresh, "#title").await, json!("Ready "));
     fresh.close().await.unwrap();
+
+    stage.seen.lock().unwrap().clear();
+    let light = stage
+        .engine
+        .open(&PageOptions {
+            blocked: vec![BlockedResource::Image],
+            captures: vec!["/data.json".to_owned()],
+            ..options(&home, Vec::new(), false)
+        })
+        .await
+        .unwrap();
+    light.goto(&home).await.unwrap();
+    light
+        .evaluate(
+            "() => fetch('/data.json').then((r) => r.json())",
+            &Value::Null,
+        )
+        .await
+        .unwrap();
+    let mut captured = Vec::new();
+    for _ in 0..40 {
+        captured = light.exchanges().await;
+        if captured.iter().any(|exchange| exchange.body.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(captured.len(), 1, "{captured:?}");
+    assert!(captured[0].address.ends_with("/data.json"));
+    assert_eq!(captured[0].body.as_deref(), Some(r#"{"price":100}"#));
+    assert_eq!(
+        captured[0].content_type.as_deref(),
+        Some("application/json")
+    );
+    assert!(stage.seen.lock().unwrap().is_empty(), "an image was loaded");
+    light.close().await.unwrap();
     assert_eq!(
         missing.unwrap_err().kind(),
         BrowseFailureKind::ElementNotFound

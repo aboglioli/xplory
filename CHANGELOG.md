@@ -4,6 +4,8 @@
 
 ### Added
 
+- `page.block` keeps a rendered page from loading images, fonts, media or stylesheets, and `page.capture`
+  returns the responses a page received from matching addresses, with their bodies, as `captured`.
 - `select.extract`: named fields taken from a page with CSS selectors (text, attributes, lists and nested
   items), returned as the `extracted` part over plain HTTP and the browser alike.
 - The `response` part of a page read in the browser carries the headers and redirect count of the document

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{PageAction, Viewport};
+use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
 
 use super::scoped_headers::ScopedHeaders;
 
@@ -56,7 +56,17 @@ pub struct PageOptions {
     pub timeout: Duration,
     pub headers: ScopedHeaders,
     pub cookies: Vec<BrowserCookie>,
+    pub blocked: Vec<BlockedResource>,
+    pub captures: Vec<String>,
     pub should_record_exchanges: bool,
+}
+
+impl PageOptions {
+    pub fn captures(&self, address: &str) -> bool {
+        self.captures
+            .iter()
+            .any(|part| address.contains(part.as_str()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +92,9 @@ pub struct PageExchange {
     pub method: String,
     pub status: Option<u16>,
     pub resource_kind: String,
+    pub content_type: Option<String>,
+    pub body: Option<String>,
+    pub is_truncated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

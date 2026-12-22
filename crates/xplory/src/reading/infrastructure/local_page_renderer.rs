@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{BrowsingFacade, RenderPageCommand};
+use crate::browsing::contract::{BrowsingFacade, PageExchangeDto, RenderPageCommand};
 use crate::kernel::DomainError;
 use crate::reading::domain::{
     FailureCode, NetworkExchange, PageRenderer, ReadFailure, RenderRequest, RenderedPage,
@@ -54,6 +54,8 @@ impl PageRenderer for LocalPageRenderer {
                 actions: request.actions.clone(),
                 viewport: request.viewport,
                 profile: request.profile.clone(),
+                blocked: request.blocked.clone(),
+                captures: request.captures.clone(),
                 should_obey_robots: request.should_obey_robots,
                 should_capture_screenshot: request.should_capture_screenshot,
                 should_capture_full_page: request.should_capture_full_page,
@@ -80,21 +82,27 @@ impl PageRenderer for LocalPageRenderer {
                 .map(|image| STANDARD.decode(image).map(Bytes::from))
                 .transpose()
                 .map_err(|_| malformed("a screenshot that cannot be decoded"))?,
-            network: rendered.network.map(|exchanges| {
-                exchanges
-                    .into_iter()
-                    .map(|exchange| NetworkExchange {
-                        address: exchange.url,
-                        method: exchange.method,
-                        status: exchange.status,
-                        resource_kind: exchange.resource_kind,
-                    })
-                    .collect()
-            }),
+            network: rendered.network.map(exchanges),
+            captured: rendered.captured.map(exchanges),
             accessibility: rendered.accessibility,
             elapsed: Duration::from_millis(rendered.elapsed_ms),
         })
     }
+}
+
+fn exchanges(exchanges: Vec<PageExchangeDto>) -> Vec<NetworkExchange> {
+    exchanges
+        .into_iter()
+        .map(|exchange| NetworkExchange {
+            address: exchange.url,
+            method: exchange.method,
+            status: exchange.status,
+            resource_kind: exchange.resource_kind,
+            content_type: exchange.content_type,
+            body: exchange.body,
+            is_truncated: exchange.is_truncated,
+        })
+        .collect()
 }
 
 fn failure(error: DomainError) -> ReadFailure {
@@ -189,6 +197,8 @@ mod tests {
             actions: Vec::new(),
             viewport: Viewport::DESKTOP,
             profile: None,
+            blocked: Vec::new(),
+            captures: Vec::new(),
             should_obey_robots: true,
             should_capture_screenshot: true,
             should_capture_full_page: false,

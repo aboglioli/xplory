@@ -132,6 +132,8 @@ fn render(url: &str) -> RenderPageCommand {
         timeout_ms: 5000,
         wait_for: None,
         actions: Vec::new(),
+        blocked: Vec::new(),
+        captures: Vec::new(),
         viewport: Viewport::DESKTOP,
         profile: None,
         should_obey_robots: true,

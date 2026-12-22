@@ -198,6 +198,8 @@ impl OpenSession {
                     timeout: registry.settings.page_timeout,
                     headers: ScopedHeaders::none(),
                     cookies: Vec::new(),
+                    blocked: Vec::new(),
+                    captures: Vec::new(),
                     should_record_exchanges: false,
                 },
                 profile.clone(),

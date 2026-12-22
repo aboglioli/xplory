@@ -5,7 +5,7 @@ use bytes::Bytes;
 use serde_json::Value;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{PageAction, Viewport};
+use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
 
 use super::document_fetcher::{RequestCookie, RequestHeader};
 use super::read_failure::ReadFailure;
@@ -27,6 +27,8 @@ pub struct RenderRequest {
     pub actions: Vec<PageAction>,
     pub viewport: Viewport,
     pub profile: Option<String>,
+    pub blocked: Vec<BlockedResource>,
+    pub captures: Vec<String>,
     pub should_obey_robots: bool,
     pub should_capture_screenshot: bool,
     pub should_capture_full_page: bool,
@@ -43,6 +45,7 @@ pub struct RenderedPage {
     pub content: String,
     pub screenshot: Option<Bytes>,
     pub network: Option<Vec<NetworkExchange>>,
+    pub captured: Option<Vec<NetworkExchange>>,
     pub accessibility: Option<Value>,
     pub elapsed: Duration,
 }
@@ -53,4 +56,10 @@ pub struct NetworkExchange {
     pub method: String,
     pub status: Option<u16>,
     pub resource_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_truncated: bool,
 }

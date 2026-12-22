@@ -43,7 +43,7 @@ browser when the page or your request needs one. Options come in four groups:
   "url": "https://shop.example/p/1",
   "want": ["metadata", "text"],
   "request": { "headers": {"accept-language": "es"}, "cookies": {}, "timeout_ms": 10000, "ignore_robots": false },
-  "page":    { "wait_for": "div.price", "actions": [], "viewport": {"width": 1280, "height": 800}, "profile": null, "full_page": false },
+  "page":    { "wait_for": "div.price", "actions": [], "viewport": {"width": 1280, "height": 800}, "profile": null, "full_page": false, "block": ["image"], "capture": [] },
   "select":  { "include": ["main"], "exclude": ["nav"], "main_content": false, "query": "price", "max_chars": 20000 },
   "limits":  { "max_age_seconds": 300, "max_cost": 10, "max_bytes": 5000000 }
 }
@@ -53,6 +53,9 @@ browser when the page or your request needs one. Options come in four groups:
   never to the other sites its page loads.
 - `page` is a live page: wait for an element, act on it, pick a viewport or a profile. Sending it, even empty
   (`"page": {}`), makes the read use the browser directly.
+- `page.block` (`image`, `font`, `media`, `stylesheet`) stops the page from loading those: faster reads when
+  you want text. `page.capture` takes parts of addresses (`["/api/products"]`) and returns the responses the
+  page received from them, with their body, in `content.captured`: often the cleanest data a page has.
 - `select` keeps part of the content: `include` and `exclude` take a CSS selector or a list, `main_content`
   keeps the article, `query` adds `excerpts` (the passages that match). It works the same over plain HTTP and
   in the browser.

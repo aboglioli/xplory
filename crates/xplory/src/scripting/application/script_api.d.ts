@@ -44,6 +44,10 @@ interface ReadOptions {
     viewport?: { width: number; height: number };
     profile?: string;
     full_page?: boolean;
+    /** Kinds of resources the page does not load. */
+    block?: ('image' | 'font' | 'media' | 'stylesheet')[];
+    /** Parts of addresses; matching responses come back with their body in `content.captured`. */
+    capture?: string[];
   };
   /** Which content to keep. Works over http and the browser alike. */
   select?: {
@@ -92,6 +96,7 @@ interface Read {
     links?: { url: string; text: string; kind: string }[];
     structured?: unknown[];
     extracted?: Record<string, unknown>;
+    captured?: { address: string; status: number | null; content_type?: string; body?: string; is_truncated?: boolean }[];
     [part: string]: unknown;
   } | null;
 }

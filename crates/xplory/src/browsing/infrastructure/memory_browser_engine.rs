@@ -225,6 +225,9 @@ impl BrowserPage for MemoryBrowserPage {
                 method: "GET".to_owned(),
                 status: Some(200),
                 resource_kind: "document".to_owned(),
+                content_type: None,
+                body: None,
+                is_truncated: false,
             })
             .collect()
     }

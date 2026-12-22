@@ -11,7 +11,7 @@ use serde_json::json;
 use xplory_address::WebAddress;
 
 use crate::access::contract::{Caller, Capability, Cost};
-use crate::browsing::contract::{PageAction, Viewport};
+use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
 use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 use crate::reading::domain::{
     BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
@@ -51,7 +51,12 @@ pub struct ReadPageCommand {
     pub viewport: Option<Viewport>,
     pub profile: Option<String>,
     pub should_capture_full_page: bool,
+    pub blocked: Vec<BlockedResource>,
+    pub captures: Vec<String>,
 }
+
+const MAX_CAPTURES: usize = 10;
+const MAX_CAPTURE_CHARS: usize = 200;
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -92,6 +97,11 @@ pub struct PageOptions {
     pub profile: Option<String>,
     /// Capture the whole page in a screenshot, not only the viewport.
     pub full_page: bool,
+    /// Kinds of resources the page does not load: `image`, `font`, `media`, `stylesheet`. Faster and lighter.
+    pub block: Vec<BlockedResource>,
+    /// Parts of addresses. Responses the page receives from an address containing one come back, with their
+    /// body, as `captured`: the way to read the data a page loads instead of its markup.
+    pub capture: Vec<String>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -181,6 +191,8 @@ impl ReadPageRequest {
             viewport: page.viewport,
             profile: page.profile,
             should_capture_full_page: page.full_page,
+            blocked: page.block,
+            captures: page.capture,
         }
     }
 }
@@ -255,6 +267,8 @@ struct ParsedRead {
     viewport: Viewport,
     profile: Option<String>,
     should_capture_full_page: bool,
+    blocked: Vec<BlockedResource>,
+    captures: Vec<String>,
 }
 
 struct Progress {
@@ -317,6 +331,8 @@ impl ParsedRead {
             "wait_for": self.wait_for,
             "viewport": [self.viewport.width, self.viewport.height],
             "full_page": self.should_capture_full_page,
+            "block": self.blocked.iter().map(BlockedResource::as_str).collect::<Vec<_>>(),
+            "capture": self.captures,
         })
         .to_string()
     }
@@ -448,7 +464,20 @@ impl ReadPage {
             || !command.actions.is_empty()
             || command.viewport.is_some()
             || command.profile.is_some()
-            || command.should_capture_full_page;
+            || command.should_capture_full_page
+            || !command.blocked.is_empty()
+            || !command.captures.is_empty();
+        if command.captures.len() > MAX_CAPTURES
+            || command
+                .captures
+                .iter()
+                .any(|part| part.trim().is_empty() || part.len() > MAX_CAPTURE_CHARS)
+        {
+            return Err(DomainError::validation(
+                "page.capture",
+                format!("takes at most {MAX_CAPTURES} non-empty parts of an address"),
+            ));
+        }
         let selects_content = command.include.is_some()
             || command.exclude.is_some()
             || command.should_keep_main_content_only;
@@ -526,6 +555,8 @@ impl ReadPage {
             viewport: command.viewport.unwrap_or(Viewport::DESKTOP),
             profile: command.profile,
             should_capture_full_page: command.should_capture_full_page,
+            blocked: command.blocked,
+            captures: command.captures,
             caller,
         })
     }
@@ -813,6 +844,8 @@ impl ReadPage {
                 actions: read.actions.clone(),
                 viewport: read.viewport,
                 profile: read.profile.clone(),
+                blocked: read.blocked.clone(),
+                captures: read.captures.clone(),
                 should_obey_robots: read.robots == RobotsRule::Obey,
                 should_capture_screenshot: read.parts.contains(Part::Screenshot),
                 should_capture_full_page: read.should_capture_full_page,
@@ -859,6 +892,7 @@ impl ReadPage {
             base64: STANDARD.encode(image),
         });
         answer.content.network = rendered.network;
+        answer.content.captured = rendered.captured;
         answer.content.accessibility = rendered.accessibility;
         Ok(answer)
     }
