@@ -13,11 +13,11 @@ pub enum Part {
     Markdown,
     Html,
     Links,
-    Structured,
-    Resources,
-    Response,
-    Excerpts,
-    Extracted,
+    Data,
+    Assets,
+    Http,
+    Matches,
+    Fields,
     Screenshot,
     Network,
     Accessibility,
@@ -32,11 +32,11 @@ pub const ALL_PARTS: [Part; 13] = [
     Part::Markdown,
     Part::Html,
     Part::Links,
-    Part::Structured,
-    Part::Resources,
-    Part::Response,
-    Part::Excerpts,
-    Part::Extracted,
+    Part::Data,
+    Part::Assets,
+    Part::Http,
+    Part::Matches,
+    Part::Fields,
     Part::Screenshot,
     Part::Network,
     Part::Accessibility,
@@ -50,11 +50,11 @@ impl Part {
             Self::Markdown => "markdown",
             Self::Html => "html",
             Self::Links => "links",
-            Self::Structured => "structured",
-            Self::Resources => "resources",
-            Self::Response => "response",
-            Self::Excerpts => "excerpts",
-            Self::Extracted => "extracted",
+            Self::Data => "data",
+            Self::Assets => "assets",
+            Self::Http => "http",
+            Self::Matches => "matches",
+            Self::Fields => "fields",
             Self::Screenshot => "screenshot",
             Self::Network => "network",
             Self::Accessibility => "accessibility",
@@ -66,7 +66,7 @@ impl Part {
     }
 
     pub fn is_answered_by_the_head(&self) -> bool {
-        matches!(self, Self::Metadata | Self::Response)
+        matches!(self, Self::Metadata | Self::Http)
     }
 }
 
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn only_metadata_and_response_are_answered_by_the_head() {
         assert!(
-            RequestedParts::new([Part::Metadata, Part::Response])
+            RequestedParts::new([Part::Metadata, Part::Http])
                 .unwrap()
                 .is_answered_by_the_head()
         );

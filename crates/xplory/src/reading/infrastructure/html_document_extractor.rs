@@ -114,31 +114,31 @@ fn extract_parts(
     if wants(Part::Metadata) {
         parts.metadata = Some(metadata(&html, &base, &document.address));
     }
-    if wants(Part::Structured) {
-        parts.structured = Some(structured(&html));
+    if wants(Part::Data) {
+        parts.data = Some(structured(&html));
     }
     if wants(Part::Links) {
         parts.links = Some(links(&html, &base, &document.address));
     }
-    if wants(Part::Resources) {
-        parts.resources = Some(resources(&html, &base));
+    if wants(Part::Assets) {
+        parts.assets = Some(resources(&html, &base));
     }
     if wants(Part::Html) {
         parts.html = Some(document.content.clone());
     }
-    if wants(Part::Extracted)
+    if wants(Part::Fields)
         && let Some(rules) = &request.fields
     {
         parts.fields = Some(fields(html.root_element(), rules, &base)?);
     }
-    if wants(Part::Text) || wants(Part::Markdown) || wants(Part::Excerpts) {
+    if wants(Part::Text) || wants(Part::Markdown) || wants(Part::Matches) {
         let content = selected_content(document, &request.selection)?;
         let text = visible_text(Html::parse_document(&content).root_element());
         if wants(Part::Markdown) {
             parts.markdown = Some(markdown(&content));
         }
-        if wants(Part::Excerpts) {
-            parts.excerpts = Some(excerpts(&text, request.query.as_deref()));
+        if wants(Part::Matches) {
+            parts.matches = Some(excerpts(&text, request.query.as_deref()));
         }
         if wants(Part::Text) {
             parts.text = Some(text);
@@ -158,11 +158,11 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
         },
         markdown: wants(Part::Markdown).then(|| text.clone()),
         html: wants(Part::Html).then(|| document.content.clone()),
-        excerpts: wants(Part::Excerpts).then(|| excerpts(&text, request.query.as_deref())),
+        matches: wants(Part::Matches).then(|| excerpts(&text, request.query.as_deref())),
         metadata: wants(Part::Metadata).then(PageMetadata::default),
         links: wants(Part::Links).then(Vec::new),
-        resources: wants(Part::Resources).then(Vec::new),
-        structured: wants(Part::Structured).then(|| structured_from_text(&document.content)),
+        assets: wants(Part::Assets).then(Vec::new),
+        data: wants(Part::Data).then(|| structured_from_text(&document.content)),
         text: wants(Part::Text).then_some(text),
     }
 }
@@ -727,7 +727,7 @@ mod tests {
     async fn relative_references_resolve_against_the_base_element() {
         let parts = extract(
             PAGE,
-            &[Part::Metadata, Part::Resources],
+            &[Part::Metadata, Part::Assets],
             ContentSelection::default(),
             None,
         )
@@ -741,7 +741,7 @@ mod tests {
             metadata.icon.unwrap().value.as_str(),
             "https://cdn.example.com/assets/icon.png"
         );
-        let resources = parts.resources.unwrap();
+        let resources = parts.assets.unwrap();
         assert_eq!(
             resources[0].address.as_str(),
             "https://cdn.example.com/assets/site.css"
@@ -843,7 +843,7 @@ mod tests {
         ])
         .unwrap();
         let request = ExtractionRequest {
-            parts: RequestedParts::only(Part::Extracted),
+            parts: RequestedParts::only(Part::Fields),
             selection: ContentSelection::default(),
             query: None,
             fields: Some(rules),
@@ -937,9 +937,9 @@ mod tests {
 
     #[tokio::test]
     async fn linked_data_blocks_are_parsed_and_invalid_ones_skipped() {
-        let structured = extract(PAGE, &[Part::Structured], ContentSelection::default(), None)
+        let structured = extract(PAGE, &[Part::Data], ContentSelection::default(), None)
             .await
-            .structured
+            .data
             .unwrap();
         assert_eq!(structured.linked_data.len(), 1);
         assert_eq!(structured.linked_data[0]["offers"]["price"], "99000");
@@ -951,12 +951,12 @@ mod tests {
     async fn excerpts_are_the_passages_that_match_the_query_in_page_order() {
         let excerpts = extract(
             PAGE,
-            &[Part::Excerpts],
+            &[Part::Matches],
             ContentSelection::default(),
             Some("micrófono tienda"),
         )
         .await
-        .excerpts
+        .matches
         .unwrap();
         assert_eq!(excerpts.len(), 2);
         assert!(excerpts[0].contains("micrófono"));
@@ -1004,8 +1004,7 @@ mod tests {
             .extract(
                 &plain,
                 &ExtractionRequest {
-                    parts: RequestedParts::new([Part::Text, Part::Structured, Part::Links])
-                        .unwrap(),
+                    parts: RequestedParts::new([Part::Text, Part::Data, Part::Links]).unwrap(),
                     selection: ContentSelection::default(),
                     query: None,
                     fields: None,
@@ -1014,7 +1013,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(parts.text.as_deref(), Some("{\"name\":\"Nova\"}"));
-        assert_eq!(parts.structured.unwrap().linked_data[0]["name"], "Nova");
+        assert_eq!(parts.data.unwrap().linked_data[0]["name"], "Nova");
         assert!(parts.links.unwrap().is_empty());
     }
 }

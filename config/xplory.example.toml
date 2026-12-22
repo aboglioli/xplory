@@ -51,8 +51,8 @@ max_part_chars = 200000
 history_page_size = 50
 
 [costs]
-head = 1
-http = 1
+partial = 1
+fetch = 1
 browser = 5
 program = 5
 search = 1

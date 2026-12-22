@@ -393,7 +393,7 @@ mod tests {
             cost: Cost::new(1),
             elapsed_ms: 80,
             trace: vec![TraceStep {
-                step: "http".to_owned(),
+                step: "fetch".to_owned(),
                 outcome: TraceOutcome::Answered,
                 detail: "200".to_owned(),
                 elapsed_ms: 80,
@@ -407,7 +407,7 @@ mod tests {
         let hash = "cd".repeat(32);
         let mut record = ReadRecord::resolve(
             intent(Some(&hash)),
-            ReadStep::Http,
+            ReadStep::Fetch,
             content(),
             effort(),
             &MemoryIdGenerator::new(),
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(payload.address, "https://example.com/a");
         assert_eq!(payload.final_address, "https://example.com/b");
         assert_eq!(payload.parts, vec!["metadata", "markdown"]);
-        assert_eq!(payload.step, "http");
+        assert_eq!(payload.step, "fetch");
         assert_eq!(payload.content_bytes, 1234);
         assert_eq!(payload.request_hash, Some(hash));
         assert_eq!(payload.trace[0].outcome, "answered");
@@ -451,7 +451,7 @@ mod tests {
         let ids = MemoryIdGenerator::new();
         let source = ReadRecord::resolve(
             intent(Some(&hash)),
-            ReadStep::Http,
+            ReadStep::Fetch,
             content(),
             effort(),
             &ids,
@@ -488,7 +488,7 @@ mod tests {
         );
         let resolved = ReadRecord::resolve(
             intent(None),
-            ReadStep::Http,
+            ReadStep::Fetch,
             content(),
             effort(),
             &ids,
@@ -502,7 +502,7 @@ mod tests {
     fn a_record_is_readable_by_its_key_and_by_an_administrator() {
         let record = ReadRecord::resolve(
             intent(None),
-            ReadStep::Http,
+            ReadStep::Fetch,
             content(),
             effort(),
             &MemoryIdGenerator::new(),

@@ -50,8 +50,8 @@ impl DescribeWays {
             .iter()
             .map(|resolver| (ReadWay::by(ReadStep::Site, Some(resolver.name())), true));
         let transports = [
-            (ReadWay::from(ReadStep::Head), true),
-            (ReadWay::from(ReadStep::Http), true),
+            (ReadWay::from(ReadStep::Partial), true),
+            (ReadWay::from(ReadStep::Fetch), true),
             (
                 ReadWay::by(ReadStep::Browser, self.renderer.name().as_deref()),
                 self.renderer.can_render(),

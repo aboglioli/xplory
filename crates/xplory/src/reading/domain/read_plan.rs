@@ -11,8 +11,8 @@ const MIN_READABLE_TEXT: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ReadVia {
     Auto,
-    Head,
-    Http,
+    Partial,
+    Fetch,
     Browser,
     Program(String),
 }
@@ -20,8 +20,8 @@ pub enum ReadVia {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadStep {
     Site,
-    Head,
-    Http,
+    Partial,
+    Fetch,
     Browser,
 }
 
@@ -56,8 +56,8 @@ impl FromStr for ReadVia {
     fn from_str(text: &str) -> Result<Self> {
         match text.trim() {
             "auto" => Ok(Self::Auto),
-            "head" => Ok(Self::Head),
-            "http" => Ok(Self::Http),
+            "partial" => Ok(Self::Partial),
+            "fetch" => Ok(Self::Fetch),
             "browser" => Ok(Self::Browser),
             other => other
                 .strip_prefix("program:")
@@ -66,7 +66,7 @@ impl FromStr for ReadVia {
                 .ok_or_else(|| {
                     DomainError::validation(
                         "via",
-                        "must be auto, head, http, browser or program:<name>",
+                        "must be auto, partial, fetch, browser or program:<name>",
                     )
                 }),
         }
@@ -77,8 +77,8 @@ impl fmt::Display for ReadVia {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Auto => formatter.write_str("auto"),
-            Self::Head => formatter.write_str("head"),
-            Self::Http => formatter.write_str("http"),
+            Self::Partial => formatter.write_str("partial"),
+            Self::Fetch => formatter.write_str("fetch"),
             Self::Browser => formatter.write_str("browser"),
             Self::Program(name) => write!(formatter, "program:{name}"),
         }
@@ -89,8 +89,8 @@ impl ReadStep {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Site => "site",
-            Self::Head => "head",
-            Self::Http => "http",
+            Self::Partial => "partial",
+            Self::Fetch => "fetch",
             Self::Browser => "browser",
         }
     }
@@ -146,13 +146,13 @@ impl ReadNeeds {
 }
 
 impl ReadStep {
-    pub const ALL: [Self; 4] = [Self::Site, Self::Head, Self::Http, Self::Browser];
+    pub const ALL: [Self; 4] = [Self::Site, Self::Partial, Self::Fetch, Self::Browser];
 
     pub fn answers(&self, part: Part) -> bool {
         match self {
             Self::Site => part == Part::Metadata,
-            Self::Head => matches!(part, Part::Metadata | Part::Response),
-            Self::Http => !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility),
+            Self::Partial => matches!(part, Part::Metadata | Part::Http),
+            Self::Fetch => !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility),
             Self::Browser => true,
         }
     }
@@ -166,7 +166,7 @@ impl ReadStep {
     }
 
     pub fn reads_the_body(&self) -> bool {
-        matches!(self, Self::Http | Self::Browser)
+        matches!(self, Self::Fetch | Self::Browser)
     }
 }
 
@@ -211,8 +211,8 @@ impl FromStr for ReadWay {
         };
         let step = match step {
             "site" => ReadStep::Site,
-            "head" => ReadStep::Head,
-            "http" => ReadStep::Http,
+            "partial" => ReadStep::Partial,
+            "fetch" => ReadStep::Fetch,
             "browser" => ReadStep::Browser,
             _ => {
                 return Err(DomainError::validation(
@@ -232,12 +232,12 @@ impl ReadPlan {
             None => Ok(vec![step]),
         };
         let steps = match via {
-            ReadVia::Head => forced(ReadStep::Head)?,
-            ReadVia::Http => forced(ReadStep::Http)?,
+            ReadVia::Partial => forced(ReadStep::Partial)?,
+            ReadVia::Fetch => forced(ReadStep::Fetch)?,
             ReadVia::Browser => forced(ReadStep::Browser)?,
             ReadVia::Program(_) => Vec::new(),
             ReadVia::Auto => {
-                let able: Vec<ReadStep> = [ReadStep::Head, ReadStep::Http, ReadStep::Browser]
+                let able: Vec<ReadStep> = [ReadStep::Partial, ReadStep::Fetch, ReadStep::Browser]
                     .into_iter()
                     .filter(|step| needs.unmet_by(*step).is_none())
                     .filter(|step| can_render || *step != ReadStep::Browser)
@@ -259,7 +259,7 @@ impl ReadPlan {
 
 pub fn is_sufficient(parts: &RequestedParts, extracted: &ExtractedParts) -> bool {
     let signals = extracted.signals;
-    let wants_content = [Part::Text, Part::Markdown, Part::Excerpts, Part::Links]
+    let wants_content = [Part::Text, Part::Markdown, Part::Matches, Part::Links]
         .into_iter()
         .any(|part| parts.contains(part));
     if wants_content
@@ -298,10 +298,10 @@ mod tests {
         let metadata = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Metadata]), true).unwrap();
         assert_eq!(
             metadata.steps(),
-            [ReadStep::Head, ReadStep::Http, ReadStep::Browser]
+            [ReadStep::Partial, ReadStep::Fetch, ReadStep::Browser]
         );
         let text = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Text]), true).unwrap();
-        assert_eq!(text.steps(), [ReadStep::Http, ReadStep::Browser]);
+        assert_eq!(text.steps(), [ReadStep::Fetch, ReadStep::Browser]);
         let screenshot =
             ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Screenshot]), true).unwrap();
         assert_eq!(screenshot.steps(), [ReadStep::Browser]);
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn auto_never_plans_the_browser_when_nothing_can_render() {
         let plan = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Text]), false).unwrap();
-        assert_eq!(plan.steps(), [ReadStep::Http]);
+        assert_eq!(plan.steps(), [ReadStep::Fetch]);
     }
 
     #[test]
@@ -326,7 +326,7 @@ mod tests {
     fn auto_skips_the_head_when_content_is_selected() {
         let needs = ReadNeeds::new(parts(&[Part::Metadata]), false, true);
         let plan = ReadPlan::new(&ReadVia::Auto, &needs, true).unwrap();
-        assert_eq!(plan.steps(), [ReadStep::Http, ReadStep::Browser]);
+        assert_eq!(plan.steps(), [ReadStep::Fetch, ReadStep::Browser]);
         assert!(!needs.is_met_by_a_description());
         assert!(wanting(&[Part::Metadata]).is_met_by_a_description());
         assert!(!wanting(&[Part::Metadata, Part::Text]).is_met_by_a_description());
@@ -339,21 +339,24 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            field(ReadVia::Head, wanting(&[Part::Text])).as_deref(),
+            field(ReadVia::Partial, wanting(&[Part::Text])).as_deref(),
             Some("want")
         );
         assert_eq!(
-            field(ReadVia::Http, wanting(&[Part::Screenshot])).as_deref(),
+            field(ReadVia::Fetch, wanting(&[Part::Screenshot])).as_deref(),
             Some("want")
         );
         let with_page = ReadNeeds::new(parts(&[Part::Text]), true, false);
         assert_eq!(
-            field(ReadVia::Http, with_page.clone()).as_deref(),
+            field(ReadVia::Fetch, with_page.clone()).as_deref(),
             Some("page")
         );
-        assert_eq!(field(ReadVia::Head, with_page).as_deref(), Some("page"));
+        assert_eq!(field(ReadVia::Partial, with_page).as_deref(), Some("page"));
         let selecting = ReadNeeds::new(parts(&[Part::Metadata]), false, true);
-        assert_eq!(field(ReadVia::Head, selecting).as_deref(), Some("select"));
+        assert_eq!(
+            field(ReadVia::Partial, selecting).as_deref(),
+            Some("select")
+        );
         assert_eq!(
             ReadPlan::new(&ReadVia::Browser, &wanting(&[Part::Text]), false)
                 .unwrap()
@@ -367,18 +370,18 @@ mod tests {
         for part in crate::reading::domain::ALL_PARTS {
             assert!(ReadStep::Browser.answers(part), "{part:?}");
             assert_eq!(
-                ReadStep::Http.answers(part),
+                ReadStep::Fetch.answers(part),
                 !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility)
             );
         }
         assert!(ReadStep::Site.answers(Part::Metadata));
-        assert!(!ReadStep::Site.answers(Part::Response));
-        assert!(ReadStep::Head.answers(Part::Response));
+        assert!(!ReadStep::Site.answers(Part::Http));
+        assert!(ReadStep::Partial.answers(Part::Http));
     }
 
     #[test]
     fn via_parses_and_prints_the_same_text() {
-        for text in ["auto", "head", "http", "browser", "program:prices"] {
+        for text in ["auto", "partial", "fetch", "browser", "program:prices"] {
             assert_eq!(text.parse::<ReadVia>().unwrap().to_string(), text);
         }
         assert!("program:".parse::<ReadVia>().is_err());

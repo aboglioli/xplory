@@ -175,7 +175,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     let server = Server::start(true).await;
     let key = server.key(&["read"], 60, 0).await;
     let url = format!("{}/nova", server.site);
-    let body = json!({ "url": url, "want": ["metadata", "markdown", "links", "structured"] });
+    let body = json!({ "url": url, "want": ["metadata", "markdown", "links", "data"] });
 
     let response = server
         .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
@@ -186,7 +186,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     assert_eq!(response.headers()["ratelimit-remaining"], "59");
     let read: Value = response.json().await.unwrap();
     assert_eq!(read["ok"], true, "{read}");
-    assert_eq!(read["via"], "http");
+    assert_eq!(read["via"], "fetch");
     assert_eq!(
         read["content"]["metadata"]["title"]["value"],
         "Nova headphones"
@@ -199,7 +199,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     );
     assert!(read["content"]["links"].to_string().contains("/specs"));
     assert!(
-        read["content"]["structured"]
+        read["content"]["data"]
             .to_string()
             .contains("priceCurrency")
     );
@@ -225,11 +225,11 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     let reads = batch["reads"].as_array().unwrap();
     assert_eq!(reads.len(), 3);
     assert!(
-        reads[0]["read"]["content"]["extracted"]["name"].is_string(),
+        reads[0]["read"]["content"]["fields"]["name"].is_string(),
         "{batch}"
     );
     assert!(
-        reads[0]["read"]["content"]["extracted"]["links"]
+        reads[0]["read"]["content"]["fields"]["links"]
             .to_string()
             .contains("/specs")
     );
@@ -301,8 +301,8 @@ async fn a_page_that_cannot_be_read_is_an_answer_and_a_bad_request_is_a_problem(
         json!({ "url": "https://example.com/", "via": "browser" }),
         json!({ "url": "https://example.com/", "request": { "ignore_robots": true } }),
         json!({ "url": "https://example.com/", "ignore_robots": true }),
-        json!({ "url": "https://example.com/", "via": "http", "page": { "wait_for": "main" } }),
-        json!({ "url": "https://example.com/", "via": "head", "want": ["metadata"], "select": { "include": "main" } }),
+        json!({ "url": "https://example.com/", "via": "fetch", "page": { "wait_for": "main" } }),
+        json!({ "url": "https://example.com/", "via": "partial", "want": ["metadata"], "select": { "include": "main" } }),
     ] {
         let response = server
             .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
@@ -329,7 +329,7 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
     let server = Server::start(true).await;
     let key = server.key(&["read", "run", "programs"], 120, 0).await;
     let url = format!("{}/nova", server.site);
-    let source = "async (xplory: Xplory, input: { url: string }) => {\n  const page = await xplory.read(input.url, { want: ['metadata', 'structured'] });\n  const refused = await xplory.read('http://10.0.0.1/');\n  console.log('read', page.ok, refused.failure.code);\n  return { title: page.content.metadata.title.value, refused: refused.failure.code };\n}";
+    let source = "async (xplory: Xplory, input: { url: string }) => {\n  const page = await xplory.read(input.url, { want: ['metadata', 'data'] });\n  const refused = await xplory.read('http://10.0.0.1/');\n  console.log('read', page.ok, refused.failure.code);\n  return { title: page.content.metadata.title.value, refused: refused.failure.code };\n}";
 
     let response = server
         .call(
@@ -495,10 +495,10 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
     assert_eq!(capabilities["run"], true);
     let ways = capabilities["ways"].as_array().unwrap();
     let way = |name: &str| ways.iter().find(|way| way["way"] == name).unwrap();
-    assert_eq!(way("http")["via"], "http");
-    assert_eq!(way("http")["selects_content"], true);
-    assert_eq!(way("http")["drives_a_page"], false);
-    assert_eq!(way("head")["answers"], json!(["metadata", "response"]));
+    assert_eq!(way("fetch")["via"], "fetch");
+    assert_eq!(way("fetch")["selects_content"], true);
+    assert_eq!(way("fetch")["drives_a_page"], false);
+    assert_eq!(way("partial")["answers"], json!(["metadata", "http"]));
     let browser = ways.iter().find(|way| way["via"] == "browser").unwrap();
     assert_eq!(browser["available"], false);
     assert_eq!(browser["drives_a_page"], true);

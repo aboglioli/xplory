@@ -93,8 +93,8 @@ pub(crate) struct ReadConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CostsConfig {
-    pub(crate) head: u64,
-    pub(crate) http: u64,
+    pub(crate) partial: u64,
+    pub(crate) fetch: u64,
     pub(crate) browser: u64,
     pub(crate) program: u64,
     pub(crate) search: u64,
@@ -194,8 +194,8 @@ impl Config {
         read.default_max_age = Duration::from_secs(self.read.cache_seconds);
         read.max_part_chars = self.read.max_part_chars;
         read.history_page_size = self.read.history_page_size.max(1);
-        read.head_cost = Cost::new(self.costs.head);
-        read.http_cost = Cost::new(self.costs.http);
+        read.partial_cost = Cost::new(self.costs.partial);
+        read.fetch_cost = Cost::new(self.costs.fetch);
         read.browser_cost = Cost::new(self.costs.browser);
         read.program_cost = Cost::new(self.costs.program);
         let mut browsing = BrowsingSettings::default();
@@ -325,8 +325,8 @@ impl Default for ReadConfig {
 impl Default for CostsConfig {
     fn default() -> Self {
         Self {
-            head: 1,
-            http: 1,
+            partial: 1,
+            fetch: 1,
             browser: 5,
             program: 5,
             search: 1,

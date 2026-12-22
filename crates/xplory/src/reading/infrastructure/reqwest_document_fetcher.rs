@@ -94,8 +94,8 @@ impl ReqwestDocumentFetcher {
             asked.min(self.settings.max_bytes)
         });
         let (body, is_truncated) = match request.extent {
-            DocumentExtent::Head => {
-                read_head(hops.response, self.settings.head_max_bytes.min(limit)).await?
+            DocumentExtent::Partial => {
+                read_start(hops.response, self.settings.partial_max_bytes.min(limit)).await?
             }
             DocumentExtent::Whole => (read_whole(hops.response, limit).await?, false),
         };
@@ -366,7 +366,7 @@ async fn read_whole(mut response: Response, limit: u64) -> FetchResult<Bytes> {
     Ok(body.freeze())
 }
 
-async fn read_head(mut response: Response, limit: u64) -> FetchResult<(Bytes, bool)> {
+async fn read_start(mut response: Response, limit: u64) -> FetchResult<(Bytes, bool)> {
     let longest_marker = HEAD_END_MARKERS
         .iter()
         .map(|marker| marker.len())
@@ -814,7 +814,7 @@ mod tests {
     async fn a_head_read_stops_at_the_end_of_the_head() {
         let fixture = Fixture::open().await;
         let mut request = fixture.request("site.test", "/head-then-body");
-        request.extent = DocumentExtent::Head;
+        request.extent = DocumentExtent::Partial;
         let started = Instant::now();
         let document = fixture.fetcher(settings()).fetch(&request).await.unwrap();
         assert!(document.is_truncated);

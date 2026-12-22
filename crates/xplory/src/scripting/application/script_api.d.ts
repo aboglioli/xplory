@@ -23,13 +23,13 @@ interface Xplory {
 }
 
 type Part =
-  | 'metadata' | 'text' | 'markdown' | 'html' | 'links' | 'structured' | 'resources'
-  | 'response' | 'excerpts' | 'extracted' | 'screenshot' | 'network' | 'accessibility';
+  | 'metadata' | 'text' | 'markdown' | 'html' | 'links' | 'data' | 'assets'
+  | 'http' | 'matches' | 'fields' | 'screenshot' | 'network' | 'accessibility';
 
 interface ReadOptions {
   want?: Part[];
   /** `auto` uses the cheapest way that can do everything asked. A way that cannot is refused, never ignored. */
-  via?: 'auto' | 'head' | 'http' | 'browser' | `program:${string}`;
+  via?: 'auto' | 'partial' | 'fetch' | 'browser' | `program:${string}`;
   /** How the site is asked. Works on every way; headers go only to the site asked for. */
   request?: {
     headers?: Record<string, string>;
@@ -55,7 +55,7 @@ interface ReadOptions {
     exclude?: string | string[];
     main_content?: boolean;
     query?: string;
-    /** Named fields, returned as `content.extracted`. Without `want`, only they come back. */
+    /** Named fields, returned as `content.fields`. Without `want`, only they come back. */
     extract?: Record<string, Field>;
     max_chars?: number;
   };
@@ -100,8 +100,8 @@ interface Read {
     markdown?: string;
     html?: string;
     links?: { url: string; text: string; kind: string }[];
-    structured?: unknown[];
-    extracted?: Record<string, unknown>;
+    data?: unknown[];
+    fields?: Record<string, unknown>;
     captured?: { address: string; status: number | null; content_type?: string; body?: string; is_truncated?: boolean }[];
     [part: string]: unknown;
   } | null;

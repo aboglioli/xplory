@@ -32,8 +32,8 @@ curl -s "$XPLORY_URL/v1/read" -H "Authorization: Bearer $XPLORY_KEY" -H 'content
   -d '{"url": "https://example.com/product", "want": ["metadata", "markdown"]}'
 ```
 
-`want` names the parts you need: `metadata`, `text`, `markdown`, `html`, `links`, `structured` (JSON-LD and
-similar), `resources`, `response`, and with a browser `screenshot`, `network`, `accessibility`. Ask only for
+`want` names the parts you need: `metadata`, `text`, `markdown`, `html`, `links`, `data` (JSON-LD and
+similar), `assets`, `http` (status, headers, redirects), and with a browser `screenshot`, `network`, `accessibility`. Ask only for
 what you will use; without `want` you get `metadata` and `markdown`.
 
 xplory picks the cheapest way that can do everything you asked: one plain request when that is enough, a
@@ -58,9 +58,9 @@ browser when the page or your request needs one. Options come in four groups:
   you want text. `page.capture` takes parts of addresses (`["/api/products"]`) and returns the responses the
   page received from them, with their body, in `content.captured`: often the cleanest data a page has.
 - `select` keeps part of the content: `include` and `exclude` take a CSS selector or a list, `main_content`
-  keeps the article, `query` adds `excerpts` (the passages that match). It works the same over plain HTTP and
+  keeps the article, `query` adds `matches` (the passages that match). It works the same over plain HTTP and
   in the browser.
-- `select.extract` returns named fields as JSON in `content.extracted`, and nothing else unless you also send
+- `select.extract` returns named fields as JSON in `content.fields`, and nothing else unless you also send
   `want`. Prefer it to reading a whole page when you know what you need:
 
   ```json
@@ -75,7 +75,7 @@ browser when the page or your request needs one. Options come in four groups:
   matches nothing is `null`; `href` and `src` come back absolute.
 - `limits`: `max_age_seconds: 0` skips the cache; `max_cost` stops the read before it spends more.
 
-`"via"` forces a way: `head`, `http`, `browser` or `program:<name>`. A way that cannot do what you asked is
+`"via"` forces a way: `partial` (only the start of the page, enough for metadata), `fetch` (one plain request), `browser` or `program:<name>`. A way that cannot do what you asked is
 refused with `422` naming the group (`page`, `select` or `want`); nothing is silently ignored.
 `GET /v1/capabilities` lists every way of this server in `ways`: its cost, the parts it answers and the groups
 it honours.
@@ -84,7 +84,7 @@ For a video on YouTube or Vimeo the site itself is asked first: `"want": ["metad
 `via: "site:oembed"` (title, author, thumbnail) without loading the page.
 
 Answers name the implementation that produced them, as `kind:name`: `via` and each `trace` step
-(`http`, `head`, `site:oembed`, `browser:cdp`, `cache`), the `source` of a metadata field (`open_graph`,
+(`fetch`, `partial`, `site:oembed`, `browser:cdp`, `cache`), the `source` of a metadata field (`open_graph`,
 `twitter`, `html`, `site_resolver:oembed`), `provider` in a search answer (`searxng`) and `runtime` in a run
 (`quickjs`). Compare the part before the colon when you only care about the kind.
 
@@ -96,7 +96,7 @@ The answer is always HTTP 200 when the request was valid. Look at `ok`:
   Do not retry `blocked_address`. `robots_disallowed` appears only on a server set to respect `robots.txt`;
   `"request": {"ignore_robots": true}` skips it when your key allows that.
 
-Prefer `structured` on product pages: the name, price, currency and availability are usually there and are
+Prefer `data` on product pages: the name, price, currency and availability are usually there and are
 steadier than selectors.
 
 ## Search
@@ -117,7 +117,7 @@ comes back, so twenty page loads cost you one short result.
 curl -s "$XPLORY_URL/v1/run" -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' \
   -d @- <<'JSON'
 {"input": {"query": "wireless headphones"},
- "source": "async (xplory, input) => {\n  const found = await xplory.search(input.query, { limit: 5 });\n  const pages = await Promise.all(found.results.map((r) => xplory.read(r.url, { want: ['structured'] })));\n  return pages.filter((p) => p.ok).map((p) => ({ url: p.url, data: p.content.structured }));\n}"}
+ "source": "async (xplory, input) => {\n  const found = await xplory.search(input.query, { limit: 5 });\n  const pages = await Promise.all(found.results.map((r) => xplory.read(r.url, { want: ['data'] })));\n  return pages.filter((p) => p.ok).map((p) => ({ url: p.url, data: p.content.data }));\n}"}
 JSON
 ```
 

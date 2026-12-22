@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- Names that say what they are. Ways: `head` is now `partial` (it reads the start of the page; it was never an
+  HTTP `HEAD`) and `http` is now `fetch`. Parts, in `want` and in `content`: `response` is `http`, `structured`
+  is `data`, `extracted` is `fields`, `excerpts` is `matches` and `resources` is `assets`. The cost settings
+  `costs.head` and `costs.http` are `costs.partial` and `costs.fetch`. The old names are refused.
+
 ### Fixed
 
 - A page action that navigates, such as submitting a form, no longer breaks the next step: reading the page
@@ -17,8 +24,8 @@
 - `page.block` keeps a rendered page from loading images, fonts, media or stylesheets, and `page.capture`
   returns the responses a page received from matching addresses, with their bodies, as `captured`.
 - `select.extract`: named fields taken from a page with CSS selectors (text, attributes, lists and nested
-  items), returned as the `extracted` part over plain HTTP and the browser alike.
-- The `response` part of a page read in the browser carries the headers and redirect count of the document
+  items), returned as the `fields` part over plain HTTP and the browser alike.
+- The `http` part of a page read in the browser carries the headers and redirect count of the document
   that loaded, as it does over plain HTTP.
 - Every connection the browser makes is logged and counted by the proxy it must go through (host, port,
   outcome, bytes, time; `xplory_browser_*` in `/metrics`), and the Chromium image starts behind that proxy

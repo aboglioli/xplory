@@ -277,11 +277,11 @@ async fn a_readable_page_is_answered_over_http_and_recorded() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["metadata", "markdown", "response"], "auto"))
+        .execute(command(&["metadata", "markdown", "http"], "auto"))
         .await
         .unwrap();
     assert!(read.ok);
-    assert_eq!(read.via.as_deref(), Some("http"));
+    assert_eq!(read.via.as_deref(), Some("fetch"));
     assert_eq!(read.url, "https://example.com/article");
     assert_eq!(read.cost, 1);
     assert!(!read.cached);
@@ -289,7 +289,7 @@ async fn a_readable_page_is_answered_over_http_and_recorded() {
     assert_eq!(content.metadata.unwrap().title.unwrap().value, "An article");
     assert!(content.markdown.unwrap().starts_with("# An article"));
     assert!(content.text.is_none());
-    let response = content.response.unwrap();
+    let response = content.http.unwrap();
     assert!(
         response
             .headers
@@ -311,10 +311,10 @@ async fn metadata_alone_reads_only_the_head() {
         .execute(command(&["metadata"], "auto"))
         .await
         .unwrap();
-    assert_eq!(read.via.as_deref(), Some("head"));
+    assert_eq!(read.via.as_deref(), Some("partial"));
     assert_eq!(
         fixture.fetcher.requests.lock().unwrap()[0].extent,
-        DocumentExtent::Head
+        DocumentExtent::Partial
     );
 }
 
@@ -348,7 +348,7 @@ async fn without_a_browser_the_thin_answer_is_returned_as_it_is() {
         .await
         .unwrap();
     assert!(read.ok);
-    assert_eq!(read.via.as_deref(), Some("http"));
+    assert_eq!(read.via.as_deref(), Some("fetch"));
     assert_eq!(read.trace[0].outcome, "insufficient");
 }
 
@@ -363,7 +363,7 @@ async fn a_budget_too_small_for_the_browser_keeps_the_http_answer() {
         .execute(limited)
         .await
         .unwrap();
-    assert_eq!(read.via.as_deref(), Some("http"));
+    assert_eq!(read.via.as_deref(), Some("fetch"));
     assert_eq!(read.cost, 1);
     assert_eq!(read.trace[1].outcome, "skipped");
     let mut too_small = command(&["screenshot"], "auto");
@@ -481,7 +481,7 @@ async fn different_parts_or_a_zero_age_do_not_share_the_cache() {
 #[tokio::test]
 async fn a_read_with_credentials_is_never_cached_and_hides_the_cookies_it_received() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut private = command(&["markdown", "response"], "http");
+    let mut private = command(&["markdown", "http"], "fetch");
     private.headers = vec![("Authorization".to_owned(), "Bearer abc".to_owned())];
     let first = fixture
         .application
@@ -496,7 +496,7 @@ async fn a_read_with_credentials_is_never_cached_and_hides_the_cookies_it_receiv
         .await
         .unwrap();
     assert!(!second.cached);
-    let response = first.content.unwrap().response.unwrap();
+    let response = first.content.unwrap().http.unwrap();
     assert!(
         response
             .headers
@@ -557,7 +557,7 @@ async fn invalid_input_names_its_field() {
         (bad_url, "url"),
         (command(&["everything"], "auto"), "want"),
         (command(&["text"], "teleport"), "via"),
-        (command(&["text"], "head"), "want"),
+        (command(&["text"], "partial"), "want"),
         (bad_header, "header"),
     ] {
         let error = fixture
@@ -574,7 +574,7 @@ async fn invalid_input_names_its_field() {
 #[tokio::test]
 async fn long_parts_are_cut_and_named_as_truncated() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut short = command(&["text", "markdown"], "http");
+    let mut short = command(&["text", "markdown"], "fetch");
     short.max_chars = Some(40);
     let content = fixture
         .application
@@ -719,7 +719,7 @@ async fn a_page_that_does_not_exist_fails_without_trying_the_browser() {
         assert_eq!(failure.code, "http_error");
         assert_eq!(failure.detail, format!("the server answered {status}"));
         assert_eq!(read.cost, 1);
-        assert_eq!(steps(&read), [pair("http", "failed")]);
+        assert_eq!(steps(&read), [pair("fetch", "failed")]);
         assert!(fixture.renderer.requests.lock().unwrap().is_empty());
     }
 }
@@ -738,7 +738,10 @@ async fn a_refusal_a_browser_may_pass_is_tried_in_the_browser() {
         assert_eq!(read.via.as_deref(), Some("browser:scripted"));
         assert_eq!(
             steps(&read),
-            [pair("http", "failed"), pair("browser:scripted", "answered")]
+            [
+                pair("fetch", "failed"),
+                pair("browser:scripted", "answered")
+            ]
         );
     }
 }
@@ -749,10 +752,10 @@ async fn the_browser_reports_the_response_it_received_and_hides_cookies_of_a_cre
     let open = fixture
         .application
         .read_page
-        .execute(command(&["response"], "browser"))
+        .execute(command(&["http"], "browser"))
         .await
         .unwrap();
-    let response = open.content.unwrap().response.unwrap();
+    let response = open.content.unwrap().http.unwrap();
     assert_eq!((response.status, response.redirects), (200, 1));
     assert!(
         response
@@ -760,10 +763,10 @@ async fn the_browser_reports_the_response_it_received_and_hides_cookies_of_a_cre
             .contains(&("set-cookie".to_owned(), "sid=1".to_owned()))
     );
 
-    let mut signed = command(&["response"], "browser");
+    let mut signed = command(&["http"], "browser");
     signed.cookies = vec![("session".to_owned(), "abc".to_owned())];
     let hidden = fixture.application.read_page.execute(signed).await.unwrap();
-    let response = hidden.content.unwrap().response.unwrap();
+    let response = hidden.content.unwrap().http.unwrap();
     assert!(
         response
             .headers
@@ -797,7 +800,7 @@ async fn an_error_page_in_the_browser_is_a_failure_not_content() {
     assert_eq!(failure.detail, "the server answered 429");
     assert_eq!(
         steps(&read),
-        [pair("http", "failed"), pair("browser:scripted", "failed")]
+        [pair("fetch", "failed"), pair("browser:scripted", "failed")]
     );
 
     let forced = fixture_with(Ok((200, ARTICLE)), true, 404, Vec::new());
@@ -838,11 +841,11 @@ async fn a_query_brings_the_passages_that_match_it() {
     asking.query = Some("sufficiency rule".to_owned());
     let read = fixture.application.read_page.execute(asking).await.unwrap();
     let content = read.content.unwrap();
-    let excerpts = content.excerpts.unwrap();
+    let excerpts = content.matches.unwrap();
     assert!(!excerpts.is_empty());
     assert!(excerpts[0].contains("sufficiency rule"));
     assert!(content.text.is_none());
-    assert_eq!(read.via.as_deref(), Some("http"));
+    assert_eq!(read.via.as_deref(), Some("fetch"));
 }
 
 #[tokio::test]
@@ -894,7 +897,7 @@ async fn what_the_site_says_survives_a_page_that_refuses_to_load() {
         steps(&read),
         [
             pair("site:describing", "insufficient"),
-            pair("http", "failed"),
+            pair("fetch", "failed"),
             pair("browser:scripted", "failed")
         ]
     );
@@ -918,7 +921,7 @@ async fn what_the_site_says_wins_over_the_page_and_the_page_fills_the_rest() {
         .execute(command(&["metadata", "markdown"], "auto"))
         .await
         .unwrap();
-    assert_eq!(read.via.as_deref(), Some("http"));
+    assert_eq!(read.via.as_deref(), Some("fetch"));
     assert_eq!(read.cost, 2);
     let content = read.content.unwrap();
     let metadata = content.metadata.unwrap();
@@ -947,7 +950,7 @@ async fn a_site_that_does_not_know_the_address_or_fails_changes_nothing() {
             .await
             .unwrap();
         assert!(read.ok);
-        assert_eq!(read.via.as_deref(), Some("head"));
+        assert_eq!(read.via.as_deref(), Some("partial"));
         assert_eq!(read.trace.len(), if has_failed { 2 } else { 1 });
         assert_eq!(
             read.content.unwrap().metadata.unwrap().title.unwrap().value,
@@ -1036,15 +1039,15 @@ async fn anything_that_needs_a_live_page_goes_straight_to_the_browser() {
 #[tokio::test]
 async fn a_way_that_cannot_do_what_was_asked_is_refused_naming_the_group() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut waiting = command(&["text"], "http");
+    let mut waiting = command(&["text"], "fetch");
     waiting.wait_for = Some("main".to_owned());
-    let mut selecting = command(&["metadata"], "head");
+    let mut selecting = command(&["metadata"], "partial");
     selecting.include = Some("main".to_owned());
     for (asking, field) in [
         (waiting, "page"),
         (selecting, "select"),
-        (command(&["text"], "head"), "want"),
-        (command(&["screenshot"], "http"), "want"),
+        (command(&["text"], "partial"), "want"),
+        (command(&["screenshot"], "fetch"), "want"),
     ] {
         let refused = fixture
             .application
@@ -1084,7 +1087,7 @@ async fn selecting_content_reads_the_body_even_when_only_metadata_is_wanted() {
         .execute(selecting)
         .await
         .unwrap();
-    assert_eq!(read.via.as_deref(), Some("http"));
+    assert_eq!(read.via.as_deref(), Some("fetch"));
 }
 
 #[tokio::test]
@@ -1101,16 +1104,16 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
         .execute(request.into_command(caller(&[Capability::Read])))
         .await
         .unwrap();
-    assert_eq!(read.via.as_deref(), Some("http"));
+    assert_eq!(read.via.as_deref(), Some("fetch"));
     let content = serde_json::to_value(read.content.unwrap()).unwrap();
     assert_eq!(
         content.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["extracted"]
+        ["fields"]
     );
-    assert!(content["extracted"]["title"].is_string());
-    assert!(content["extracted"]["links"].is_array());
+    assert!(content["fields"]["title"].is_string());
+    assert!(content["fields"]["links"].is_array());
 
-    let mut unnamed = command(&["extracted"], "auto");
+    let mut unnamed = command(&["fields"], "auto");
     unnamed.extract = None;
     let refused = fixture
         .application
@@ -1120,7 +1123,7 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
         .unwrap_err();
     assert!(refused.to_string().contains("select.extract"), "{refused}");
     let headless: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/","via":"head","select":{"extract":{"title":"title"}}}"#,
+        r#"{"url":"https://example.com/","via":"partial","select":{"extract":{"title":"title"}}}"#,
     )
     .unwrap();
     let refused = fixture

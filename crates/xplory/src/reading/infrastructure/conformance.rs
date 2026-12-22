@@ -48,7 +48,7 @@ fn effort() -> ReadEffort {
         elapsed_ms: 420,
         trace: vec![
             TraceStep {
-                step: "http".to_owned(),
+                step: "fetch".to_owned(),
                 outcome: TraceOutcome::Insufficient,
                 detail: "status 200".to_owned(),
                 elapsed_ms: 20,
@@ -136,7 +136,7 @@ async fn record_scenarios(records: &dyn ReadRecordRepository) {
 
     let mut again = ReadRecord::resolve(
         intent(1, None),
-        ReadStep::Http,
+        ReadStep::Fetch,
         content(&digest),
         effort(),
         &ids,
@@ -204,7 +204,7 @@ async fn a_duplicate_read_conflicts(records: &dyn ReadRecordRepository) {
     let digest = "cd".repeat(32);
     let mut first = ReadRecord::resolve(
         intent(5, None),
-        ReadStep::Http,
+        ReadStep::Fetch,
         content(&digest),
         effort(),
         &fixed,
@@ -213,7 +213,7 @@ async fn a_duplicate_read_conflicts(records: &dyn ReadRecordRepository) {
     .unwrap();
     let mut second = ReadRecord::resolve(
         intent(5, None),
-        ReadStep::Http,
+        ReadStep::Fetch,
         content(&digest),
         effort(),
         &twin,

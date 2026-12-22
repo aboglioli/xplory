@@ -65,7 +65,7 @@ pub struct ReadPageRequest {
     pub url: String,
     /// The parts to return. Without it: `metadata` and `markdown`.
     pub want: Vec<String>,
-    /// `auto` (the cheapest way that can answer everything asked), `head`, `http`, `browser` or `program:<name>`.
+    /// `auto` (the cheapest way that can answer everything asked), `partial`, `fetch`, `browser` or `program:<name>`.
     pub via: Option<String>,
     /// How the site is asked. Applies to every way.
     pub request: RequestOptions,
@@ -111,11 +111,11 @@ pub struct SelectOptions {
     pub include: Option<Selectors>,
     pub exclude: Option<Selectors>,
     pub main_content: bool,
-    /// Adds `excerpts`: the passages that match.
+    /// Adds `matches`: the passages that match.
     pub query: Option<String>,
-    /// Named fields to take from the page, returned as `extracted`. A field is a CSS selector (its text), or
+    /// Named fields to take from the page, returned as `fields`. A field is a CSS selector (its text), or
     /// `{selector, attribute, all, fields}`: an attribute instead of text, every match instead of the first,
-    /// or nested fields read inside each match. Without `want`, only `extracted` comes back.
+    /// or nested fields read inside each match. Without `want`, only `fields` comes back.
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
     pub extract: Option<BTreeMap<String, FieldSpec>>,
     pub max_chars: Option<usize>,
@@ -431,7 +431,7 @@ impl ReadPage {
             .without_fragment();
         let fields = command.extract.as_ref().map(field_rules).transpose()?;
         let parts = if command.want.is_empty() && fields.is_some() {
-            RequestedParts::only(Part::Extracted)
+            RequestedParts::only(Part::Fields)
         } else if command.want.is_empty() {
             RequestedParts::default_parts()
         } else {
@@ -444,13 +444,13 @@ impl ReadPage {
             )?
         };
         let parts = if command.query.is_some() {
-            parts.with(Part::Excerpts)
+            parts.with(Part::Matches)
         } else {
             parts
         };
         let parts = if fields.is_some() {
-            parts.with(Part::Extracted)
-        } else if parts.contains(Part::Extracted) {
+            parts.with(Part::Fields)
+        } else if parts.contains(Part::Fields) {
             return Err(DomainError::validation(
                 "select.extract",
                 "names the fields the extracted part is made of; it is missing",
@@ -617,7 +617,7 @@ impl ReadPage {
                     cost,
                 });
                 progress.answer = Some((
-                    ReadStep::Http.into(),
+                    ReadStep::Fetch.into(),
                     StepAnswer {
                         final_address: read.address.clone(),
                         status: 200,
@@ -733,7 +733,7 @@ impl ReadPage {
         let started = self.deps.clock.now();
         let outcome = match step {
             ReadStep::Site => return true,
-            ReadStep::Head | ReadStep::Http => self.fetch(read, step).await,
+            ReadStep::Partial | ReadStep::Fetch => self.fetch(read, step).await,
             ReadStep::Browser => self.render(read).await,
         };
         let elapsed_ms =
@@ -797,8 +797,8 @@ impl ReadPage {
             .fetcher
             .fetch(&DocumentRequest {
                 address: read.address.clone(),
-                extent: if step == ReadStep::Head {
-                    DocumentExtent::Head
+                extent: if step == ReadStep::Partial {
+                    DocumentExtent::Partial
                 } else {
                     DocumentExtent::Whole
                 },
@@ -871,7 +871,7 @@ impl ReadPage {
             kind: DocumentKind::Markup,
         };
         let extracted = self.extract(read, &document).await?;
-        let response = read.parts.contains(Part::Response).then(|| ResponseDto {
+        let response = read.parts.contains(Part::Http).then(|| ResponseDto {
             status: rendered.status,
             final_url: rendered.final_address.as_str().to_owned(),
             headers: read.shown_headers(&rendered.headers),
@@ -939,11 +939,11 @@ impl ReadPage {
                 markdown,
                 html,
                 links: extracted.links,
-                structured: extracted.structured,
-                resources: extracted.resources,
-                excerpts: extracted.excerpts,
-                extracted: extracted.fields,
-                response: response.filter(|_| read.parts.contains(Part::Response)),
+                data: extracted.data,
+                assets: extracted.assets,
+                matches: extracted.matches,
+                fields: extracted.fields,
+                http: response.filter(|_| read.parts.contains(Part::Http)),
                 truncated,
                 ..ReadContentDto::default()
             },

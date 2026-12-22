@@ -23,7 +23,7 @@ pub trait DocumentFetcher: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentExtent {
-    Head,
+    Partial,
     Whole,
 }
 

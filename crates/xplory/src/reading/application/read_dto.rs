@@ -58,16 +58,16 @@ pub struct ReadContentDto {
     pub links: Option<Vec<PageLink>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
-    pub structured: Option<StructuredData>,
+    pub data: Option<StructuredData>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Vec<Object>>))]
-    pub resources: Option<Vec<PageResource>>,
+    pub assets: Option<Vec<PageResource>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub excerpts: Option<Vec<String>>,
+    pub matches: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub extracted: Option<Value>,
+    pub fields: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub response: Option<ResponseDto>,
+    pub http: Option<ResponseDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<ScreenshotDto>,
     #[serde(skip_serializing_if = "Option::is_none")]

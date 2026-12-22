@@ -151,7 +151,7 @@ impl Passage {
 }
 
 async fn serve(mut client: TcpStream, guard: Arc<dyn DestinationGuard>) -> Passage {
-    let Ok(Ok((head, rest))) = timeout(HEAD_TIMEOUT, read_head(&mut client)).await else {
+    let Ok(Ok((head, rest))) = timeout(HEAD_TIMEOUT, read_start(&mut client)).await else {
         let _ = refuse(
             &mut client,
             400,
@@ -211,7 +211,7 @@ async fn serve(mut client: TcpStream, guard: Arc<dyn DestinationGuard>) -> Passa
     }
 }
 
-async fn read_head(client: &mut TcpStream) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+async fn read_start(client: &mut TcpStream) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
     let mut buffer = Vec::with_capacity(2048);
     let mut chunk = [0_u8; 2048];
     loop {
