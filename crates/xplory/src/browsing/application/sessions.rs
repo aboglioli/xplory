@@ -275,7 +275,7 @@ impl RunSessionStep {
                     .guard
                     .admit_navigation(&address, should_obey_robots)
                     .await?;
-                answer.status = Some(page.goto(&address).await?);
+                answer.status = Some(page.goto(&address).await?.status);
             }
             SessionStep::Act { action } => page.perform(action).await?,
             SessionStep::Evaluate { script, argument } => {

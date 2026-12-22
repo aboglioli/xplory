@@ -205,7 +205,15 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
         .await
         .unwrap();
 
-    assert_eq!(page.goto(&home).await.unwrap(), 200);
+    let landing = page.goto(&home).await.unwrap();
+    assert_eq!((landing.status, landing.redirects), (200, 0));
+    assert!(
+        landing
+            .headers
+            .iter()
+            .any(|(name, value)| name == "content-type" && value.starts_with("text/html")),
+        "{landing:?}"
+    );
     assert_eq!(page.address().await.unwrap().unwrap(), home);
     assert_eq!(text_of(&*page, "#title").await, json!("Ready member=yes"));
     assert_eq!(text_of(&*page, "#extra").await, json!("from-xplory"));
@@ -318,7 +326,9 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     let private = WebAddress::new("http://internal.test:9/").unwrap();
     let outcome = page.goto(&private).await;
     assert!(
-        matches!(outcome, Ok(403)) || outcome.is_err(),
+        outcome
+            .as_ref()
+            .map_or(true, |landing| landing.status == 403),
         "a private address must not load: {outcome:?}"
     );
     assert!(!page.content().await.unwrap_or_default().contains("secret"));

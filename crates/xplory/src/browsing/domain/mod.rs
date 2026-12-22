@@ -5,7 +5,7 @@ mod scoped_headers;
 
 pub use browser_engine::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    PageExchange, PageOptions,
+    Landing, PageExchange, PageOptions,
 };
 pub use destination_guard::DestinationGuard;
 pub use profile::{ProfileName, ProfileStore};

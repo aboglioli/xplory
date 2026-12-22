@@ -107,7 +107,7 @@ impl RenderPage {
         command: &RenderPageCommand,
     ) -> BrowseResult<RenderedPageDto> {
         let page = open.page();
-        let status = page.goto(address).await?;
+        let landing = page.goto(address).await?;
         if let Some(selector) = &command.wait_for {
             page.perform(&PageAction::WaitFor {
                 selector: selector.clone(),
@@ -155,7 +155,9 @@ impl RenderPage {
         );
         Ok(RenderedPageDto {
             final_url,
-            status,
+            status: landing.status,
+            headers: landing.headers,
+            redirects: landing.redirects,
             content,
             screenshot_base64,
             network,

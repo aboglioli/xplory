@@ -13,7 +13,7 @@ use chromiumoxide::cdp::browser_protocol::fetch::{
     ContinueRequestParams, EnableParams as InterceptParams, EventRequestPaused, HeaderEntry,
 };
 use chromiumoxide::cdp::browser_protocol::network::{
-    CookieParam, EnableParams, EventResponseReceived,
+    CookieParam, EnableParams, EventRequestWillBeSent, EventResponseReceived, ResourceType,
 };
 use chromiumoxide::cdp::browser_protocol::storage::{GetCookiesParams, SetCookiesParams};
 use chromiumoxide::cdp::browser_protocol::target::{
@@ -34,7 +34,7 @@ use xplory_address::WebAddress;
 use crate::browsing::contract::PageAction;
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    PageExchange, PageOptions, ScopedHeaders,
+    Landing, PageExchange, PageOptions, ScopedHeaders,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -115,6 +115,8 @@ struct CdpBrowserPage {
     exchanges: Arc<Mutex<Vec<PageExchange>>>,
     recorder: Option<JoinHandle<()>>,
     header_writer: Option<JoinHandle<()>>,
+    landing: Arc<Mutex<Landing>>,
+    landing_watcher: JoinHandle<()>,
     is_closed: AtomicBool,
 }
 
@@ -256,6 +258,8 @@ impl CdpBrowserEngine {
         } else {
             Some(write_scoped_headers(&page, options.headers.clone()).await?)
         };
+        let landing = Arc::new(Mutex::new(Landing::default()));
+        let landing_watcher = watch_landing(&page, Arc::clone(&landing)).await?;
         let exchanges = Arc::new(Mutex::new(Vec::new()));
         let recorder = if options.should_record_exchanges {
             let mut events = page
@@ -290,6 +294,8 @@ impl CdpBrowserEngine {
             exchanges,
             recorder,
             header_writer,
+            landing,
+            landing_watcher,
             is_closed: AtomicBool::new(false),
         }))
     }
@@ -343,7 +349,11 @@ impl CdpBrowserPage {
 
 #[async_trait]
 impl BrowserPage for CdpBrowserPage {
-    async fn goto(&self, address: &WebAddress) -> BrowseResult<u16> {
+    async fn goto(&self, address: &WebAddress) -> BrowseResult<Landing> {
+        *self
+            .landing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Landing::default();
         match timeout(self.timeout, self.page.goto(address.as_str())).await {
             Err(_) => {
                 return Err(BrowseFailure::new(
@@ -355,15 +365,22 @@ impl BrowserPage for CdpBrowserPage {
             Ok(Ok(_)) => {}
         }
         self.settle().await;
-        let status = self
-            .call(STATUS_SCRIPT, &Value::Null)
-            .await
-            .ok()
-            .and_then(|value| value.as_u64());
-        Ok(status
-            .and_then(|status| u16::try_from(status).ok())
-            .filter(|status| *status > 0)
-            .unwrap_or(200))
+        let mut landing = self
+            .landing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if landing.status == 0 {
+            landing.status = self
+                .call(STATUS_SCRIPT, &Value::Null)
+                .await
+                .ok()
+                .and_then(|value| value.as_u64())
+                .and_then(|status| u16::try_from(status).ok())
+                .filter(|status| *status > 0)
+                .unwrap_or(200);
+        }
+        Ok(landing)
     }
 
     async fn address(&self) -> BrowseResult<Option<WebAddress>> {
@@ -531,6 +548,7 @@ impl BrowserPage for CdpBrowserPage {
         for task in self.recorder.iter().chain(&self.header_writer) {
             task.abort();
         }
+        self.landing_watcher.abort();
         let closed = self.page.clone().close().await;
         let disposed = self
             .connection
@@ -546,6 +564,7 @@ impl Drop for CdpBrowserPage {
         for task in self.recorder.iter().chain(&self.header_writer) {
             task.abort();
         }
+        self.landing_watcher.abort();
         if self.is_closed.load(Ordering::SeqCst) {
             return;
         }
@@ -557,6 +576,49 @@ impl Drop for CdpBrowserPage {
             let _ = connection.browser.dispose_browser_context(context).await;
         });
     }
+}
+
+async fn watch_landing(page: &Page, landing: Arc<Mutex<Landing>>) -> BrowseResult<JoinHandle<()>> {
+    let main_frame = page.mainframe().await.map_err(cdp_failure)?;
+    let mut requests = page
+        .event_listener::<EventRequestWillBeSent>()
+        .await
+        .map_err(cdp_failure)?;
+    let mut responses = page
+        .event_listener::<EventResponseReceived>()
+        .await
+        .map_err(cdp_failure)?;
+    Ok(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(request) = requests.next() => {
+                    let is_main_redirect = request.r#type == Some(ResourceType::Document)
+                        && request.frame_id == main_frame
+                        && request.redirect_response.is_some();
+                    if is_main_redirect {
+                        landing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).redirects += 1;
+                    }
+                }
+                Some(response) = responses.next() => {
+                    if response.r#type != ResourceType::Document || response.frame_id != main_frame {
+                        continue;
+                    }
+                    let mut landing = landing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    landing.status = u16::try_from(response.response.status).unwrap_or_default();
+                    landing.headers = response
+                        .response
+                        .headers
+                        .inner()
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(name, value)| Some((name.to_ascii_lowercase(), value.as_str()?.to_owned())))
+                        .collect();
+                }
+                else => break,
+            }
+        }
+    }))
 }
 
 async fn write_scoped_headers(page: &Page, headers: ScopedHeaders) -> BrowseResult<JoinHandle<()>> {

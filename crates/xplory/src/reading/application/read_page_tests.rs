@@ -107,6 +107,11 @@ impl PageRenderer for ScriptedRenderer {
         Ok(RenderedPage {
             final_address: request.address.clone(),
             status: self.status,
+            headers: vec![
+                ("content-type".to_owned(), "text/html".to_owned()),
+                ("set-cookie".to_owned(), "sid=1".to_owned()),
+            ],
+            redirects: 1,
             content: RENDERED.to_owned(),
             screenshot: request
                 .should_capture_screenshot
@@ -722,6 +727,39 @@ async fn a_refusal_a_browser_may_pass_is_tried_in_the_browser() {
             [pair("http", "failed"), pair("browser:scripted", "answered")]
         );
     }
+}
+
+#[tokio::test]
+async fn the_browser_reports_the_response_it_received_and_hides_cookies_of_a_credentialed_read() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    let open = fixture
+        .application
+        .read_page
+        .execute(command(&["response"], "browser"))
+        .await
+        .unwrap();
+    let response = open.content.unwrap().response.unwrap();
+    assert_eq!((response.status, response.redirects), (200, 1));
+    assert!(
+        response
+            .headers
+            .contains(&("set-cookie".to_owned(), "sid=1".to_owned()))
+    );
+
+    let mut signed = command(&["response"], "browser");
+    signed.cookies = vec![("session".to_owned(), "abc".to_owned())];
+    let hidden = fixture.application.read_page.execute(signed).await.unwrap();
+    let response = hidden.content.unwrap().response.unwrap();
+    assert!(
+        response
+            .headers
+            .contains(&("set-cookie".to_owned(), "[redacted]".to_owned()))
+    );
+    assert!(
+        response
+            .headers
+            .contains(&("content-type".to_owned(), "text/html".to_owned()))
+    );
 }
 
 #[tokio::test]

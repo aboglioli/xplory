@@ -22,7 +22,7 @@ pub trait BrowserEngine: Send + Sync {
 
 #[async_trait]
 pub trait BrowserPage: Send + Sync {
-    async fn goto(&self, address: &WebAddress) -> BrowseResult<u16>;
+    async fn goto(&self, address: &WebAddress) -> BrowseResult<Landing>;
     async fn address(&self) -> BrowseResult<Option<WebAddress>>;
     async fn content(&self) -> BrowseResult<String>;
     async fn evaluate(&self, script: &str, argument: &Value) -> BrowseResult<Value>;
@@ -32,6 +32,22 @@ pub trait BrowserPage: Send + Sync {
     async fn exchanges(&self) -> Vec<PageExchange>;
     async fn cookies(&self) -> BrowseResult<Vec<BrowserCookie>>;
     async fn close(&self) -> BrowseResult<()>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Landing {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub redirects: u32,
+}
+
+impl Landing {
+    pub fn with_status(status: u16) -> Self {
+        Self {
+            status,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

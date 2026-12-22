@@ -233,6 +233,18 @@ impl ParsedRead {
             || self.profile.is_some()
     }
 
+    fn shown_headers(&self, received: &[(String, String)]) -> Vec<(String, String)> {
+        received
+            .iter()
+            .map(|(name, value)| {
+                let is_secret =
+                    name.eq_ignore_ascii_case("set-cookie") && self.carries_credentials();
+                let shown = if is_secret { "[redacted]" } else { value };
+                (name.clone(), shown.to_owned())
+            })
+            .collect()
+    }
+
     fn canonical(&self) -> String {
         json!({
             "address": self.address.cache_key(),
@@ -702,22 +714,7 @@ impl ReadPage {
         let response = ResponseDto {
             status: fetched.status,
             final_url: fetched.final_address.as_str().to_owned(),
-            headers: fetched
-                .headers
-                .iter()
-                .map(|(name, value)| {
-                    let is_secret =
-                        name.eq_ignore_ascii_case("set-cookie") && read.carries_credentials();
-                    (
-                        name.clone(),
-                        if is_secret {
-                            "[redacted]".to_owned()
-                        } else {
-                            value.clone()
-                        },
-                    )
-                })
-                .collect(),
+            headers: read.shown_headers(&fetched.headers),
             redirects: fetched.redirects,
             elapsed_ms: u64::try_from(fetched.elapsed.as_millis()).unwrap_or(u64::MAX),
             is_truncated: fetched.is_truncated,
@@ -774,8 +771,8 @@ impl ReadPage {
         let response = read.parts.contains(Part::Response).then(|| ResponseDto {
             status: rendered.status,
             final_url: rendered.final_address.as_str().to_owned(),
-            headers: Vec::new(),
-            redirects: 0,
+            headers: read.shown_headers(&rendered.headers),
+            redirects: rendered.redirects,
             elapsed_ms: u64::try_from(rendered.elapsed.as_millis()).unwrap_or(u64::MAX),
             is_truncated: false,
         });

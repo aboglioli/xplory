@@ -43,6 +43,10 @@ pub struct RenderPageCommand {
 pub struct RenderedPageDto {
     pub final_url: String,
     pub status: u16,
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub redirects: u32,
     pub content: String,
     pub screenshot_base64: Option<String>,
     pub network: Option<Vec<PageExchangeDto>>,

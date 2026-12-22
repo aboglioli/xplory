@@ -9,7 +9,7 @@ use xplory_address::WebAddress;
 use crate::browsing::contract::PageAction;
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    PageExchange, PageOptions,
+    Landing, PageExchange, PageOptions,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -128,7 +128,7 @@ impl BrowserEngine for MemoryBrowserEngine {
 
 #[async_trait]
 impl BrowserPage for MemoryBrowserPage {
-    async fn goto(&self, address: &WebAddress) -> BrowseResult<u16> {
+    async fn goto(&self, address: &WebAddress) -> BrowseResult<Landing> {
         self.note(format!("goto {address}"));
         let Some(script) = self.script_by_address.get(address.as_str()) else {
             return Err(BrowseFailure::new(
@@ -143,7 +143,7 @@ impl BrowserPage for MemoryBrowserPage {
         state.address = Some(address.clone());
         state.actions = 0;
         state.cookies.extend(script.cookies_set.clone());
-        Ok(script.status)
+        Ok(Landing::with_status(script.status))
     }
 
     async fn address(&self) -> BrowseResult<Option<WebAddress>> {

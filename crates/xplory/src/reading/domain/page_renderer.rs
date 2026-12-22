@@ -38,6 +38,8 @@ pub struct RenderRequest {
 pub struct RenderedPage {
     pub final_address: WebAddress,
     pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub redirects: u32,
     pub content: String,
     pub screenshot: Option<Bytes>,
     pub network: Option<Vec<NetworkExchange>>,

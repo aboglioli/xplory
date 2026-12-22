@@ -72,6 +72,8 @@ impl PageRenderer for LocalPageRenderer {
             final_address: WebAddress::new(&rendered.final_url)
                 .map_err(|_| malformed("an address that cannot be read"))?,
             status: rendered.status,
+            headers: rendered.headers,
+            redirects: rendered.redirects,
             content: rendered.content,
             screenshot: rendered
                 .screenshot_base64
