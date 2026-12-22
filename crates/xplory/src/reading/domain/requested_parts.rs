@@ -17,6 +17,7 @@ pub enum Part {
     Resources,
     Response,
     Excerpts,
+    Extracted,
     Screenshot,
     Network,
     Accessibility,
@@ -25,7 +26,7 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestedParts(BTreeSet<Part>);
 
-pub const ALL_PARTS: [Part; 12] = [
+pub const ALL_PARTS: [Part; 13] = [
     Part::Metadata,
     Part::Text,
     Part::Markdown,
@@ -35,6 +36,7 @@ pub const ALL_PARTS: [Part; 12] = [
     Part::Resources,
     Part::Response,
     Part::Excerpts,
+    Part::Extracted,
     Part::Screenshot,
     Part::Network,
     Part::Accessibility,
@@ -52,6 +54,7 @@ impl Part {
             Self::Resources => "resources",
             Self::Response => "response",
             Self::Excerpts => "excerpts",
+            Self::Extracted => "extracted",
             Self::Screenshot => "screenshot",
             Self::Network => "network",
             Self::Accessibility => "accessibility",
@@ -90,6 +93,10 @@ impl RequestedParts {
             ));
         }
         Ok(Self(parts))
+    }
+
+    pub fn only(part: Part) -> Self {
+        Self(BTreeSet::from([part]))
     }
 
     pub fn default_parts() -> Self {

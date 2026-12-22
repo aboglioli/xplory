@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use xplory_address::WebAddress;
 
 use super::document_fetcher::FetchedDocument;
+use super::field_rules::FieldRules;
 use super::page::ExtractedParts;
 use super::read_failure::ReadFailure;
 use super::requested_parts::RequestedParts;
@@ -45,4 +46,5 @@ pub struct ExtractionRequest {
     pub parts: RequestedParts,
     pub selection: ContentSelection,
     pub query: Option<String>,
+    pub fields: Option<FieldRules>,
 }

@@ -56,6 +56,19 @@ browser when the page or your request needs one. Options come in four groups:
 - `select` keeps part of the content: `include` and `exclude` take a CSS selector or a list, `main_content`
   keeps the article, `query` adds `excerpts` (the passages that match). It works the same over plain HTTP and
   in the browser.
+- `select.extract` returns named fields as JSON in `content.extracted`, and nothing else unless you also send
+  `want`. Prefer it to reading a whole page when you know what you need:
+
+  ```json
+  {"url": "https://shop.example/search?q=nova",
+   "select": {"extract": {
+     "heading": "h1",
+     "offers": {"selector": "li.result", "all": true, "fields": {
+       "name": "h2", "price": ".price", "url": {"selector": "a", "attribute": "href"}}}}}}
+  ```
+
+  A field is a CSS selector (the text of its first match) or `{selector, attribute, all, fields}`. A field that
+  matches nothing is `null`; `href` and `src` come back absolute.
 - `limits`: `max_age_seconds: 0` skips the cache; `max_cost` stops the read before it spends more.
 
 `"via"` forces a way: `head`, `http`, `browser` or `program:<name>`. A way that cannot do what you asked is

@@ -2,6 +2,7 @@ mod body_store;
 mod destination_policy;
 mod document_extractor;
 mod document_fetcher;
+mod field_rules;
 mod host_resolver;
 mod page;
 mod page_renderer;
@@ -23,6 +24,7 @@ pub use document_fetcher::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FetchedDocument, RequestCookie,
     RequestHeader, RobotsRule,
 };
+pub use field_rules::{FieldRule, FieldRules};
 pub use host_resolver::HostResolver;
 pub use page::{
     ExtractedParts, LinkKind, MetadataSource, PageLink, PageMetadata, PageResource, PageSignals,

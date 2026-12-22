@@ -24,7 +24,7 @@ interface Xplory {
 
 type Part =
   | 'metadata' | 'text' | 'markdown' | 'html' | 'links' | 'structured' | 'resources'
-  | 'response' | 'excerpts' | 'screenshot' | 'network' | 'accessibility';
+  | 'response' | 'excerpts' | 'extracted' | 'screenshot' | 'network' | 'accessibility';
 
 interface ReadOptions {
   want?: Part[];
@@ -51,10 +51,17 @@ interface ReadOptions {
     exclude?: string | string[];
     main_content?: boolean;
     query?: string;
+    /** Named fields, returned as `content.extracted`. Without `want`, only they come back. */
+    extract?: Record<string, Field>;
     max_chars?: number;
   };
   limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number };
 }
+
+/** A CSS selector (the text of its first match), or a rule. Nested `fields` are read inside each match. */
+type Field =
+  | string
+  | { selector?: string; attribute?: string; all?: boolean; fields?: Record<string, Field> };
 
 type Action =
   | { action: 'click'; selector: string }
@@ -84,6 +91,7 @@ interface Read {
     html?: string;
     links?: { url: string; text: string; kind: string }[];
     structured?: unknown[];
+    extracted?: Record<string, unknown>;
     [part: string]: unknown;
   } | null;
 }

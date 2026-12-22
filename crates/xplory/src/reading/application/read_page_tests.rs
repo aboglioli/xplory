@@ -248,6 +248,7 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         max_age_seconds: None,
         max_cost: None,
         max_chars: None,
+        extract: None,
         needs_a_page: false,
         wait_for: None,
         actions: Vec::new(),
@@ -1071,6 +1072,63 @@ async fn selecting_content_reads_the_body_even_when_only_metadata_is_wanted() {
         .await
         .unwrap();
     assert_eq!(read.via.as_deref(), Some("http"));
+}
+
+#[tokio::test]
+async fn named_fields_come_back_alone_and_never_from_the_head() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    let request: ReadPageRequest = serde_json::from_str(
+        r#"{"url":"https://example.com/article",
+            "select":{"extract":{"title":"title","links":{"selector":"a","attribute":"href","all":true}}}}"#,
+    )
+    .unwrap();
+    let read = fixture
+        .application
+        .read_page
+        .execute(request.into_command(caller(&[Capability::Read])))
+        .await
+        .unwrap();
+    assert_eq!(read.via.as_deref(), Some("http"));
+    let content = serde_json::to_value(read.content.unwrap()).unwrap();
+    assert_eq!(
+        content.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["extracted"]
+    );
+    assert!(content["extracted"]["title"].is_string());
+    assert!(content["extracted"]["links"].is_array());
+
+    let mut unnamed = command(&["extracted"], "auto");
+    unnamed.extract = None;
+    let refused = fixture
+        .application
+        .read_page
+        .execute(unnamed)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("select.extract"), "{refused}");
+    let headless: ReadPageRequest = serde_json::from_str(
+        r#"{"url":"https://example.com/","via":"head","select":{"extract":{"title":"title"}}}"#,
+    )
+    .unwrap();
+    let refused = fixture
+        .application
+        .read_page
+        .execute(headless.into_command(caller(&[Capability::Read])))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("want"), "{refused}");
+    let rootless: ReadPageRequest = serde_json::from_str(
+        r#"{"url":"https://example.com/","select":{"extract":{"self":{"attribute":"class"}}}}"#,
+    )
+    .unwrap();
+    assert!(
+        fixture
+            .application
+            .read_page
+            .execute(rootless.into_command(caller(&[Capability::Read])))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

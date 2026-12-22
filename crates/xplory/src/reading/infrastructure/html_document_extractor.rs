@@ -12,8 +12,9 @@ use xplory_address::WebAddress;
 
 use crate::reading::domain::{
     ContentSelection, DocumentExtractor, DocumentKind, ExtractedParts, ExtractionRequest,
-    FailureCode, LinkKind, MetadataSource, PageDocument, PageLink, PageMetadata, PageResource,
-    PageSignals, Part, ReadFailure, ResourceKind, Sourced, StructuredData,
+    FailureCode, FieldRule, FieldRules, LinkKind, MetadataSource, PageDocument, PageLink,
+    PageMetadata, PageResource, PageSignals, Part, ReadFailure, ResourceKind, Sourced,
+    StructuredData,
 };
 
 const SKIPPED_ELEMENTS: [&str; 8] = [
@@ -63,6 +64,9 @@ const MAX_LINK_TEXT: usize = 200;
 const MAX_EXCERPTS: usize = 5;
 const MAX_EXCERPT_LENGTH: usize = 600;
 const MIN_PASSAGE_LENGTH: usize = 40;
+const MAX_FIELD_ITEMS: usize = 1000;
+const MAX_FIELD_CHARS: usize = 5000;
+const ADDRESS_ATTRIBUTES: [&str; 4] = ["href", "src", "action", "poster"];
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct HtmlDocumentExtractor;
@@ -122,6 +126,11 @@ fn extract_parts(
     if wants(Part::Html) {
         parts.html = Some(document.content.clone());
     }
+    if wants(Part::Extracted)
+        && let Some(rules) = &request.fields
+    {
+        parts.fields = Some(fields(html.root_element(), rules, &base)?);
+    }
     if wants(Part::Text) || wants(Part::Markdown) || wants(Part::Excerpts) {
         let content = selected_content(document, &request.selection)?;
         let text = visible_text(Html::parse_document(&content).root_element());
@@ -142,6 +151,7 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
     let text = clean_text(&document.content);
     let wants = |part| request.parts.contains(part);
     ExtractedParts {
+        fields: None,
         signals: PageSignals {
             text_length: text.chars().count(),
             ..PageSignals::default()
@@ -422,6 +432,60 @@ fn resources(html: &Html, base: &WebAddress) -> Vec<PageResource> {
     stylesheets.chain(scripts).collect()
 }
 
+fn fields(
+    scope: ElementRef<'_>,
+    rules: &FieldRules,
+    base: &WebAddress,
+) -> Result<Value, ReadFailure> {
+    let mut object = serde_json::Map::new();
+    for (name, rule) in rules.iter() {
+        let matched: Vec<ElementRef<'_>> = match rule.selector() {
+            Some(text) => scope
+                .select(&selector(text)?)
+                .take(MAX_FIELD_ITEMS)
+                .collect(),
+            None => vec![scope],
+        };
+        let mut values = matched
+            .into_iter()
+            .map(|element| field_value(element, rule, base));
+        let value = if rule.takes_all() {
+            Value::Array(values.collect::<Result<Vec<_>, _>>()?)
+        } else {
+            values.next().transpose()?.unwrap_or(Value::Null)
+        };
+        object.insert(name.to_owned(), value);
+    }
+    Ok(Value::Object(object))
+}
+
+fn field_value(
+    element: ElementRef<'_>,
+    rule: &FieldRule,
+    base: &WebAddress,
+) -> Result<Value, ReadFailure> {
+    if let Some(nested) = rule.fields() {
+        return fields(element, nested, base);
+    }
+    let Some(attribute) = rule.attribute() else {
+        let text: String = collapse(&visible_text(element))
+            .chars()
+            .take(MAX_FIELD_CHARS)
+            .collect();
+        return Ok(Value::String(text));
+    };
+    let Some(value) = element.attr(attribute) else {
+        return Ok(Value::Null);
+    };
+    let value = if ADDRESS_ATTRIBUTES.contains(&attribute) {
+        base.join(value)
+            .map_or_else(|_| value.to_owned(), |address| address.as_str().to_owned())
+    } else {
+        value.to_owned()
+    };
+    Ok(Value::String(value.chars().take(MAX_FIELD_CHARS).collect()))
+}
+
 fn selected_content(
     document: &PageDocument,
     selection: &ContentSelection,
@@ -628,6 +692,7 @@ mod tests {
                     parts: RequestedParts::new(parts.iter().copied()).unwrap(),
                     selection,
                     query: query.map(str::to_owned),
+                    fields: None,
                 },
             )
             .await
@@ -742,6 +807,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn named_fields_are_taken_from_the_page_as_text_attributes_and_lists() {
+        let page = r#"<html><head><base href="https://shop.example/catalog/"></head><body>
+            <h1> Nova  X </h1><span class="price">$ 100</span>
+            <ul><li class="offer"><a href="a?x=1">Store A</a><b>90</b></li>
+                <li class="offer"><a href="/b">Store B</a><b>95</b><script>ignored()</script></li></ul>
+            </body></html>"#;
+        let text =
+            |selector: &str| FieldRule::new(Some(selector.to_owned()), None, false, None).unwrap();
+        let offer = FieldRules::new([
+            ("store".to_owned(), text("a")),
+            ("price".to_owned(), text("b")),
+            (
+                "url".to_owned(),
+                FieldRule::new(Some("a".to_owned()), Some("href".to_owned()), false, None).unwrap(),
+            ),
+            (
+                "kind".to_owned(),
+                FieldRule::new(None, Some("class".to_owned()), false, None).unwrap(),
+            ),
+        ])
+        .unwrap();
+        let rules = FieldRules::new([
+            ("title".to_owned(), text("h1")),
+            ("price".to_owned(), text(".price")),
+            ("missing".to_owned(), text(".nothing")),
+            (
+                "stores".to_owned(),
+                FieldRule::new(Some("li a".to_owned()), None, true, None).unwrap(),
+            ),
+            (
+                "offers".to_owned(),
+                FieldRule::new(Some("li.offer".to_owned()), None, true, Some(offer)).unwrap(),
+            ),
+        ])
+        .unwrap();
+        let request = ExtractionRequest {
+            parts: RequestedParts::only(Part::Extracted),
+            selection: ContentSelection::default(),
+            query: None,
+            fields: Some(rules),
+        };
+        let parts = HtmlDocumentExtractor
+            .extract(&document(page), &request)
+            .await
+            .unwrap();
+        assert_eq!(
+            parts.fields.unwrap(),
+            serde_json::json!({
+                "title": "Nova X",
+                "price": "$ 100",
+                "missing": null,
+                "stores": ["Store A", "Store B"],
+                "offers": [
+                    {"store": "Store A", "price": "90", "url": "https://shop.example/catalog/a?x=1", "kind": "offer"},
+                    {"store": "Store B", "price": "95", "url": "https://shop.example/b", "kind": "offer"},
+                ],
+            })
+        );
+
+        let broken = ExtractionRequest {
+            fields: Some(FieldRules::new([("bad".to_owned(), text("li[["))]).unwrap()),
+            ..request
+        };
+        let failure = HtmlDocumentExtractor
+            .extract(&document(page), &broken)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code(), FailureCode::InvalidSelection);
+    }
+
+    #[tokio::test]
     async fn an_invalid_selector_is_reported() {
         let failure = HtmlDocumentExtractor
             .extract(
@@ -753,6 +889,7 @@ mod tests {
                         ..ContentSelection::default()
                     },
                     query: None,
+                    fields: None,
                 },
             )
             .await
@@ -871,6 +1008,7 @@ mod tests {
                         .unwrap(),
                     selection: ContentSelection::default(),
                     query: None,
+                    fields: None,
                 },
             )
             .await

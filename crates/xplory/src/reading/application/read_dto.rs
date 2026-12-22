@@ -65,6 +65,8 @@ pub struct ReadContentDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpts: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub extracted: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<ScreenshotDto>,

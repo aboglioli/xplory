@@ -16,10 +16,11 @@ use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 use crate::reading::domain::{
     BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
-    PageDocument, PageMetadata, PageRenderer, Part, ProgramReader, ReadEffort, ReadFailure,
-    ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay,
-    RenderRequest, RequestCookie, RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule,
-    SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
+    FieldRule, FieldRules, PageDocument, PageMetadata, PageRenderer, Part, ProgramReader,
+    ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository,
+    ReadStep, ReadVia, ReadWay, RenderRequest, RequestCookie, RequestFingerprinter, RequestHeader,
+    RequestedParts, RobotsRule, SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep,
+    is_sufficient,
 };
 
 use super::read_dto::{ReadContentDto, ReadDto, ResponseDto, ScreenshotDto};
@@ -43,6 +44,7 @@ pub struct ReadPageCommand {
     pub max_age_seconds: Option<u64>,
     pub max_cost: Option<u64>,
     pub max_chars: Option<usize>,
+    pub extract: Option<BTreeMap<String, FieldSpec>>,
     pub needs_a_page: bool,
     pub wait_for: Option<String>,
     pub actions: Vec<PageAction>,
@@ -101,7 +103,28 @@ pub struct SelectOptions {
     pub main_content: bool,
     /// Adds `excerpts`: the passages that match.
     pub query: Option<String>,
+    /// Named fields to take from the page, returned as `extracted`. A field is a CSS selector (its text), or
+    /// `{selector, attribute, all, fields}`: an attribute instead of text, every match instead of the first,
+    /// or nested fields read inside each match. Without `want`, only `extracted` comes back.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    pub extract: Option<BTreeMap<String, FieldSpec>>,
     pub max_chars: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FieldSpec {
+    Selector(String),
+    Rule(FieldRuleSpec),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FieldRuleSpec {
+    pub selector: Option<String>,
+    pub attribute: Option<String>,
+    pub all: bool,
+    pub fields: Option<BTreeMap<String, FieldSpec>>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -148,6 +171,7 @@ impl ReadPageRequest {
             exclude: self.select.exclude.map(Selectors::into_selector),
             should_keep_main_content_only: self.select.main_content,
             query: self.select.query,
+            extract: self.select.extract,
             max_age_seconds: self.limits.max_age_seconds,
             max_cost: self.limits.max_cost,
             max_chars: self.select.max_chars,
@@ -159,6 +183,37 @@ impl ReadPageRequest {
             should_capture_full_page: page.full_page,
         }
     }
+}
+
+fn field_rules(specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
+    let rules = specs
+        .iter()
+        .map(|(name, spec)| {
+            let rule = match spec {
+                FieldSpec::Selector(selector) => {
+                    FieldRule::new(Some(selector.clone()), None, false, None)
+                }
+                FieldSpec::Rule(rule) => FieldRule::new(
+                    rule.selector.clone(),
+                    rule.attribute.clone(),
+                    rule.all,
+                    rule.fields.as_ref().map(field_rules).transpose()?,
+                ),
+            }?;
+            Ok((name.clone(), rule))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let rules = FieldRules::new(rules)?;
+    if specs
+        .values()
+        .any(|spec| matches!(spec, FieldSpec::Rule(rule) if rule.selector.is_none()))
+    {
+        return Err(DomainError::validation(
+            "select.extract",
+            "a field at the top needs a selector",
+        ));
+    }
+    Ok(rules)
 }
 
 pub struct ReadPageDeps {
@@ -255,6 +310,7 @@ impl ParsedRead {
             "exclude": self.extraction.selection.exclude,
             "main": self.extraction.selection.should_keep_main_content_only,
             "query": self.extraction.query,
+            "extract": self.extraction.fields.as_ref().map(FieldRules::canonical),
             "robots": self.robots == RobotsRule::Obey,
             "max_chars": self.max_chars,
             "page": self.needs.needs_a_page(),
@@ -357,7 +413,10 @@ impl ReadPage {
         let address = WebAddress::new(&command.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?
             .without_fragment();
-        let parts = if command.want.is_empty() {
+        let fields = command.extract.as_ref().map(field_rules).transpose()?;
+        let parts = if command.want.is_empty() && fields.is_some() {
+            RequestedParts::only(Part::Extracted)
+        } else if command.want.is_empty() {
             RequestedParts::default_parts()
         } else {
             RequestedParts::new(
@@ -370,6 +429,16 @@ impl ReadPage {
         };
         let parts = if command.query.is_some() {
             parts.with(Part::Excerpts)
+        } else {
+            parts
+        };
+        let parts = if fields.is_some() {
+            parts.with(Part::Extracted)
+        } else if parts.contains(Part::Extracted) {
+            return Err(DomainError::validation(
+                "select.extract",
+                "names the fields the extracted part is made of; it is missing",
+            ));
         } else {
             parts
         };
@@ -442,6 +511,7 @@ impl ReadPage {
                     should_keep_main_content_only: command.should_keep_main_content_only,
                 },
                 query: command.query,
+                fields,
             },
             max_age: command
                 .max_age_seconds
@@ -838,6 +908,7 @@ impl ReadPage {
                 structured: extracted.structured,
                 resources: extracted.resources,
                 excerpts: extracted.excerpts,
+                extracted: extracted.fields,
                 response: response.filter(|_| read.parts.contains(Part::Response)),
                 truncated,
                 ..ReadContentDto::default()

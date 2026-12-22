@@ -4,6 +4,8 @@
 
 ### Added
 
+- `select.extract`: named fields taken from a page with CSS selectors (text, attributes, lists and nested
+  items), returned as the `extracted` part over plain HTTP and the browser alike.
 - The `response` part of a page read in the browser carries the headers and redirect count of the document
   that loaded, as it does over plain HTTP.
 - Every connection the browser makes is logged and counted by the proxy it must go through (host, port,

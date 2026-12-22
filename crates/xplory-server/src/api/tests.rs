@@ -471,7 +471,7 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
     let browser = ways.iter().find(|way| way["via"] == "browser").unwrap();
     assert_eq!(browser["available"], false);
     assert_eq!(browser["drives_a_page"], true);
-    assert_eq!(browser["answers"].as_array().unwrap().len(), 12);
+    assert_eq!(browser["answers"].as_array().unwrap().len(), 13);
     assert_eq!(
         capabilities["capabilities"],
         json!(["read", "search", "render", "admin"])

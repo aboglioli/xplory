@@ -129,6 +129,7 @@ pub struct ExtractedParts {
     pub structured: Option<StructuredData>,
     pub resources: Option<Vec<PageResource>>,
     pub excerpts: Option<Vec<String>>,
+    pub fields: Option<serde_json::Value>,
     pub signals: PageSignals,
 }
 
