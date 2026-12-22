@@ -11,7 +11,16 @@ if [ "${LIVE_VIEW}" = "on" ]; then
     websockify --web /usr/share/novnc 6080 127.0.0.1:5900 &
 fi
 
+set --
+if [ -n "${PROXY_SERVER:-}" ]; then
+    set -- "--proxy-server=${PROXY_SERVER}" "--proxy-bypass-list=<-loopback>"
+fi
+
 exec chromium \
+    "$@" \
+    --disable-quic \
+    --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+    --webrtc-ip-handling-policy=disable_non_proxied_udp \
     --no-first-run \
     --no-default-browser-check \
     --disable-dev-shm-usage \

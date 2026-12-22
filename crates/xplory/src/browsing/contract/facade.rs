@@ -115,3 +115,13 @@ pub struct SessionStepDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot_base64: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BrowserTrafficDto {
+    pub forwarded: u64,
+    pub refused: u64,
+    pub unreachable: u64,
+    pub malformed: u64,
+    pub bytes_sent: u64,
+    pub bytes_received: u64,
+}

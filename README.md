@@ -31,7 +31,8 @@ errors are for requests that are wrong or refused, as RFC 9457 problem documents
 
 - Private, loopback and link-local addresses are refused unless the operator allows them. The whole DNS answer
   is checked and the connection is pinned to a checked address, for plain requests and for the browser alike:
-  Chromium reaches the web only through a proxy that applies the same rules.
+  Chromium reaches the web only through a proxy that applies the same rules. That proxy logs and counts every
+  connection the browser makes.
 - `robots.txt` is not consulted by default. An operator turns it on with `fetch.respect_robots`; a request may
   then skip it with `"request": {"ignore_robots": true}` when its key has that capability.
 - Headers a caller sends with a read go to the site that was asked for and nowhere else. In the browser every

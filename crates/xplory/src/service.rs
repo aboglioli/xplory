@@ -13,7 +13,7 @@ use crate::access::infrastructure::{
 use crate::browsing::application::{
     BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings,
 };
-use crate::browsing::contract::BrowsingFacade;
+use crate::browsing::contract::{BrowserTrafficDto, BrowsingFacade};
 use crate::browsing::domain::{BrowserEngine, ProfileStore};
 use crate::browsing::infrastructure::{
     DisabledBrowserEngine, DiskProfileStore, LocalDestinationGuard, MemoryProfileStore,
@@ -99,7 +99,7 @@ pub struct Xplory {
     can_run: bool,
     #[cfg(feature = "postgres")]
     database: Option<PostgresDatabase>,
-    _proxy: Option<PolicyForwardProxy>,
+    proxy: Option<PolicyForwardProxy>,
 }
 
 struct Stores {
@@ -273,8 +273,12 @@ impl Xplory {
             can_run,
             #[cfg(feature = "postgres")]
             database: stores.database,
-            _proxy: proxy,
+            proxy,
         })
+    }
+
+    pub fn browser_traffic(&self) -> Option<BrowserTrafficDto> {
+        self.proxy.as_ref().map(PolicyForwardProxy::traffic)
     }
 
     pub fn can_search(&self) -> bool {

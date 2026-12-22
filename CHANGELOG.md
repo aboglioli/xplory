@@ -4,6 +4,9 @@
 
 ### Added
 
+- Every connection the browser makes is logged and counted by the proxy it must go through (host, port,
+  outcome, bytes, time; `xplory_browser_*` in `/metrics`), and the Chromium image starts behind that proxy
+  with QUIC off and WebRTC limited to proxied traffic.
 - Caller headers in the browser reach only the site asked for: all of them to its origin, none of the
   credentials to other hosts of the same site, nothing to any other site.
 - A read request grouped by what each option affects: `request` (headers, cookies, timeout, robots), `page`

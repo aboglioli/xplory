@@ -7,6 +7,7 @@ ContainerName=xplory-chromium
 Image=ghcr.io/aboglioli/xplory-chromium:0.1.0
 AutoUpdate=registry
 Environment=LIVE_VIEW=on BROWSER_SIZE=1440x900
+Environment=PROXY_SERVER=127.0.0.1:8788
 ShmSize=1g
 
 [Service]

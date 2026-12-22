@@ -128,9 +128,52 @@ pub(crate) async fn readyz(State(state): State<ApiState>) -> StatusCode {
 pub(crate) async fn metrics(State(state): State<ApiState>) -> Response {
     (
         [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
-        state.metrics.render(),
+        state.metrics.render() + &browser_traffic(&state),
     )
         .into_response()
+}
+
+fn browser_traffic(state: &ApiState) -> String {
+    let Some(traffic) = state.xplory.browser_traffic() else {
+        return String::new();
+    };
+    [
+        (
+            "xplory_browser_connections_forwarded_total",
+            "Browser connections the proxy forwarded.",
+            traffic.forwarded,
+        ),
+        (
+            "xplory_browser_connections_refused_total",
+            "Browser connections the destination policy refused.",
+            traffic.refused,
+        ),
+        (
+            "xplory_browser_connections_unreachable_total",
+            "Browser connections whose destination did not answer.",
+            traffic.unreachable,
+        ),
+        (
+            "xplory_browser_connections_malformed_total",
+            "Connections to the proxy that were not proxy requests.",
+            traffic.malformed,
+        ),
+        (
+            "xplory_browser_bytes_sent_total",
+            "Bytes the browser sent through the proxy.",
+            traffic.bytes_sent,
+        ),
+        (
+            "xplory_browser_bytes_received_total",
+            "Bytes the browser received through the proxy.",
+            traffic.bytes_received,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, help, value)| {
+        format!("# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}\n")
+    })
+    .collect()
 }
 
 pub(crate) async fn openapi() -> Json<utoipa::openapi::OpenApi> {

@@ -1,6 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
@@ -8,6 +9,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
+use crate::browsing::contract::BrowserTrafficDto;
 use crate::browsing::domain::{BrowseFailure, BrowseFailureKind, DestinationGuard};
 use crate::kernel::{DomainError, Result};
 
@@ -23,7 +25,27 @@ const DROPPED_HEADERS: [&str; 4] = [
 
 pub struct PolicyForwardProxy {
     local_address: SocketAddr,
+    traffic: Arc<Traffic>,
     task: JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct Traffic {
+    forwarded: AtomicU64,
+    refused: AtomicU64,
+    unreachable: AtomicU64,
+    malformed: AtomicU64,
+    bytes_sent: AtomicU64,
+    bytes_received: AtomicU64,
+}
+
+struct Passage {
+    host: String,
+    port: u16,
+    is_tunnel: bool,
+    outcome: &'static str,
+    bytes_sent: u64,
+    bytes_received: u64,
 }
 
 struct Target {
@@ -42,21 +64,39 @@ impl PolicyForwardProxy {
         let local_address = listener.local_addr().map_err(|error| {
             DomainError::unavailable(format!("the browser proxy has no address: {error}"))
         })?;
+        let traffic = Arc::new(Traffic::default());
+        let recorded = Arc::clone(&traffic);
         let task = tokio::spawn(async move {
             loop {
                 let Ok((client, _)) = listener.accept().await else {
                     continue;
                 };
                 let guard = Arc::clone(&guard);
+                let traffic = Arc::clone(&recorded);
                 tokio::spawn(async move {
-                    let _ = serve(client, guard).await;
+                    let started = Instant::now();
+                    let passage = serve(client, guard).await;
+                    traffic.record(&passage, started.elapsed());
                 });
             }
         });
         Ok(Self {
             local_address,
+            traffic,
             task,
         })
+    }
+
+    pub fn traffic(&self) -> BrowserTrafficDto {
+        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        BrowserTrafficDto {
+            forwarded: read(&self.traffic.forwarded),
+            refused: read(&self.traffic.refused),
+            unreachable: read(&self.traffic.unreachable),
+            malformed: read(&self.traffic.malformed),
+            bytes_sent: read(&self.traffic.bytes_sent),
+            bytes_received: read(&self.traffic.bytes_received),
+        }
     }
 
     pub fn local_address(&self) -> SocketAddr {
@@ -70,53 +110,105 @@ impl Drop for PolicyForwardProxy {
     }
 }
 
-async fn serve(mut client: TcpStream, guard: Arc<dyn DestinationGuard>) -> std::io::Result<()> {
+impl Traffic {
+    fn record(&self, passage: &Passage, elapsed: Duration) {
+        let counter = match passage.outcome {
+            "forwarded" => &self.forwarded,
+            "unreachable" => &self.unreachable,
+            "malformed" => &self.malformed,
+            _ => &self.refused,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        self.bytes_sent
+            .fetch_add(passage.bytes_sent, Ordering::Relaxed);
+        self.bytes_received
+            .fetch_add(passage.bytes_received, Ordering::Relaxed);
+        tracing::info!(
+            target: "xplory::browser_proxy",
+            host = %passage.host,
+            port = passage.port,
+            tunnel = passage.is_tunnel,
+            outcome = passage.outcome,
+            bytes_sent = passage.bytes_sent,
+            bytes_received = passage.bytes_received,
+            elapsed_ms = elapsed.as_millis() as u64,
+            "browser connection"
+        );
+    }
+}
+
+impl Passage {
+    fn ended(target: Option<&Target>, outcome: &'static str) -> Self {
+        Self {
+            host: target.map(|target| target.host.clone()).unwrap_or_default(),
+            port: target.map(|target| target.port).unwrap_or_default(),
+            is_tunnel: target.is_some_and(|target| target.forwarded_head.is_none()),
+            outcome,
+            bytes_sent: 0,
+            bytes_received: 0,
+        }
+    }
+}
+
+async fn serve(mut client: TcpStream, guard: Arc<dyn DestinationGuard>) -> Passage {
     let Ok(Ok((head, rest))) = timeout(HEAD_TIMEOUT, read_head(&mut client)).await else {
-        return refuse(
+        let _ = refuse(
             &mut client,
             400,
             "bad_request",
             "the request head is not readable",
         )
         .await;
+        return Passage::ended(None, "malformed");
     };
     let Some(target) = parse_target(&head) else {
-        return refuse(
+        let _ = refuse(
             &mut client,
             400,
             "bad_request",
             "the proxy accepts CONNECT and absolute http requests",
         )
         .await;
+        return Passage::ended(None, "malformed");
     };
     let addresses = match guard.admit_connection(&target.host, target.port).await {
         Ok(addresses) => addresses,
-        Err(failure) => return refuse_with(&mut client, &failure).await,
+        Err(failure) => {
+            let _ = refuse_with(&mut client, &failure).await;
+            return Passage::ended(Some(&target), "refused");
+        }
     };
     let Some(mut origin) = connect(&addresses, target.port).await else {
-        return refuse(
+        let _ = refuse(
             &mut client,
             502,
             "unreachable",
             "the destination did not accept the connection",
         )
         .await;
+        return Passage::ended(Some(&target), "unreachable");
     };
-    match target.forwarded_head {
-        Some(forwarded) => {
-            origin.write_all(&forwarded).await?;
-            origin.write_all(&rest).await?;
-        }
+    let opened = match &target.forwarded_head {
+        Some(forwarded) => origin.write_all(forwarded).await,
         None => {
             client
                 .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .await?;
-            origin.write_all(&rest).await?;
+                .await
         }
+    };
+    let (bytes_sent, bytes_received) = match opened {
+        Ok(()) if origin.write_all(&rest).await.is_ok() => {
+            copy_bidirectional(&mut client, &mut origin)
+                .await
+                .unwrap_or_default()
+        }
+        _ => (0, 0),
+    };
+    Passage {
+        bytes_sent,
+        bytes_received,
+        ..Passage::ended(Some(&target), "forwarded")
     }
-    copy_bidirectional(&mut client, &mut origin)
-        .await
-        .map(|_| ())
 }
 
 async fn read_head(client: &mut TcpStream) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
@@ -368,6 +460,40 @@ mod tests {
         )
         .await;
         assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn every_connection_is_counted_by_how_it_ended() {
+        let (proxy, port) = start().await;
+        exchange(
+            &proxy,
+            format!("GET http://site.test:{port}/page HTTP/1.1\r\nHost: site.test:{port}\r\n\r\n"),
+        )
+        .await;
+        exchange(
+            &proxy,
+            "GET http://127.0.0.1:9/ HTTP/1.1\r\n\r\n".to_owned(),
+        )
+        .await;
+        exchange(&proxy, "HELLO\r\n\r\n".to_owned()).await;
+        let mut traffic = proxy.traffic();
+        for _ in 0..50 {
+            if traffic.forwarded + traffic.refused + traffic.malformed == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            traffic = proxy.traffic();
+        }
+        assert_eq!(
+            (
+                traffic.forwarded,
+                traffic.refused,
+                traffic.malformed,
+                traffic.unreachable
+            ),
+            (1, 1, 1, 0)
+        );
+        assert!(traffic.bytes_received > 0);
     }
 
     #[tokio::test]

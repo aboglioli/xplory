@@ -19,7 +19,10 @@ podman exec xplory-server xplory key create --name me --capability read,search,r
 
 - `xplory-migrate` applies the migrations before the server starts, each time.
 - The browser reaches the web only through the server's proxy on the pod's loopback, which applies the same
-  destination rules as plain requests.
+  destination rules as plain requests. Chromium is started with `PROXY_SERVER`, without the usual
+  loopback exception, with QUIC off and WebRTC limited to proxied traffic, so no page, tab or live-view
+  window goes around it. The server logs every connection (`xplory::browser_proxy`: host, port, outcome,
+  bytes, time) and counts them in `/metrics` as `xplory_browser_*`.
 - `http://127.0.0.1:6080/vnc.html` shows the browser, to watch a script or clear a login by hand. It has no
   password: keep it on loopback or put it behind something that authenticates.
 - Set `LIVE_VIEW=off` in `xplory-chromium.container` to run without it.
