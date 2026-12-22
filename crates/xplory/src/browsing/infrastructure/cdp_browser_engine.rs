@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +26,7 @@ use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::error::CdpError;
 use chromiumoxide::handler::HandlerConfig;
 use chromiumoxide::page::ScreenshotParams;
-use chromiumoxide::{Browser, Page};
+use chromiumoxide::{Browser, Element, Page};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -63,6 +63,53 @@ const VISIBLE_SCRIPT: &str = r#"(selector) => {
   const box = element.getBoundingClientRect();
   const style = getComputedStyle(element);
   return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+}"#;
+const LOCATE_SCRIPT: &str = r#"(selector) => {
+  const visible = (el) => {
+    const box = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const squeezed = (text) => (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const name = (el) => squeezed(el.getAttribute('aria-label') || el.innerText || el.value
+    || el.getAttribute('alt') || el.getAttribute('title') || el.getAttribute('placeholder'));
+  let found = null;
+  if (selector.startsWith('text=')) {
+    const wanted = squeezed(selector.slice(5));
+    const holding = [...document.querySelectorAll('body *')].filter((el) =>
+      !['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName) && visible(el) && squeezed(el.innerText).includes(wanted));
+    found = holding.find((el) => !holding.some((other) => other !== el && el.contains(other))) || null;
+  } else if (selector.startsWith('role=')) {
+    const parsed = /^role=([a-z]+)(?:\[name="(.*)"\])?$/i.exec(selector);
+    if (!parsed) throw new Error('a role selector reads role=button or role=button[name="Text"]');
+    const implicit = {
+      button: 'button, input[type=button], input[type=submit], input[type=reset]',
+      link: 'a[href]',
+      textbox: 'input:not([type]), input[type=text], input[type=email], input[type=url], input[type=tel], input[type=password], textarea',
+      searchbox: 'input[type=search]',
+      checkbox: 'input[type=checkbox]',
+      radio: 'input[type=radio]',
+      combobox: 'select',
+      heading: 'h1, h2, h3, h4, h5, h6',
+      img: 'img',
+      listitem: 'li',
+    };
+    const role = parsed[1].toLowerCase();
+    const css = `[role="${role}"]` + (implicit[role] ? ', ' + implicit[role] : '');
+    const wanted = parsed[2] === undefined ? null : squeezed(parsed[2]);
+    found = [...document.querySelectorAll(css)].find((el) => visible(el) && (wanted === null || name(el).includes(wanted))) || null;
+  } else {
+    return selector;
+  }
+  if (!found) return null;
+  window.__xploryRef = (window.__xploryRef || 0) + 1;
+  found.setAttribute('data-xplory-ref', String(window.__xploryRef));
+  return `[data-xplory-ref="${window.__xploryRef}"]`;
+}"#;
+const CHECK_SCRIPT: &str = r#"([selector, wanted]) => {
+  const element = document.querySelector(selector);
+  if (element && element.checked !== wanted) element.click();
+  return Boolean(element);
 }"#;
 const FILL_SCRIPT: &str = r#"([selector, value]) => {
   const element = document.querySelector(selector);
@@ -308,16 +355,47 @@ impl CdpBrowserPage {
         Ok(result.value().cloned().unwrap_or(Value::Null))
     }
 
-    async fn wait_for(&self, selector: &str) -> BrowseResult<()> {
+    async fn wait_for(&self, selector: &str) -> BrowseResult<String> {
         let deadline = Instant::now() + self.timeout.min(MAX_WAIT_ACTION);
         loop {
-            if self.call(VISIBLE_SCRIPT, &json!(selector)).await? == Value::Bool(true) {
-                return Ok(());
+            if let Value::String(located) = self.call(LOCATE_SCRIPT, &json!(selector)).await?
+                && self.call(VISIBLE_SCRIPT, &json!(located)).await? == Value::Bool(true)
+            {
+                return Ok(located);
             }
             if Instant::now() >= deadline {
                 return Err(BrowseFailure::new(
                     BrowseFailureKind::ElementNotFound,
                     format!("no visible element matches {selector}"),
+                ));
+            }
+            sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    async fn element(&self, selector: &str) -> BrowseResult<Element> {
+        let located = self.wait_for(selector).await?;
+        let element = self.page.find_element(located).await.map_err(cdp_failure)?;
+        element.scroll_into_view().await.map_err(cdp_failure)?;
+        Ok(element)
+    }
+
+    async fn wait_for_address(&self, part: &str) -> BrowseResult<()> {
+        let deadline = Instant::now() + self.timeout.min(MAX_WAIT_ACTION);
+        loop {
+            let current = self
+                .page
+                .url()
+                .await
+                .map_err(cdp_failure)?
+                .unwrap_or_default();
+            if current.contains(part) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(BrowseFailure::new(
+                    BrowseFailureKind::Timeout,
+                    format!("the address never contained {part}; it is {current}"),
                 ));
             }
             sleep(POLL_INTERVAL).await;
@@ -385,19 +463,23 @@ impl BrowserPage for CdpBrowserPage {
     async fn perform(&self, action: &PageAction) -> BrowseResult<()> {
         match action {
             PageAction::Click { selector } => {
-                self.wait_for(selector).await?;
-                let element = self
-                    .page
-                    .find_element(selector.clone())
-                    .await
-                    .map_err(cdp_failure)?;
-                element.scroll_into_view().await.map_err(cdp_failure)?;
+                let element = self.element(selector).await?;
                 element.click().await.map_err(cdp_failure)?;
                 self.settle().await;
             }
             PageAction::Fill { selector, value } | PageAction::Select { selector, value } => {
-                self.wait_for(selector).await?;
-                self.call(FILL_SCRIPT, &json!([selector, value])).await?;
+                let located = self.wait_for(selector).await?;
+                self.call(FILL_SCRIPT, &json!([located, value])).await?;
+            }
+            PageAction::Type { selector, text } => {
+                let element = self.element(selector).await?;
+                element.click().await.map_err(cdp_failure)?;
+                element.type_str(text).await.map_err(cdp_failure)?;
+            }
+            PageAction::Check { selector } | PageAction::Uncheck { selector } => {
+                let located = self.wait_for(selector).await?;
+                let wanted = matches!(action, PageAction::Check { .. });
+                self.call(CHECK_SCRIPT, &json!([located, wanted])).await?;
             }
             PageAction::Press { key } => {
                 let focused = match self.page.find_element(":focus").await {
@@ -413,28 +495,31 @@ impl BrowserPage for CdpBrowserPage {
                 self.settle().await;
             }
             PageAction::Hover { selector } => {
-                self.wait_for(selector).await?;
-                let element = self
-                    .page
-                    .find_element(selector.clone())
+                self.element(selector)
+                    .await?
+                    .hover()
                     .await
                     .map_err(cdp_failure)?;
-                element.scroll_into_view().await.map_err(cdp_failure)?;
-                element.hover().await.map_err(cdp_failure)?;
             }
             PageAction::ScrollToBottom => {
                 self.call(SCROLL_SCRIPT, &Value::Null).await?;
             }
             PageAction::ScrollTo { selector } => {
-                self.wait_for(selector).await?;
-                let element = self
-                    .page
-                    .find_element(selector.clone())
-                    .await
-                    .map_err(cdp_failure)?;
-                element.scroll_into_view().await.map_err(cdp_failure)?;
+                self.element(selector).await?;
             }
-            PageAction::WaitFor { selector } => self.wait_for(selector).await?,
+            PageAction::WaitFor { selector } => {
+                self.wait_for(selector).await?;
+            }
+            PageAction::WaitForUrl { contains } => self.wait_for_address(contains).await?,
+            PageAction::GoBack => {
+                let _ = self.call("() => { history.back(); }", &Value::Null).await;
+                sleep(POLL_INTERVAL).await;
+                self.settle().await;
+            }
+            PageAction::Reload => {
+                self.page.reload().await.map_err(cdp_failure)?;
+                self.settle().await;
+            }
             PageAction::Wait { milliseconds } => {
                 sleep(Duration::from_millis(*milliseconds).min(MAX_WAIT_ACTION)).await;
             }
@@ -623,9 +708,10 @@ async fn record_exchanges(
     let page = page.clone();
     Ok(tokio::spawn(async move {
         let mut awaited = HashMap::new();
+        let mut finished_early = HashSet::new();
         let mut bodies = 0_usize;
         loop {
-            tokio::select! {
+            let ready = tokio::select! {
                 Some(event) = responses.next() => {
                     let is_captured = options.captures(&event.response.url);
                     if !options.should_record_exchanges && !is_captured {
@@ -635,10 +721,7 @@ async fn record_exchanges(
                     if recorded.len() >= MAX_EXCHANGES {
                         continue;
                     }
-                    if is_captured && bodies < MAX_CAPTURED_BODIES {
-                        bodies += 1;
-                        awaited.insert(event.request_id.clone(), recorded.len());
-                    }
+                    let index = recorded.len();
                     recorded.push(PageExchange {
                         address: event.response.url.clone(),
                         method: "GET".to_owned(),
@@ -648,24 +731,40 @@ async fn record_exchanges(
                         body: None,
                         is_truncated: false,
                     });
+                    if !is_captured || bodies >= MAX_CAPTURED_BODIES {
+                        continue;
+                    }
+                    bodies += 1;
+                    if !finished_early.remove(&event.request_id) {
+                        awaited.insert(event.request_id.clone(), index);
+                        continue;
+                    }
+                    (event.request_id.clone(), index)
                 }
                 Some(event) = finished.next() => {
                     let Some(index) = awaited.remove(&event.request_id) else {
+                        if finished_early.len() < MAX_EXCHANGES {
+                            finished_early.insert(event.request_id.clone());
+                        }
                         continue;
                     };
-                    let Ok(body) = page.execute(GetResponseBodyParams::new(event.request_id.clone())).await else {
-                        continue;
-                    };
-                    if body.base64_encoded {
-                        continue;
-                    }
-                    let mut recorded = recorded.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if let Some(exchange) = recorded.get_mut(index) {
-                        exchange.is_truncated = body.body.chars().count() > MAX_CAPTURED_CHARS;
-                        exchange.body = Some(body.body.chars().take(MAX_CAPTURED_CHARS).collect());
-                    }
+                    (event.request_id.clone(), index)
                 }
                 else => break,
+            };
+            let (request_id, index) = ready;
+            let Ok(body) = page.execute(GetResponseBodyParams::new(request_id)).await else {
+                continue;
+            };
+            if body.base64_encoded {
+                continue;
+            }
+            let mut recorded = recorded
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(exchange) = recorded.get_mut(index) {
+                exchange.is_truncated = body.body.chars().count() > MAX_CAPTURED_CHARS;
+                exchange.body = Some(body.body.chars().take(MAX_CAPTURED_CHARS).collect());
             }
         }
     }))

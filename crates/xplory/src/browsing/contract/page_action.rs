@@ -6,12 +6,18 @@ use serde::{Deserialize, Serialize};
 pub enum PageAction {
     Click { selector: String },
     Fill { selector: String, value: String },
+    Type { selector: String, text: String },
+    Check { selector: String },
+    Uncheck { selector: String },
     Press { key: String },
     Hover { selector: String },
     Select { selector: String, value: String },
     ScrollToBottom,
     ScrollTo { selector: String },
     WaitFor { selector: String },
+    WaitForUrl { contains: String },
+    GoBack,
+    Reload,
     Wait { milliseconds: u64 },
 }
 

@@ -29,6 +29,10 @@ const APP: &str = r#"<!doctype html><html><head><title>Shop</title></head><body>
 <input id="q" placeholder="Search">
 <button id="go" onclick="document.getElementById('out').textContent = 'searched ' + document.getElementById('q').value">Go</button>
 <p id="out"></p>
+<label><input type="checkbox" id="agree"> I agree</label>
+<input id="live" aria-label="Live" oninput="document.getElementById('typed').textContent = this.value.length + ':' + this.value">
+<p id="typed"></p>
+<a href="/second" id="next">Second page</a>
 <img src="/pixel.png">
 <script>
   setTimeout(() => { document.getElementById('title').textContent = 'Ready ' + document.cookie; }, 150);
@@ -98,6 +102,12 @@ async fn stage() -> Stage {
     let recorded = Arc::clone(&seen);
     let router = Router::new()
         .route("/", get(app))
+        .route(
+            "/second",
+            get(|| async {
+                Html("<html><head><title>Second</title></head><body><h1>Second</h1></body></html>")
+            }),
+        )
         .route(
             "/data.json",
             get(|| async { ([("content-type", "application/json")], r#"{"price":100}"#) }),
@@ -351,6 +361,97 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     fresh.goto(&home).await.unwrap();
     assert_eq!(text_of(&*fresh, "#title").await, json!("Ready "));
     fresh.close().await.unwrap();
+
+    let driven = stage
+        .engine
+        .open(&options(&home, Vec::new(), false))
+        .await
+        .unwrap();
+    driven.goto(&home).await.unwrap();
+    let act = async |action: PageAction| driven.perform(&action).await;
+    act(PageAction::Fill {
+        selector: "role=textbox[name=\"Search\"]".to_owned(),
+        value: "hera".to_owned(),
+    })
+    .await
+    .unwrap();
+    act(PageAction::Click {
+        selector: "role=button[name=\"Go\"]".to_owned(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(text_of(&*driven, "#out").await, json!("searched hera"));
+    act(PageAction::Type {
+        selector: "#live".to_owned(),
+        text: "abc".to_owned(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(text_of(&*driven, "#typed").await, json!("3:abc"));
+    let is_checked = async || {
+        driven
+            .evaluate(
+                "() => document.getElementById('agree').checked",
+                &Value::Null,
+            )
+            .await
+            .unwrap()
+    };
+    for (action, expected) in [
+        (
+            PageAction::Check {
+                selector: "#agree".to_owned(),
+            },
+            true,
+        ),
+        (
+            PageAction::Check {
+                selector: "#agree".to_owned(),
+            },
+            true,
+        ),
+        (
+            PageAction::Uncheck {
+                selector: "#agree".to_owned(),
+            },
+            false,
+        ),
+    ] {
+        act(action).await.unwrap();
+        assert_eq!(is_checked().await, json!(expected));
+    }
+    act(PageAction::Click {
+        selector: "text=second page".to_owned(),
+    })
+    .await
+    .unwrap();
+    act(PageAction::WaitForUrl {
+        contains: "/second".to_owned(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(text_of(&*driven, "h1").await, json!("Second"));
+    act(PageAction::GoBack).await.unwrap();
+    act(PageAction::WaitFor {
+        selector: "#late".to_owned(),
+    })
+    .await
+    .unwrap();
+    act(PageAction::Reload).await.unwrap();
+    assert_eq!(text_of(&*driven, "#out").await, json!(""));
+    let unknown = act(PageAction::Click {
+        selector: "text=nothing says this".to_owned(),
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(unknown.kind(), BrowseFailureKind::ElementNotFound);
+    let nowhere = act(PageAction::WaitForUrl {
+        contains: "/never".to_owned(),
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(nowhere.kind(), BrowseFailureKind::Timeout);
+    driven.close().await.unwrap();
 
     stage.seen.lock().unwrap().clear();
     let light = stage

@@ -484,6 +484,57 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_offers_typing_checking_history_and_element_queries() {
+        let (outcome, host) = run_with(
+            "async (xplory) => {\n  const page = await xplory.browser.open();\n  await page.type('#q', 'nova');\n  await page.check('role=checkbox[name=\"Agree\"]');\n  await page.uncheck('#news');\n  await page.waitForURL('/done');\n  await page.goBack();\n  await page.reload();\n  await page.$$eval('li', (items, limit) => items.length + limit, 2);\n  await page.$eval('h1', (heading) => heading.textContent);\n  await page.count('li');\n  await page.getAttribute('a', 'href');\n  await page.isVisible('#q');\n  await page.textContent('h1');\n  await page.title();\n  return 'done';\n}",
+            Value::Null,
+            limits(),
+        )
+        .await;
+        assert_eq!(outcome.unwrap().value, json!("done"));
+        let calls = host.calls.lock().unwrap();
+        let sent: Vec<&Value> = calls.iter().map(|call| &call.1).collect();
+        let act = |action: Value| {
+            let mut step = json!({ "session": "s1", "step": "act" });
+            step.as_object_mut()
+                .unwrap()
+                .extend(action.as_object().unwrap().clone());
+            step
+        };
+        assert_eq!(
+            *sent[1],
+            act(json!({ "action": "type", "selector": "#q", "text": "nova" }))
+        );
+        assert_eq!(
+            *sent[2],
+            act(json!({ "action": "check", "selector": "role=checkbox[name=\"Agree\"]" }))
+        );
+        assert_eq!(
+            *sent[3],
+            act(json!({ "action": "uncheck", "selector": "#news" }))
+        );
+        assert_eq!(
+            *sent[4],
+            act(json!({ "action": "wait_for_url", "contains": "/done" }))
+        );
+        assert_eq!(*sent[5], act(json!({ "action": "go_back" })));
+        assert_eq!(*sent[6], act(json!({ "action": "reload" })));
+        assert_eq!(sent[7]["argument"], json!(["li", 2]));
+        let many = sent[7]["script"].as_str().unwrap();
+        assert!(
+            many.contains("querySelectorAll(selector)") && many.contains("items.length + limit")
+        );
+        assert!(
+            sent[8]["script"]
+                .as_str()
+                .unwrap()
+                .contains("no element matches")
+        );
+        assert_eq!(sent[10]["argument"], json!(["a", "href"]));
+        assert!(sent[7..=13].iter().all(|step| step["step"] == "evaluate"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn failures_say_what_went_wrong() {
         let kind = |outcome: Result<ScriptOutcome, ScriptFailure>| outcome.unwrap_err().kind();
         let thrown = run("async () => { console.log('before'); throw new Error('boom'); }")

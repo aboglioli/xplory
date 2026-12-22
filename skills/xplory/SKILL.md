@@ -149,8 +149,11 @@ step '{"step": "act", "action": "click", "selector": "a.next"}'
 curl -s -X DELETE "$XPLORY_URL/v1/sessions/$session" -H "Authorization: Bearer $XPLORY_KEY"
 ```
 
-Steps: `goto`, `act` (`click`, `fill`, `select`, `press`, `hover`, `scroll_to`, `scroll_to_bottom`, `wait_for`,
-`wait`), `evaluate`, `content`, `text`, `find`, `screenshot`. Close the session when done; idle ones are closed
+Steps: `goto`, `act` (`click`, `fill`, `type`, `select`, `check`, `uncheck`, `press`, `hover`, `scroll_to`,
+`scroll_to_bottom`, `wait_for`, `wait_for_url`, `go_back`, `reload`, `wait`), `evaluate`, `content`, `text`,
+`find`, `screenshot`. A selector in an action is CSS, `text=Visible text` or `role=button[name="Text"]`. In a
+script the page also has `$eval`, `$$eval`, `textContent`, `getAttribute`, `count`, `isVisible` and `title`
+(CSS only); `GET /v1/api` has the full list. Close the session when done; idle ones are closed
 for you. A session opened with `{"profile": "name"}` starts with that profile's stored cookies, if your key is
 allowed to use it.
 

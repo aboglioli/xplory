@@ -70,6 +70,12 @@ type Field =
 type Action =
   | { action: 'click'; selector: string }
   | { action: 'fill'; selector: string; value: string }
+  | { action: 'type'; selector: string; text: string }
+  | { action: 'check'; selector: string }
+  | { action: 'uncheck'; selector: string }
+  | { action: 'wait_for_url'; contains: string }
+  | { action: 'go_back' }
+  | { action: 'reload' }
   | { action: 'select'; selector: string; value: string }
   | { action: 'press'; key: string }
   | { action: 'hover'; selector: string }
@@ -115,11 +121,20 @@ interface Search {
   results: { url: string; title: string; snippet: string; source: string | null; published_at: string | null }[];
 }
 
+/**
+ * A selector in an action is CSS, `text=Some visible text` (the smallest visible element containing it) or
+ * `role=button[name="Text"]` (an ARIA role, explicit or implied by the tag, with an optional name). The
+ * `$eval` family, `textContent`, `getAttribute`, `count` and `isVisible` take CSS only.
+ */
 interface Page {
   readonly id: string;
   goto(url: string, options?: { ignoreRobots?: boolean }): Promise<{ url: string | null; status: number | null }>;
   click(selector: string): Promise<void>;
   fill(selector: string, value: string): Promise<void>;
+  /** Types with real key events, for inputs that react to each key. */
+  type(selector: string, text: string): Promise<void>;
+  check(selector: string): Promise<void>;
+  uncheck(selector: string): Promise<void>;
   select(selector: string, value: string): Promise<void>;
   press(key: string): Promise<void>;
   hover(selector: string): Promise<void>;
@@ -127,8 +142,21 @@ interface Page {
   scrollToBottom(): Promise<void>;
   waitFor(selector: string): Promise<void>;
   wait(milliseconds: number): Promise<void>;
+  /** Waits until the page address contains the text. */
+  waitForURL(contains: string): Promise<void>;
+  goBack(): Promise<void>;
+  reload(): Promise<void>;
   /** Run a function inside the page. It cannot see the script's variables; pass what it needs as the argument. */
   evaluate<T = unknown>(script: string | ((argument: any) => T | Promise<T>), argument?: unknown): Promise<T>;
+  /** Runs a function on the first match; throws when nothing matches. */
+  $eval<T = unknown>(selector: string, script: string | ((element: any, argument: any) => T), argument?: unknown): Promise<T>;
+  /** Runs a function on the array of every match. */
+  $$eval<T = unknown>(selector: string, script: string | ((elements: any[], argument: any) => T), argument?: unknown): Promise<T>;
+  textContent(selector: string): Promise<string | null>;
+  getAttribute(selector: string, name: string): Promise<string | null>;
+  count(selector: string): Promise<number>;
+  isVisible(selector: string): Promise<boolean>;
+  title(): Promise<string>;
   content(): Promise<string>;
   text(): Promise<string>;
   find(text: string): Promise<unknown>;

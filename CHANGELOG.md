@@ -4,6 +4,9 @@
 
 ### Added
 
+- Page actions `type`, `check`, `uncheck`, `wait_for_url`, `go_back` and `reload`; `text=` and `role=`
+  selectors in every action; and `$eval`, `$$eval`, `textContent`, `getAttribute`, `count`, `isVisible` and
+  `title` on a script's page.
 - `page.block` keeps a rendered page from loading images, fonts, media or stylesheets, and `page.capture`
   returns the responses a page received from matching addresses, with their bodies, as `captured`.
 - `select.extract`: named fields taken from a page with CSS selectors (text, attributes, lists and nested
