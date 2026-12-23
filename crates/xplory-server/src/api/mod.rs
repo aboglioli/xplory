@@ -48,6 +48,9 @@ pub(crate) struct Metrics {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Spent(pub(crate) u64);
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Enveloped;
+
 impl Metrics {
     pub(crate) fn record(&self, status: StatusCode, cost: u64) {
         self.requests.fetch_add(1, Ordering::Relaxed);

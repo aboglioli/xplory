@@ -1,15 +1,20 @@
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Serialize;
+use serde_json::{Value, json};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 use xplory::access::contract::{Caller, Capability};
 use xplory::kernel::DomainError;
 use xplory::reading::application::ReadWayDto;
 
+use super::admission::UsageDto;
 use super::problem::{FieldError, ProblemBody};
 use super::{ApiState, Problem, admin, reads, scripts, search, sessions};
 
@@ -46,7 +51,7 @@ pub(crate) struct CapabilitiesDto {
 #[openapi(
     info(
         title = "xplory",
-        description = "Reads the web for programs: page metadata and content, search, rendered pages, browser sessions and sandboxed scripts."
+        description = "Reads the web for programs: page metadata and content, search, rendered pages, browser sessions and sandboxed scripts.\n\nEvery JSON answer under `/v1` carries a `usage` object: what the request cost and what the key has left.\n\nTwo kinds of answer say something went wrong, and both use the same `code`, `detail` and `retry`. A request this server did not carry out is an HTTP error with an `application/problem+json` body (RFC 9457). A page or a script that was tried and failed is HTTP 200 with `ok: false` and a `failure`.\n\nEvery list answers `{ items, next_cursor? }`."
     ),
     paths(
         reads::read_page,
@@ -73,7 +78,7 @@ pub(crate) struct CapabilitiesDto {
         admin::remove_profile,
         capabilities,
     ),
-    components(schemas(ProblemBody, FieldError)),
+    components(schemas(ProblemBody, FieldError, UsageDto)),
     modifiers(&KeySecurity)
 )]
 struct ApiDescription;
@@ -178,8 +183,39 @@ fn browser_traffic(state: &ApiState) -> String {
     .collect()
 }
 
-pub(crate) async fn openapi() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDescription::openapi())
+pub(crate) static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
+    let mut document = serde_json::to_value(ApiDescription::openapi()).unwrap_or_default();
+    let answers: BTreeSet<String> = document
+        .pointer("/paths")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|paths| paths.values())
+        .filter_map(Value::as_object)
+        .flat_map(|operations| operations.values())
+        .filter_map(|operation| operation.pointer("/responses").and_then(Value::as_object))
+        .flat_map(|responses| responses.values())
+        .filter_map(|response| response.pointer("/content").and_then(Value::as_object))
+        .flat_map(|content| content.values())
+        .filter_map(|media| media.pointer("/schema/$ref").and_then(Value::as_str))
+        .filter_map(|reference| reference.strip_prefix("#/components/schemas/"))
+        .map(str::to_owned)
+        .collect();
+    for answer in answers {
+        let properties = document
+            .pointer_mut(&format!("/components/schemas/{answer}/properties"))
+            .and_then(Value::as_object_mut);
+        if let Some(properties) = properties {
+            properties.insert(
+                "usage".to_owned(),
+                json!({ "$ref": "#/components/schemas/UsageDto" }),
+            );
+        }
+    }
+    document
+});
+
+pub(crate) async fn openapi() -> Json<Value> {
+    Json(DESCRIPTION.clone())
 }
 
 pub(crate) async fn unknown(uri: Uri) -> Problem {

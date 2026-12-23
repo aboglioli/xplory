@@ -186,6 +186,10 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     assert_eq!(response.headers()["ratelimit-remaining"], "59");
     let read: Value = response.json().await.unwrap();
     assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(
+        read["usage"],
+        json!({ "cost": 1, "remaining_requests": 59, "resets_in_seconds": 60 })
+    );
     assert_eq!(read["via"], "fetch");
     assert_eq!(
         read["content"]["metadata"]["title"]["value"],
@@ -495,13 +499,17 @@ async fn limits_and_budgets_answer_too_many_requests() {
             .unwrap()
             >= 1
     );
-    assert_eq!(limited.json::<Value>().await.unwrap()["code"], "limited");
+    let limited: Value = limited.json().await.unwrap();
+    assert_eq!(limited["code"], "limited");
+    assert_eq!(limited["retry"], "later");
+    assert!(limited["retry_after_seconds"].as_u64().unwrap() >= 1);
 
     let frugal = server.key(&["read"], 60, 1).await;
     let (status, read) = server
         .post("/v1/read", &frugal, json!({ "url": url }))
         .await;
     assert_eq!((status, read["cost"].as_u64()), (StatusCode::OK, Some(1)));
+    assert_eq!(read["usage"]["remaining_cost_today"], 0);
     let spent = server
         .call(
             Method::POST,
@@ -619,13 +627,14 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
             Some(cookies.clone()),
         )
         .await;
+    let imported: Value = imported.json().await.unwrap();
     assert_eq!(
-        imported.json::<Value>().await.unwrap(),
-        json!({ "name": "shop", "cookies": 1 })
+        (&imported["name"], &imported["cookies"]),
+        (&json!("shop"), &json!(1))
     );
     assert_eq!(
-        server.get("/v1/profiles", &admin).await.1,
-        json!({ "items": ["shop"] })
+        server.get("/v1/profiles", &admin).await.1["items"],
+        json!(["shop"])
     );
     let refused = server
         .call(
@@ -664,6 +673,19 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         .await
         .unwrap();
     assert!(openapi["openapi"].as_str().unwrap().starts_with("3.1"));
+    for answer in [
+        "ReadDto",
+        "ReadBatchDto",
+        "SearchDto",
+        "RunDto",
+        "ProblemBody",
+    ] {
+        assert_eq!(
+            openapi["components"]["schemas"][answer]["properties"]["usage"]["$ref"],
+            "#/components/schemas/UsageDto",
+            "{answer}"
+        );
+    }
     for path in [
         "/v1/read",
         "/v1/reads/{id}",
