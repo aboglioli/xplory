@@ -30,6 +30,18 @@ pub(crate) struct RunRequest {
     timeout_ms: Option<u64>,
 }
 
+impl RunRequest {
+    pub(crate) fn into_command(self, caller: Caller) -> RunScriptCommand {
+        RunScriptCommand {
+            caller,
+            source: self.source,
+            program: self.program,
+            input: self.input,
+            timeout_ms: self.timeout_ms,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SaveProgramRequest {
@@ -64,13 +76,7 @@ pub(crate) async fn run_script(
         .xplory
         .scripting
         .run_script
-        .execute(RunScriptCommand {
-            caller,
-            source: request.source,
-            program: request.program,
-            input: request.input,
-            timeout_ms: request.timeout_ms,
-        })
+        .execute(request.into_command(caller))
         .await?;
     Ok(charged(StatusCode::OK, &run, run.cost))
 }

@@ -999,3 +999,206 @@ async fn a_request_repeated_with_its_idempotency_key_is_answered_once() {
     assert_eq!(retried.status(), StatusCode::OK);
     assert!(retried.headers().get("idempotent-replayed").is_none());
 }
+
+#[tokio::test]
+async fn the_tools_are_served_to_agents_over_the_model_context_protocol() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "run"], 120, 0).await;
+    let url = format!("{}/nova", server.site);
+    let send = |headers: Vec<(&'static str, &'static str)>, body: Value| {
+        let request = server
+            .client
+            .post(format!("{}/mcp", server.api))
+            .bearer_auth(&key)
+            .json(&body);
+        headers
+            .into_iter()
+            .fold(request, |request, (name, value)| {
+                request.header(name, value)
+            })
+            .send()
+    };
+    let current = |method: &'static str| {
+        vec![
+            ("mcp-protocol-version", "2026-07-28"),
+            ("mcp-method", method),
+        ]
+    };
+
+    let discovered = send(
+        current("server/discover"),
+        json!({ "jsonrpc": "2.0", "id": "d", "method": "server/discover" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(discovered.status(), StatusCode::OK);
+    let discovered: Value = discovered.json().await.unwrap();
+    assert_eq!(discovered["id"], "d");
+    assert!(discovered.get("usage").is_none());
+    assert_eq!(discovered["result"]["resultType"], "complete");
+    assert_eq!(discovered["result"]["supportedVersions"][0], "2026-07-28");
+    assert!(discovered["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(
+        discovered["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "xplory"
+    );
+
+    let listed: Value = send(
+        current("tools/list"),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["read", "batch", "search", "run"]);
+    assert!(!listed.to_string().contains("$ref"));
+    assert_eq!(tools[0]["inputSchema"]["type"], "object");
+    assert_eq!(tools[0]["inputSchema"]["required"], json!(["url"]));
+    assert!(tools[0]["inputSchema"]["properties"]["select"]["properties"]["extract"].is_object());
+    assert!(listed["result"]["ttlMs"].is_u64());
+
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "read", "arguments": { "url": url, "want": ["metadata"] } }
+    });
+    let mut naming = current("tools/call");
+    naming.push(("mcp-name", "read"));
+    let called = send(naming, call.clone()).await.unwrap();
+    assert_eq!(called.status(), StatusCode::OK);
+    assert_eq!(called.headers()["x-xplory-cost"], "1");
+    let called: Value = called.json().await.unwrap();
+    assert_eq!(called["result"]["isError"], false, "{called}");
+    assert_eq!(
+        called["result"]["structuredContent"]["content"]["metadata"]["title"]["value"],
+        "Nova headphones"
+    );
+    let text: Value =
+        serde_json::from_str(called["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, called["result"]["structuredContent"]);
+
+    let mut misnamed = current("tools/call");
+    misnamed.push(("mcp-name", "search"));
+    let mismatched = send(misnamed, call.clone()).await.unwrap();
+    assert_eq!(mismatched.status(), StatusCode::BAD_REQUEST);
+    let mismatched: Value = mismatched.json().await.unwrap();
+    assert_eq!(mismatched["error"]["code"], -32020);
+
+    let unsupported = send(
+        vec![
+            ("mcp-protocol-version", "1900-01-01"),
+            ("mcp-method", "tools/list"),
+        ],
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+    let unsupported: Value = unsupported.json().await.unwrap();
+    assert_eq!(unsupported["error"]["code"], -32022);
+    assert_eq!(unsupported["error"]["data"]["requested"], "1900-01-01");
+
+    let unknown = send(
+        current("resources/list"),
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        unknown.json::<Value>().await.unwrap()["error"]["code"],
+        -32601
+    );
+
+    let greeted: Value = send(
+        Vec::new(),
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "tests", "version": "1" } } }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(greeted["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(greeted["result"]["serverInfo"]["name"], "xplory");
+    let noted = send(
+        Vec::new(),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(noted.status(), StatusCode::ACCEPTED);
+
+    let failing: Value = send(
+        Vec::new(),
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "read", "arguments": { "url": "not a url" } } }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(failing["result"]["isError"], true);
+    assert_eq!(
+        failing["result"]["structuredContent"]["failure"]["code"],
+        "validation"
+    );
+    let forbidden: Value = send(
+        Vec::new(),
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "search", "arguments": { "query": "nova" } } }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        forbidden["result"]["structuredContent"]["failure"]["code"],
+        "forbidden"
+    );
+    let missing: Value = send(
+        Vec::new(),
+        json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "dance" } }),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(missing["error"]["code"], -32602);
+
+    let anonymous = server
+        .call(
+            Method::POST,
+            "/mcp",
+            None,
+            Some(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" })),
+        )
+        .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let browsed = server
+        .client
+        .post(format!("{}/mcp", server.api))
+        .bearer_auth(&key)
+        .header("origin", "https://elsewhere.example")
+        .json(&json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(browsed.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        server
+            .call(Method::GET, "/mcp", Some(&key), None)
+            .await
+            .status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+}

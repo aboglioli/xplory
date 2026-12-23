@@ -1,6 +1,7 @@
 mod admin;
 mod admission;
 mod idempotency;
+mod mcp;
 mod meta;
 mod problem;
 mod reads;
@@ -142,8 +143,12 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
         .route("/capabilities", get(meta::capabilities))
         .fallback(meta::unknown)
         .layer(from_fn_with_state(state.clone(), admission::admit));
+    let tools = Router::new()
+        .route("/mcp", post(mcp::handle))
+        .layer(from_fn_with_state(state.clone(), admission::admit));
     Router::new()
         .nest("/v1", versioned)
+        .merge(tools)
         .route("/livez", get(meta::livez))
         .route("/readyz", get(meta::readyz))
         .route("/metrics", get(meta::metrics))
