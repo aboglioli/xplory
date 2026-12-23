@@ -4,58 +4,109 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use futures::StreamExt;
 use futures::stream;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::access::contract::Caller;
-use crate::kernel::{DomainError, ErrorCode, Result};
+use crate::kernel::{DomainError, Result, RetryAdvice};
 
-use super::read_dto::{FailureDto, ReadContentDto, ReadDto, TraceStepDto};
-use super::read_page::{ReadPage, ReadPageRequest};
+use super::read_dto::{
+    FailureCodeDto, FailureDto, ReadContentDto, ReadDto, TraceStepDto, WantedPart,
+};
+use super::read_page::{
+    LimitOptions, PageOptions, ReadPage, ReadPageRequest, RequestOptions, SelectOptions,
+};
 
 const MAX_READS: usize = 20;
 const READS_AT_ONCE: usize = 4;
 const MAX_KEY_CHARS: usize = 100;
-const OWN_TO_EACH_READ: [&str; 2] = ["url", "key"];
 
+/// Several reads in one request. Each is answered on its own: one that fails or is not valid
+/// does not affect the others.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadPagesRequest {
-    /// What every read asks unless it says otherwise: any field of `POST /v1/read` except `url`.
-    /// A read that names `want`, `via`, `request`, `page`, `select` or `limits` replaces that one.
+    /// What every read asks unless it says otherwise.
     #[serde(default)]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
-    pub defaults: Option<Map<String, Value>>,
-    /// Up to 20 reads, each shaped like the body of `POST /v1/read`, with an optional `key` of
-    /// your own that comes back on its answer.
-    #[cfg_attr(feature = "openapi", schema(value_type = Vec<Object>))]
+    pub defaults: ReadDefaults,
+    /// Between 1 and 20 reads.
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<BatchReadRequest>, min_items = 1, max_items = 20))]
     pub reads: Vec<Value>,
     #[serde(default)]
     pub limits: BatchLimits,
+}
+
+/// The groups of a read, each used by every read of the batch that does not name that group.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReadDefaults {
+    pub want: Option<Vec<WantedPart>>,
+    #[cfg_attr(
+        feature = "openapi",
+        schema(pattern = "^(auto|partial|fetch|browser|program:[a-z0-9_-]+)$")
+    )]
+    pub via: Option<String>,
+    pub request: Option<RequestOptions>,
+    pub page: Option<PageOptions>,
+    pub select: Option<SelectOptions>,
+    pub limits: Option<LimitOptions>,
+}
+
+/// One read of a batch: the body of `POST /v1/read`, plus a `key` of your own. A group it names
+/// replaces the same group of `defaults` whole.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchReadRequest {
+    /// Any text of at most 100 characters; it comes back on the answer to this read.
+    #[serde(default)]
+    pub key: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(example = "https://example.com/article"))]
+    pub url: String,
+    #[serde(default)]
+    pub want: Option<Vec<WantedPart>>,
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(pattern = "^(auto|partial|fetch|browser|program:[a-z0-9_-]+)$")
+    )]
+    pub via: Option<String>,
+    #[serde(default)]
+    pub request: Option<RequestOptions>,
+    #[serde(default)]
+    pub page: Option<PageOptions>,
+    #[serde(default)]
+    pub select: Option<SelectOptions>,
+    #[serde(default)]
+    pub limits: Option<LimitOptions>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BatchLimits {
-    /// No read starts once the batch has spent this much; those answer `budget_exceeded`.
+    /// No read starts once the batch has spent this much; those answer `budget_exceeded`. Reads
+    /// run a few at a time, so the batch may spend somewhat more than this.
     pub max_cost: Option<u64>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ReadBatchDto {
+    /// Cost units charged for the whole batch.
     pub cost: u64,
     /// One answer per read asked for, in the same order.
     pub reads: Vec<BatchReadDto>,
 }
 
+/// The answer to one read of a batch: a read, as `POST /v1/read` returns it, with your `key`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BatchReadDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// Absent when the read never started: an invalid request or a spent batch budget.
+    /// Absent when the read never started: a request that is not valid, or a spent batch budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub ok: bool,
@@ -67,6 +118,10 @@ pub struct BatchReadDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     pub cached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_at: Option<String>,
     pub cost: u64,
     pub elapsed_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,8 +155,7 @@ impl ReadPages {
                 format!("takes between 1 and {MAX_READS} reads"),
             ));
         }
-        let defaults = request.defaults.unwrap_or_default();
-        check_defaults(&defaults)?;
+        let defaults = request.defaults;
         let budget = request.limits.max_cost;
         let spent = AtomicU64::new(0);
         let reads: Vec<BatchReadDto> = stream::iter(request.reads)
@@ -126,33 +180,31 @@ impl ReadPages {
         let request = match read.request {
             Ok(request) => request,
             Err(detail) => {
-                return BatchReadDto::unread(read.key, read.url, "invalid_request", detail);
+                return BatchReadDto::unread(
+                    read.key,
+                    read.url,
+                    FailureDto::new(FailureCodeDto::Validation, detail, RetryAdvice::WithChanges),
+                );
             }
         };
         if budget.is_some_and(|budget| spent.load(Ordering::Relaxed) >= budget) {
             return BatchReadDto::unread(
                 read.key,
                 read.url,
-                "budget_exceeded",
-                "the batch had spent its max_cost before this read started".to_owned(),
+                FailureDto::new(
+                    FailureCodeDto::BudgetExceeded,
+                    "the batch had spent its max_cost before this read started",
+                    RetryAdvice::WithChanges,
+                ),
             );
         }
-        match self
-            .read_page
-            .execute(request.into_command(caller.clone()))
-            .await
-        {
+        let command = request.into_command(caller.clone());
+        match self.read_page.execute(command).await {
             Ok(answer) => {
                 spent.fetch_add(answer.cost, Ordering::Relaxed);
                 BatchReadDto::read(read.key, answer)
             }
-            Err(error) => {
-                let code = match error.code() {
-                    ErrorCode::Validation => "invalid_request".to_owned(),
-                    other => other.to_string(),
-                };
-                BatchReadDto::unread(read.key, read.url, &code, error.to_string())
-            }
+            Err(error) => BatchReadDto::unread(read.key, read.url, FailureDto::of(&error)),
         }
     }
 }
@@ -168,6 +220,8 @@ impl BatchReadDto {
             status: read.status,
             via: read.via,
             cached: read.cached,
+            cached_from: read.cached_from,
+            cached_at: read.cached_at,
             cost: read.cost,
             elapsed_ms: read.elapsed_ms,
             recorded_at: Some(read.recorded_at),
@@ -177,7 +231,7 @@ impl BatchReadDto {
         }
     }
 
-    fn unread(key: Option<String>, url: Option<String>, code: &str, detail: String) -> Self {
+    fn unread(key: Option<String>, url: Option<String>, failure: FailureDto) -> Self {
         Self {
             key,
             id: None,
@@ -187,62 +241,55 @@ impl BatchReadDto {
             status: None,
             via: None,
             cached: false,
+            cached_from: None,
+            cached_at: None,
             cost: 0,
             elapsed_ms: 0,
             recorded_at: None,
-            failure: Some(FailureDto {
-                code: code.to_owned(),
-                detail,
-            }),
+            failure: Some(failure),
             content: None,
             trace: Vec::new(),
         }
     }
 }
 
-fn check_defaults(defaults: &Map<String, Value>) -> Result<()> {
-    if let Some(own) = OWN_TO_EACH_READ
-        .iter()
-        .find(|name| defaults.contains_key(**name))
-    {
-        return Err(DomainError::validation(
-            "defaults",
-            format!("{own} belongs to each read"),
-        ));
-    }
-    serde_json::from_value::<ReadPageRequest>(Value::Object(defaults.clone()))
-        .map(|_| ())
-        .map_err(|error| DomainError::validation("defaults", error.to_string()))
-}
-
-fn batch_read(read: Value, defaults: &Map<String, Value>) -> BatchRead {
-    let Value::Object(mut read) = read else {
-        return BatchRead {
-            key: None,
-            url: None,
-            request: Err("a read is an object with a url".to_owned()),
-        };
-    };
+fn batch_read(read: Value, defaults: &ReadDefaults) -> BatchRead {
     let url = read.get("url").and_then(Value::as_str).map(str::to_owned);
-    let key = match read.remove("key") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(key)) if key.chars().count() <= MAX_KEY_CHARS => Some(key),
-        Some(_) => {
-            return BatchRead {
-                key: None,
-                url,
-                request: Err(format!("key is text of at most {MAX_KEY_CHARS} characters")),
-            };
-        }
-    };
-    for (name, value) in defaults {
-        if !read.contains_key(name) {
-            read.insert(name.clone(), value.clone());
-        }
-    }
-    BatchRead {
-        key,
-        url,
-        request: serde_json::from_value(Value::Object(read)).map_err(|error| error.to_string()),
-    }
+    let key = read
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|key| key.chars().count() <= MAX_KEY_CHARS)
+        .map(str::to_owned);
+    let request = serde_json::from_value::<BatchReadRequest>(read)
+        .map_err(|error| error.to_string())
+        .and_then(|read| {
+            if read
+                .key
+                .is_some_and(|key| key.chars().count() > MAX_KEY_CHARS)
+            {
+                return Err(format!("key is text of at most {MAX_KEY_CHARS} characters"));
+            }
+            Ok(ReadPageRequest {
+                url: read.url,
+                want: read
+                    .want
+                    .or_else(|| defaults.want.clone())
+                    .unwrap_or_default(),
+                via: read.via.or_else(|| defaults.via.clone()),
+                request: read
+                    .request
+                    .or_else(|| defaults.request.clone())
+                    .unwrap_or_default(),
+                page: read.page.or_else(|| defaults.page.clone()),
+                select: read
+                    .select
+                    .or_else(|| defaults.select.clone())
+                    .unwrap_or_default(),
+                limits: read
+                    .limits
+                    .or_else(|| defaults.limits.clone())
+                    .unwrap_or_default(),
+            })
+        });
+    BatchRead { key, url, request }
 }

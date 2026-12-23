@@ -23,7 +23,10 @@ use crate::reading::domain::{
     is_sufficient,
 };
 
-use super::read_dto::{ReadContentDto, ReadDto, ResponseDto, ScreenshotDto};
+use super::read_dto::{
+    AssetDto, DataDto, ExchangeDto, HeaderDto, HttpDto, LinkDto, MetadataDto, ReadContentDto,
+    ReadDto, ScreenshotDto, TruncatedPartDto, WantedPart,
+};
 use super::read_settings::ReadSettings;
 
 #[derive(Debug, Clone)]
@@ -44,6 +47,7 @@ pub struct ReadPageCommand {
     pub max_age_seconds: Option<u64>,
     pub max_cost: Option<u64>,
     pub max_chars: Option<usize>,
+    pub offset: usize,
     pub extract: Option<BTreeMap<String, FieldSpec>>,
     pub needs_a_page: bool,
     pub wait_for: Option<String>,
@@ -51,6 +55,7 @@ pub struct ReadPageCommand {
     pub viewport: Option<Viewport>,
     pub profile: Option<String>,
     pub should_capture_full_page: bool,
+    pub should_inline_screenshot: bool,
     pub blocked: Vec<BlockedResource>,
     pub captures: Vec<String>,
 }
@@ -58,21 +63,42 @@ pub struct ReadPageCommand {
 const MAX_CAPTURES: usize = 10;
 const MAX_CAPTURE_CHARS: usize = 200;
 
+/// One read: an address, the parts wanted from it and, optionally, how to get them.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReadPageRequest {
+    /// An absolute `http` or `https` address.
+    #[cfg_attr(feature = "openapi", schema(example = "https://example.com/article"))]
     pub url: String,
-    /// The parts to return. Without it: `metadata` and `markdown`.
-    pub want: Vec<String>,
-    /// `auto` (the cheapest way that can answer everything asked), `partial`, `fetch`, `browser` or `program:<name>`.
+    /// The parts to return. Without it: `metadata` and `markdown`, or only `fields` when
+    /// `select.extract` is given.
+    #[serde(default)]
+    pub want: Vec<WantedPart>,
+    /// The way to read the page: `auto` (the default: the cheapest way that can answer
+    /// everything asked), `partial` (only the start of the page, enough for metadata), `fetch`
+    /// (one plain request), `browser` (a real browser) or `program:<name>` (a stored program).
+    /// `GET /v1/capabilities` lists what each way can do. A way that cannot do what was asked is
+    /// refused with 422.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(
+            pattern = "^(auto|partial|fetch|browser|program:[a-z0-9_-]+)$",
+            example = "auto"
+        )
+    )]
     pub via: Option<String>,
     /// How the site is asked. Applies to every way.
+    #[serde(default)]
     pub request: RequestOptions,
-    /// A live page to drive. Its presence means the read needs a browser.
+    /// A live page to drive. Its presence, even empty, means the read needs a browser.
+    #[serde(default)]
     pub page: Option<PageOptions>,
     /// Which content of the page to keep. Applies to every way that reads the body.
+    #[serde(default)]
     pub select: SelectOptions,
+    #[serde(default)]
     pub limits: LimitOptions,
 }
 
@@ -82,8 +108,11 @@ pub struct ReadPageRequest {
 pub struct RequestOptions {
     /// Sent to the site that was asked for, never to the other sites its page loads.
     pub headers: BTreeMap<String, String>,
+    /// Cookies by name, sent only to the site that was asked for.
     pub cookies: BTreeMap<String, String>,
     pub timeout_ms: Option<u64>,
+    /// Read the page even when the site's robots.txt forbids it. Needs the `ignore_robots`
+    /// capability, and matters only on a server that obeys robots.txt.
     pub ignore_robots: bool,
 }
 
@@ -91,12 +120,19 @@ pub struct RequestOptions {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PageOptions {
+    /// A selector that must appear before the page is read: CSS, `text=<visible text>` or
+    /// `role=<role>[name="<name>"]`.
     pub wait_for: Option<String>,
+    /// Steps performed on the page, in order, before it is read.
     pub actions: Vec<PageAction>,
     pub viewport: Option<Viewport>,
+    /// A stored browser profile whose cookies the page starts with. Needs the `profile`
+    /// capability.
     pub profile: Option<String>,
     /// Capture the whole page in a screenshot, not only the viewport.
     pub full_page: bool,
+    /// Also return the screenshot inside the answer, as `content.screenshot.base64`.
+    pub inline_screenshot: bool,
     /// Kinds of resources the page does not load: `image`, `font`, `media`, `stylesheet`. Faster and lighter.
     pub block: Vec<BlockedResource>,
     /// Parts of addresses. Responses the page receives from an address containing one come back, with their
@@ -108,19 +144,27 @@ pub struct PageOptions {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SelectOptions {
+    /// Keep only what these CSS selectors match.
     pub include: Option<Selectors>,
+    /// Drop what these CSS selectors match.
     pub exclude: Option<Selectors>,
+    /// Keep the article of the page and drop navigation, sidebars and footers.
     pub main_content: bool,
-    /// Adds `matches`: the passages that match.
+    /// Words to look for. Adds `matches`: the passages that contain them.
     pub query: Option<String>,
     /// Named fields to take from the page, returned as `fields`. A field is a CSS selector (its text), or
     /// `{selector, attribute, all, fields}`: an attribute instead of text, every match instead of the first,
     /// or nested fields read inside each match. Without `want`, only `fields` comes back.
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
     pub extract: Option<BTreeMap<String, FieldSpec>>,
+    /// The most characters of `text`, `markdown` and `html` to return, each.
     pub max_chars: Option<usize>,
+    /// Characters of `text`, `markdown` and `html` to skip: the way to read on after a truncated
+    /// answer.
+    pub offset: usize,
 }
 
+/// A CSS selector whose text is the value, or a rule.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum FieldSpec {
@@ -128,12 +172,20 @@ pub enum FieldSpec {
     Rule(FieldRuleSpec),
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FieldRuleSpec {
+    /// A CSS selector. Required at the top; inside `fields` it may be left out to read the
+    /// matched element itself.
     pub selector: Option<String>,
+    /// Take this attribute instead of the text. Addresses in `href`, `src`, `action` and
+    /// `poster` come back absolute.
     pub attribute: Option<String>,
+    /// Take every match as a list, instead of the first.
     pub all: bool,
+    /// Fields read inside each match; the value becomes an object.
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
     pub fields: Option<BTreeMap<String, FieldSpec>>,
 }
 
@@ -141,14 +193,18 @@ pub struct FieldRuleSpec {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LimitOptions {
+    /// Accept an answer to the same request this old. 0 always asks the site again.
     pub max_age_seconds: Option<u64>,
+    /// The most cost units this read may spend; ways costing more are skipped.
     pub max_cost: Option<u64>,
+    /// The most bytes of the page to read.
     pub max_bytes: Option<u64>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+/// One CSS selector, or several.
 pub enum Selectors {
     One(String),
     Many(Vec<String>),
@@ -170,7 +226,11 @@ impl ReadPageRequest {
         ReadPageCommand {
             caller,
             url: self.url,
-            want: self.want,
+            want: self
+                .want
+                .iter()
+                .map(|part| part.as_str().to_owned())
+                .collect(),
             via: self.via.unwrap_or_else(|| "auto".to_owned()),
             headers: self.request.headers.into_iter().collect(),
             cookies: self.request.cookies.into_iter().collect(),
@@ -185,12 +245,14 @@ impl ReadPageRequest {
             max_age_seconds: self.limits.max_age_seconds,
             max_cost: self.limits.max_cost,
             max_chars: self.select.max_chars,
+            offset: self.select.offset,
             needs_a_page,
             wait_for: page.wait_for,
             actions: page.actions,
             viewport: page.viewport,
             profile: page.profile,
             should_capture_full_page: page.full_page,
+            should_inline_screenshot: page.inline_screenshot,
             blocked: page.block,
             captures: page.capture,
         }
@@ -262,11 +324,13 @@ struct ParsedRead {
     max_age: Duration,
     max_cost: Option<Cost>,
     max_chars: usize,
+    offset: usize,
     wait_for: Option<String>,
     actions: Vec<PageAction>,
     viewport: Viewport,
     profile: Option<String>,
     should_capture_full_page: bool,
+    should_inline_screenshot: bool,
     blocked: Vec<BlockedResource>,
     captures: Vec<String>,
 }
@@ -282,6 +346,7 @@ struct Progress {
 struct StepAnswer {
     final_address: WebAddress,
     status: u16,
+    metadata: Option<PageMetadata>,
     content: ReadContentDto,
     is_sufficient: bool,
 }
@@ -302,14 +367,17 @@ impl ParsedRead {
             || self.profile.is_some()
     }
 
-    fn shown_headers(&self, received: &[(String, String)]) -> Vec<(String, String)> {
+    fn shown_headers(&self, received: &[(String, String)]) -> Vec<HeaderDto> {
         received
             .iter()
             .map(|(name, value)| {
                 let is_secret =
                     name.eq_ignore_ascii_case("set-cookie") && self.carries_credentials();
                 let shown = if is_secret { "[redacted]" } else { value };
-                (name.clone(), shown.to_owned())
+                HeaderDto {
+                    name: name.to_ascii_lowercase(),
+                    value: shown.to_owned(),
+                }
             })
             .collect()
     }
@@ -327,6 +395,7 @@ impl ParsedRead {
             "extract": self.extraction.fields.as_ref().map(FieldRules::canonical),
             "robots": self.robots == RobotsRule::Obey,
             "max_chars": self.max_chars,
+            "offset": self.offset,
             "page": self.needs.needs_a_page(),
             "wait_for": self.wait_for,
             "viewport": [self.viewport.width, self.viewport.height],
@@ -357,7 +426,9 @@ impl ReadPage {
             request_hash: request_hash.clone(),
         };
         if let Some(hash) = &request_hash
-            && let Some(served) = self.serve_from_cache(&intent, hash, read.max_age).await?
+            && let Some(served) = self
+                .serve_from_cache(&intent, hash, read.max_age, read.should_inline_screenshot)
+                .await?
         {
             return Ok(served);
         }
@@ -393,7 +464,7 @@ impl ReadPage {
             elapsed_ms,
             trace: progress.trace,
         };
-        let Some((step, answer)) = progress.answer else {
+        let Some((step, mut answer)) = progress.answer else {
             let failure = progress.failure.unwrap_or_else(|| {
                 ReadFailure::new(FailureCode::Unreachable, "no step could answer")
             });
@@ -402,6 +473,11 @@ impl ReadPage {
             self.deps.records.save(&mut record).await?;
             return Ok(ReadDto::new(&record, None));
         };
+        answer.content.metadata = answer.metadata.take().map(MetadataDto::from);
+        let inlined = answer
+            .content
+            .inlined_screenshot()
+            .filter(|_| read.should_inline_screenshot);
         let body = serde_json::to_vec(&answer.content)
             .map_err(|_| DomainError::unavailable("the read content could not be stored"))?;
         let bytes = body.len() as u64;
@@ -420,7 +496,7 @@ impl ReadPage {
             &*self.deps.clock,
         )?;
         self.deps.records.save(&mut record).await?;
-        Ok(ReadDto::new(&record, Some(answer.content)))
+        Ok(ReadDto::new(&record, Some(answer.content)).inlining_the_screenshot(inlined))
     }
 
     fn parse(&self, command: ReadPageCommand) -> Result<ParsedRead> {
@@ -550,11 +626,13 @@ impl ReadPage {
                 .max_chars
                 .unwrap_or(self.deps.settings.max_part_chars)
                 .min(self.deps.settings.max_part_chars),
+            offset: command.offset,
             wait_for: command.wait_for,
             actions: command.actions,
             viewport: command.viewport.unwrap_or(Viewport::DESKTOP),
             profile: command.profile,
             should_capture_full_page: command.should_capture_full_page,
+            should_inline_screenshot: command.should_inline_screenshot,
             blocked: command.blocked,
             captures: command.captures,
             caller,
@@ -566,6 +644,7 @@ impl ReadPage {
         intent: &ReadIntent,
         hash: &crate::reading::domain::RequestHash,
         max_age: Duration,
+        should_inline_screenshot: bool,
     ) -> Result<Option<ReadDto>> {
         let not_before = self.deps.clock.now()
             - chrono::TimeDelta::from_std(max_age).unwrap_or(chrono::TimeDelta::MAX);
@@ -588,7 +667,14 @@ impl ReadPage {
             &*self.deps.clock,
         )?;
         self.deps.records.save(&mut record).await?;
-        Ok(Some(ReadDto::new(&record, Some(content))))
+        let inlined = content
+            .inlined_screenshot()
+            .filter(|_| should_inline_screenshot);
+        Ok(Some(
+            ReadDto::new(&record, Some(content))
+                .served_from(&source)
+                .inlining_the_screenshot(inlined),
+        ))
     }
 
     async fn run_program(&self, read: &ParsedRead, program: &str, progress: &mut Progress) {
@@ -621,6 +707,7 @@ impl ReadPage {
                     StepAnswer {
                         final_address: read.address.clone(),
                         status: 200,
+                        metadata: None,
                         content: ReadContentDto {
                             program: Some(value),
                             ..ReadContentDto::default()
@@ -689,10 +776,8 @@ impl ReadPage {
                 StepAnswer {
                     final_address: read.address.clone(),
                     status: 200,
-                    content: ReadContentDto {
-                        metadata: Some(metadata),
-                        ..ReadContentDto::default()
-                    },
+                    metadata: Some(metadata),
+                    content: ReadContentDto::default(),
                     is_sufficient,
                 },
             ));
@@ -742,8 +827,7 @@ impl ReadPage {
         match outcome {
             Ok(mut answer) => {
                 if let Some(described) = progress.site_metadata.clone() {
-                    answer.content.metadata = answer
-                        .content
+                    answer.metadata = answer
                         .metadata
                         .take()
                         .map(|read| described.filled_from(read));
@@ -812,13 +896,13 @@ impl ReadPage {
         if !fetched.is_success() {
             return Err(ReadFailure::refused_with_status(fetched.status));
         }
-        let response = ResponseDto {
+        let response = HttpDto {
             status: fetched.status,
             final_url: fetched.final_address.as_str().to_owned(),
             headers: read.shown_headers(&fetched.headers),
             redirects: fetched.redirects,
             elapsed_ms: u64::try_from(fetched.elapsed.as_millis()).unwrap_or(u64::MAX),
-            is_truncated: fetched.is_truncated,
+            truncated: fetched.is_truncated,
         };
         let document = self.deps.decoder.decode(&fetched).await?;
         let extracted = self.extract(read, &document).await?;
@@ -871,13 +955,13 @@ impl ReadPage {
             kind: DocumentKind::Markup,
         };
         let extracted = self.extract(read, &document).await?;
-        let response = read.parts.contains(Part::Http).then(|| ResponseDto {
+        let response = read.parts.contains(Part::Http).then(|| HttpDto {
             status: rendered.status,
             final_url: rendered.final_address.as_str().to_owned(),
             headers: read.shown_headers(&rendered.headers),
             redirects: rendered.redirects,
             elapsed_ms: u64::try_from(rendered.elapsed.as_millis()).unwrap_or(u64::MAX),
-            is_truncated: false,
+            truncated: false,
         });
         let mut answer = self.answer(
             read,
@@ -889,10 +973,15 @@ impl ReadPage {
         answer.is_sufficient = true;
         answer.content.screenshot = rendered.screenshot.map(|image| ScreenshotDto {
             media_type: "image/png".to_owned(),
-            base64: STANDARD.encode(image),
+            bytes: 0,
+            url: String::new(),
+            base64: Some(STANDARD.encode(image)),
         });
-        answer.content.network = rendered.network;
-        answer.content.captured = rendered.captured;
+        let exchanges = |seen: Vec<_>| -> Vec<ExchangeDto> {
+            seen.into_iter().map(ExchangeDto::from).collect()
+        };
+        answer.content.network = rendered.network.map(exchanges);
+        answer.content.captured = rendered.captured.map(exchanges);
         answer.content.accessibility = rendered.accessibility;
         Ok(answer)
     }
@@ -914,33 +1003,48 @@ impl ReadPage {
         final_address: WebAddress,
         status: u16,
         extracted: ExtractedParts,
-        response: Option<ResponseDto>,
+        response: Option<HttpDto>,
     ) -> StepAnswer {
         let is_enough = is_sufficient(&read.parts, &extracted);
         let mut truncated = Vec::new();
-        let mut bounded = |name: &str, part: Option<String>| {
-            part.map(|text| {
-                if text.chars().count() <= read.max_chars {
+        let mut bounded = |part: WantedPart, whole: Option<String>| {
+            whole.map(|text| {
+                let total_chars = text.chars().count();
+                if read.offset == 0 && total_chars <= read.max_chars {
                     return text;
                 }
-                truncated.push(name.to_owned());
-                text.chars().take(read.max_chars).collect()
+                let piece: String = text
+                    .chars()
+                    .skip(read.offset)
+                    .take(read.max_chars)
+                    .collect();
+                truncated.push(TruncatedPartDto {
+                    part,
+                    total_chars,
+                    offset: read.offset.min(total_chars),
+                    returned_chars: piece.chars().count(),
+                });
+                piece
             })
         };
-        let text = bounded("text", extracted.text);
-        let markdown = bounded("markdown", extracted.markdown);
-        let html = bounded("html", extracted.html);
+        let text = bounded(WantedPart::Text, extracted.text);
+        let markdown = bounded(WantedPart::Markdown, extracted.markdown);
+        let html = bounded(WantedPart::Html, extracted.html);
         StepAnswer {
             final_address,
             status,
+            metadata: extracted.metadata,
             content: ReadContentDto {
-                metadata: extracted.metadata,
                 text,
                 markdown,
                 html,
-                links: extracted.links,
-                data: extracted.data,
-                assets: extracted.assets,
+                links: extracted
+                    .links
+                    .map(|links| links.into_iter().map(LinkDto::from).collect()),
+                data: extracted.data.map(DataDto::from),
+                assets: extracted
+                    .assets
+                    .map(|assets| assets.into_iter().map(AssetDto::from).collect()),
                 matches: extracted.matches,
                 fields: extracted.fields,
                 http: response.filter(|_| read.parts.contains(Part::Http)),

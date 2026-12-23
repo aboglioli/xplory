@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::access::contract::{Caller, Cost};
+use crate::kernel::RetryAdvice;
 
 use super::program::ProgramSource;
 
@@ -117,6 +118,13 @@ impl ScriptFailure {
 }
 
 impl ScriptFailureKind {
+    pub fn retry(&self) -> RetryAdvice {
+        match self {
+            Self::Runtime => RetryAdvice::Later,
+            _ => RetryAdvice::WithChanges,
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Syntax => "syntax_error",

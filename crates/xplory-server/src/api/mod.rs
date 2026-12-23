@@ -105,6 +105,7 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
         .route("/reads", get(reads::list_reads))
         .route("/batch", post(reads::read_pages))
         .route("/reads/{id}", get(reads::get_read))
+        .route("/reads/{id}/screenshot", get(reads::get_screenshot))
         .route("/search", post(search::search_web))
         .route("/run", post(scripts::run_script))
         .route("/api", get(scripts::script_api))

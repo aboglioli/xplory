@@ -259,6 +259,7 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         max_age_seconds: None,
         max_cost: None,
         max_chars: None,
+        offset: 0,
         extract: None,
         needs_a_page: false,
         wait_for: None,
@@ -266,6 +267,7 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         viewport: None,
         profile: None,
         should_capture_full_page: false,
+        should_inline_screenshot: false,
         blocked: Vec::new(),
         captures: Vec::new(),
     }
@@ -290,13 +292,12 @@ async fn a_readable_page_is_answered_over_http_and_recorded() {
     assert!(content.markdown.unwrap().starts_with("# An article"));
     assert!(content.text.is_none());
     let response = content.http.unwrap();
-    assert!(
-        response
-            .headers
-            .contains(&("set-cookie".to_owned(), "session=secret".to_owned()))
-    );
+    assert!(response.headers.contains(&HeaderDto {
+        name: "set-cookie".to_owned(),
+        value: "session=secret".to_owned()
+    }));
     assert_eq!(read.trace.len(), 1);
-    assert_eq!(read.trace[0].outcome, "answered");
+    assert_eq!(read.trace[0].outcome, StepOutcomeDto::Answered);
     assert_eq!(fixture.events.topics(), vec!["read.resolved"]);
     assert_eq!(fixture.bodies.len(), 1);
     assert!(fixture.renderer.requests.lock().unwrap().is_empty());
@@ -330,12 +331,11 @@ async fn a_page_that_needs_scripts_escalates_to_the_browser() {
     assert_eq!(read.via.as_deref(), Some("browser:scripted"));
     assert_eq!(read.cost, 6);
     assert!(read.content.unwrap().markdown.unwrap().contains("Rendered"));
-    let outcomes: Vec<&str> = read
-        .trace
-        .iter()
-        .map(|step| step.outcome.as_str())
-        .collect();
-    assert_eq!(outcomes, ["insufficient", "answered"]);
+    let outcomes: Vec<StepOutcomeDto> = read.trace.iter().map(|step| step.outcome).collect();
+    assert_eq!(
+        outcomes,
+        [StepOutcomeDto::Insufficient, StepOutcomeDto::Answered]
+    );
 }
 
 #[tokio::test]
@@ -349,7 +349,7 @@ async fn without_a_browser_the_thin_answer_is_returned_as_it_is() {
         .unwrap();
     assert!(read.ok);
     assert_eq!(read.via.as_deref(), Some("fetch"));
-    assert_eq!(read.trace[0].outcome, "insufficient");
+    assert_eq!(read.trace[0].outcome, StepOutcomeDto::Insufficient);
 }
 
 #[tokio::test]
@@ -365,7 +365,7 @@ async fn a_budget_too_small_for_the_browser_keeps_the_http_answer() {
         .unwrap();
     assert_eq!(read.via.as_deref(), Some("fetch"));
     assert_eq!(read.cost, 1);
-    assert_eq!(read.trace[1].outcome, "skipped");
+    assert_eq!(read.trace[1].outcome, StepOutcomeDto::Skipped);
     let mut too_small = command(&["screenshot"], "auto");
     too_small.max_cost = Some(3);
     let refused = fixture
@@ -375,7 +375,10 @@ async fn a_budget_too_small_for_the_browser_keeps_the_http_answer() {
         .await
         .unwrap();
     assert!(!refused.ok);
-    assert_eq!(refused.failure.unwrap().code, "budget_exceeded");
+    assert_eq!(
+        refused.failure.unwrap().code,
+        FailureCodeDto::BudgetExceeded
+    );
 }
 
 #[tokio::test]
@@ -388,7 +391,7 @@ async fn an_http_error_falls_through_to_the_browser() {
         .await
         .unwrap();
     assert_eq!(read.via.as_deref(), Some("browser:scripted"));
-    assert_eq!(read.trace[0].outcome, "failed");
+    assert_eq!(read.trace[0].outcome, StepOutcomeDto::Failed);
 }
 
 #[tokio::test]
@@ -407,7 +410,7 @@ async fn a_blocked_address_fails_at_once_and_is_recorded() {
         .await
         .unwrap();
     assert!(!read.ok);
-    assert_eq!(read.failure.unwrap().code, "blocked_address");
+    assert_eq!(read.failure.unwrap().code, FailureCodeDto::BlockedAddress);
     assert!(read.content.is_none());
     assert!(fixture.renderer.requests.lock().unwrap().is_empty());
     assert_eq!(fixture.events.topics(), vec!["read.failed"]);
@@ -430,7 +433,12 @@ async fn a_repeated_read_is_served_from_cache_until_it_ages() {
         .await
         .unwrap();
     assert!(second.cached);
-    assert_eq!(second.via.as_deref(), Some("cache"));
+    assert_eq!(second.via.as_deref(), Some("fetch"));
+    assert_eq!(second.cached_from.as_deref(), Some(first.id.as_str()));
+    assert_eq!(
+        second.cached_at.as_deref(),
+        Some(first.recorded_at.as_str())
+    );
     assert_eq!(second.cost, 0);
     assert_eq!(second.content, first.content);
     assert_ne!(second.id, first.id);
@@ -497,11 +505,10 @@ async fn a_read_with_credentials_is_never_cached_and_hides_the_cookies_it_receiv
         .unwrap();
     assert!(!second.cached);
     let response = first.content.unwrap().http.unwrap();
-    assert!(
-        response
-            .headers
-            .contains(&("set-cookie".to_owned(), "[redacted]".to_owned()))
-    );
+    assert!(response.headers.contains(&HeaderDto {
+        name: "set-cookie".to_owned(),
+        value: "[redacted]".to_owned()
+    }));
 }
 
 #[tokio::test]
@@ -584,8 +591,29 @@ async fn long_parts_are_cut_and_named_as_truncated() {
         .unwrap()
         .content
         .unwrap();
-    assert_eq!(content.text.unwrap().chars().count(), 40);
-    assert_eq!(content.truncated, vec!["text", "markdown"]);
+    let text = content.text.unwrap();
+    assert_eq!(text.chars().count(), 40);
+    let cut: Vec<WantedPart> = content.truncated.iter().map(|part| part.part).collect();
+    assert_eq!(cut, [WantedPart::Text, WantedPart::Markdown]);
+    assert_eq!(content.truncated[0].offset, 0);
+    assert_eq!(content.truncated[0].returned_chars, 40);
+    let total_chars = content.truncated[0].total_chars;
+    assert!(total_chars > 40);
+
+    let mut rest = command(&["text"], "fetch");
+    rest.max_chars = Some(40);
+    rest.offset = 40;
+    let next = fixture
+        .application
+        .read_page
+        .execute(rest)
+        .await
+        .unwrap()
+        .content
+        .unwrap();
+    assert_ne!(next.text.unwrap(), text);
+    assert_eq!(next.truncated[0].offset, 40);
+    assert_eq!(next.truncated[0].total_chars, total_chars);
 }
 
 #[tokio::test]
@@ -594,8 +622,39 @@ async fn a_screenshot_comes_from_the_browser_with_the_requested_options() {
     let mut shot = command(&["screenshot", "text"], "auto");
     shot.wait_for = Some("main".to_owned());
     shot.should_capture_full_page = true;
-    let read = fixture.application.read_page.execute(shot).await.unwrap();
-    assert_eq!(read.content.unwrap().screenshot.unwrap().base64, "cG5n");
+    let read = fixture
+        .application
+        .read_page
+        .execute(shot.clone())
+        .await
+        .unwrap();
+    let screenshot = read.content.unwrap().screenshot.unwrap();
+    assert_eq!(screenshot.base64, None);
+    assert_eq!(screenshot.bytes, 3);
+    assert_eq!(screenshot.url, format!("/v1/reads/{}/screenshot", read.id));
+    let image = fixture
+        .application
+        .get_screenshot
+        .execute(GetScreenshotQuery {
+            caller: shot.caller.clone(),
+            read_id: read.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(image.media_type, "image/png");
+    assert_eq!(image.bytes, b"png");
+    shot.should_inline_screenshot = true;
+    let inlined = fixture.application.read_page.execute(shot).await.unwrap();
+    assert_eq!(
+        inlined
+            .content
+            .unwrap()
+            .screenshot
+            .unwrap()
+            .base64
+            .as_deref(),
+        Some("cG5n")
+    );
     let requests = fixture.renderer.requests.lock().unwrap();
     assert!(requests[0].should_capture_screenshot && requests[0].should_capture_full_page);
     assert_eq!(requests[0].wait_for.as_deref(), Some("main"));
@@ -640,7 +699,7 @@ async fn history_shows_a_key_only_its_own_reads() {
     let listed = |caller: Caller, every: bool| {
         fixture.application.list_reads.execute(ListReadsQuery {
             caller,
-            before: None,
+            cursor: None,
             limit: None,
             should_include_every_key: every,
         })
@@ -649,10 +708,17 @@ async fn history_shows_a_key_only_its_own_reads() {
         listed(caller(&[Capability::Read]), false)
             .await
             .unwrap()
+            .items
             .len(),
         1
     );
-    assert!(listed(stranger.clone(), false).await.unwrap().is_empty());
+    assert!(
+        listed(stranger.clone(), false)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
     assert_eq!(
         listed(stranger, true).await.unwrap_err().code(),
         ErrorCode::Forbidden
@@ -661,6 +727,7 @@ async fn history_shows_a_key_only_its_own_reads() {
         listed(Caller::trusted("operator"), true)
             .await
             .unwrap()
+            .items
             .len(),
         1
     );
@@ -684,19 +751,22 @@ async fn expired_reads_lose_their_record_and_their_stored_content() {
         .list_reads
         .execute(ListReadsQuery {
             caller: caller(&[Capability::Read]),
-            before: None,
+            cursor: None,
             limit: None,
             should_include_every_key: false,
         })
         .await
         .unwrap();
-    assert!(listed.is_empty());
+    assert!(listed.items.is_empty());
 }
 
 fn steps(read: &ReadDto) -> Vec<(String, String)> {
     read.trace
         .iter()
-        .map(|step| (step.step.clone(), step.outcome.clone()))
+        .map(|step| {
+            let outcome = serde_json::to_value(step.outcome).unwrap();
+            (step.step.clone(), outcome.as_str().unwrap().to_owned())
+        })
         .collect()
 }
 
@@ -716,7 +786,7 @@ async fn a_page_that_does_not_exist_fails_without_trying_the_browser() {
             .unwrap();
         assert!(!read.ok, "{status}");
         let failure = read.failure.clone().unwrap();
-        assert_eq!(failure.code, "http_error");
+        assert_eq!(failure.code, FailureCodeDto::HttpError);
         assert_eq!(failure.detail, format!("the server answered {status}"));
         assert_eq!(read.cost, 1);
         assert_eq!(steps(&read), [pair("fetch", "failed")]);
@@ -757,26 +827,23 @@ async fn the_browser_reports_the_response_it_received_and_hides_cookies_of_a_cre
         .unwrap();
     let response = open.content.unwrap().http.unwrap();
     assert_eq!((response.status, response.redirects), (200, 1));
-    assert!(
-        response
-            .headers
-            .contains(&("set-cookie".to_owned(), "sid=1".to_owned()))
-    );
+    assert!(response.headers.contains(&HeaderDto {
+        name: "set-cookie".to_owned(),
+        value: "sid=1".to_owned()
+    }));
 
     let mut signed = command(&["http"], "browser");
     signed.cookies = vec![("session".to_owned(), "abc".to_owned())];
     let hidden = fixture.application.read_page.execute(signed).await.unwrap();
     let response = hidden.content.unwrap().http.unwrap();
-    assert!(
-        response
-            .headers
-            .contains(&("set-cookie".to_owned(), "[redacted]".to_owned()))
-    );
-    assert!(
-        response
-            .headers
-            .contains(&("content-type".to_owned(), "text/html".to_owned()))
-    );
+    assert!(response.headers.contains(&HeaderDto {
+        name: "set-cookie".to_owned(),
+        value: "[redacted]".to_owned()
+    }));
+    assert!(response.headers.contains(&HeaderDto {
+        name: "content-type".to_owned(),
+        value: "text/html".to_owned()
+    }));
 }
 
 #[tokio::test]
@@ -796,7 +863,7 @@ async fn an_error_page_in_the_browser_is_a_failure_not_content() {
     assert!(!read.ok);
     assert!(read.content.is_none());
     let failure = read.failure.clone().unwrap();
-    assert_eq!(failure.code, "http_error");
+    assert_eq!(failure.code, FailureCodeDto::HttpError);
     assert_eq!(failure.detail, "the server answered 429");
     assert_eq!(
         steps(&read),
@@ -829,7 +896,10 @@ async fn a_document_that_is_not_a_page_fails_without_trying_the_browser() {
         .await
         .unwrap();
     assert!(!read.ok);
-    assert_eq!(read.failure.unwrap().code, "unsupported_content");
+    assert_eq!(
+        read.failure.unwrap().code,
+        FailureCodeDto::UnsupportedContent
+    );
     assert_eq!(read.cost, 1);
     assert!(fixture.renderer.requests.lock().unwrap().is_empty());
 }
@@ -869,10 +939,7 @@ async fn a_site_that_describes_the_address_answers_metadata_without_loading_the_
     assert_eq!(steps(&read), [pair("site:describing", "answered")]);
     let metadata = read.content.unwrap().metadata.unwrap();
     assert_eq!(metadata.title.unwrap().value, "A video");
-    assert_eq!(
-        metadata.author.unwrap().source,
-        MetadataSource::site_resolver("describing")
-    );
+    assert_eq!(metadata.author.unwrap().source, "site_resolver:describing");
     assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
     assert_eq!(*site.asked.lock().unwrap(), 1);
 }
@@ -1194,5 +1261,5 @@ async fn a_rendered_page_larger_than_the_limit_is_refused() {
     let mut small = command(&["markdown"], "browser");
     small.max_bytes = Some(20);
     let read = fixture.application.read_page.execute(small).await.unwrap();
-    assert_eq!(read.failure.unwrap().code, "too_large");
+    assert_eq!(read.failure.unwrap().code, FailureCodeDto::TooLarge);
 }

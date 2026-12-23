@@ -7,7 +7,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use tracing_subscriber::EnvFilter;
 use xplory::Xplory;
 use xplory::access::application::{IssueKeyCommand, RevokeKeyCommand};
-use xplory::access::contract::{Caller, Cost};
+use xplory::access::contract::{Caller, Capability, Cost};
 use xplory::browsing::application::ImportProfileCommand;
 use xplory::postgres::PostgresDatabase;
 
@@ -172,7 +172,10 @@ async fn key(command: KeyCommand, config: &Config) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
             println!("id: {}", issued.key.id);
             println!("name: {}", issued.key.name);
-            println!("capabilities: {}", issued.key.capabilities.join(", "));
+            println!(
+                "capabilities: {}",
+                named(&issued.key.capabilities).join(", ")
+            );
             println!("token: {}", issued.token);
             eprintln!("Keep the token now: it is stored only as a hash and cannot be shown again.");
         }
@@ -194,7 +197,7 @@ async fn key(command: KeyCommand, config: &Config) -> Result<(), String> {
                     key.id,
                     key.name,
                     key.prefix,
-                    key.capabilities.join(","),
+                    named(&key.capabilities).join(","),
                     state
                 );
             }
@@ -300,4 +303,8 @@ fn check(config: &Config) -> Result<(), String> {
         }
     );
     Ok(())
+}
+
+fn named(capabilities: &[Capability]) -> Vec<&'static str> {
+    capabilities.iter().map(Capability::as_str).collect()
 }

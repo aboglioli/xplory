@@ -4,14 +4,14 @@ use eventuary::{AggregateVersion, Changes, EventCollector, OrganizationId};
 use xplory_address::WebAddress;
 
 use crate::access::contract::{Cost, KeyId};
-use crate::kernel::{Clock, DomainError, IdGenerator, Result};
+use crate::kernel::{Clock, DomainError, IdGenerator, Result, RetryAdvice};
 use crate::reading::contract::{
     ReadFailed, ReadId, ReadResolved, ReadServedFromCache, TraceStepPayload,
 };
 
 use super::body_store::BodyDigest;
 use super::read_failure::ReadFailure;
-use super::read_plan::{ReadVia, ReadWay};
+use super::read_plan::{ReadStep, ReadVia, ReadWay};
 use super::requested_parts::RequestedParts;
 
 #[async_trait]
@@ -344,6 +344,18 @@ impl ReadRecord {
             | ReadOutcome::ServedFromCache { content, .. } => Some(content),
             ReadOutcome::Failed(_) => None,
         }
+    }
+
+    pub fn retry(&self) -> Option<RetryAdvice> {
+        let ReadOutcome::Failed(failure) = &self.outcome else {
+            return None;
+        };
+        let has_tried_a_browser = self
+            .effort
+            .trace
+            .iter()
+            .any(|step| step.step.starts_with(ReadStep::Browser.as_str()));
+        Some(failure.retry(has_tried_a_browser))
     }
 
     pub fn is_readable_by(&self, key_id: KeyId, is_admin: bool) -> bool {

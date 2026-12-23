@@ -20,14 +20,33 @@ pub struct SearchWebCommand {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SearchWebRequest {
+    /// What to look for, in plain words.
     pub query: String,
+    /// How many results, at most.
+    #[serde(default)]
     pub limit: Option<usize>,
+    /// BCP 47, such as `en` or `es-AR`.
+    #[serde(default)]
     pub language: Option<String>,
-    pub freshness: Option<String>,
+    /// Only results published within this long.
+    #[serde(default)]
+    pub freshness: Option<FreshnessDto>,
+    /// Only results from this host, such as `example.com`.
+    #[serde(default)]
     pub site: Option<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshnessDto {
+    Day,
+    Week,
+    Month,
+    Year,
 }
 
 impl SearchWebRequest {
@@ -37,7 +56,15 @@ impl SearchWebRequest {
             query: self.query,
             limit: self.limit,
             language: self.language,
-            freshness: self.freshness,
+            freshness: self.freshness.map(|freshness| {
+                match freshness {
+                    FreshnessDto::Day => "day",
+                    FreshnessDto::Week => "week",
+                    FreshnessDto::Month => "month",
+                    FreshnessDto::Year => "year",
+                }
+                .to_owned()
+            }),
             site: self.site,
         }
     }
@@ -47,6 +74,8 @@ impl SearchWebRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchDto {
     pub query: String,
+    /// The search engine that answered.
+    #[cfg_attr(feature = "openapi", schema(example = "searxng"))]
     pub provider: String,
     pub cost: u64,
     pub results: Vec<SearchResultDto>,
@@ -58,6 +87,7 @@ pub struct SearchResultDto {
     pub url: String,
     pub title: String,
     pub snippet: String,
+    /// The engine behind the provider that found it, when the provider says.
     pub source: Option<String>,
     pub published_at: Option<String>,
 }

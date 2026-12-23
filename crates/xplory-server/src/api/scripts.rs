@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use utoipa::ToSchema;
 use xplory::access::contract::Caller;
+use xplory::kernel::Listed;
 use xplory::scripting::application::{
     ProgramDto, RunScriptCommand, SCRIPT_API, SaveProgramCommand,
 };
@@ -22,15 +23,20 @@ pub(crate) struct RunRequest {
     source: Option<String>,
     /// The name of a stored program, instead of `source`.
     program: Option<String>,
-    /// Passed to the function as its second argument.
+    /// Any JSON, passed to the function as its second argument.
+    #[schema(value_type = Object)]
     input: Value,
+    /// How long the run may take, up to what this server allows.
     timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Default, Deserialize, ToSchema)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SaveProgramRequest {
+    /// What the program is for, shown in lists.
+    #[serde(default)]
     description: String,
+    /// One function: `async (xplory, input) => value`. TypeScript types are allowed.
     source: String,
 }
 
@@ -83,7 +89,7 @@ pub(crate) async fn script_api() -> Response {
     get,
     path = "/v1/programs",
     tag = "scripts",
-    responses((status = 200, description = "Stored programs, without their source", body = [ProgramDto])),
+    responses((status = 200, description = "Stored programs, without their source", body = Listed<ProgramDto>)),
     security(("key" = []))
 )]
 pub(crate) async fn list_programs(
@@ -91,7 +97,7 @@ pub(crate) async fn list_programs(
     Extension(caller): Extension<Caller>,
 ) -> ApiResult<Response> {
     let programs = state.xplory.scripting.list_programs.execute(caller).await?;
-    Ok(charged(StatusCode::OK, &programs, 0))
+    Ok(charged(StatusCode::OK, &Listed::whole(programs), 0))
 }
 
 #[utoipa::path(

@@ -2,9 +2,9 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::access::contract::{Caller, Capability};
-use crate::kernel::{DomainError, Result};
+use crate::kernel::{DomainError, Listed, Result};
 use crate::reading::contract::ReadId;
-use crate::reading::domain::{BodyStore, ReadRecordQuery, ReadRecordRepository};
+use crate::reading::domain::{BodyStore, ReadOutcome, ReadRecordQuery, ReadRecordRepository};
 
 use super::read_dto::{ReadContentDto, ReadDto};
 
@@ -17,7 +17,7 @@ pub struct GetReadQuery {
 #[derive(Debug, Clone)]
 pub struct ListReadsQuery {
     pub caller: Caller,
-    pub before: Option<String>,
+    pub cursor: Option<String>,
     pub limit: Option<usize>,
     pub should_include_every_key: bool,
 }
@@ -57,7 +57,14 @@ impl GetRead {
                 .and_then(|body| serde_json::from_slice::<ReadContentDto>(&body).ok()),
             None => None,
         };
-        Ok(ReadDto::new(&record, content))
+        let read = ReadDto::new(&record, content);
+        let ReadOutcome::ServedFromCache { source, .. } = record.outcome() else {
+            return Ok(read);
+        };
+        Ok(match self.records.find(source).await? {
+            Some(source) => read.served_from(&source),
+            None => read,
+        })
     }
 }
 
@@ -66,17 +73,18 @@ impl ListReads {
         Self { records, page_size }
     }
 
-    pub async fn execute(&self, query: ListReadsQuery) -> Result<Vec<ReadDto>> {
+    pub async fn execute(&self, query: ListReadsQuery) -> Result<Listed<ReadDto>> {
         query.caller.require(Capability::Read)?;
         if query.should_include_every_key {
             query.caller.require(Capability::Admin)?;
         }
+        let limit = query.limit.unwrap_or(self.page_size).clamp(1, 200);
         let before = query
-            .before
+            .cursor
             .as_deref()
             .map(|text| {
                 ReadId::from_str(text)
-                    .map_err(|_| DomainError::validation("before", "is not a read id"))
+                    .map_err(|_| DomainError::validation("cursor", "is not a cursor of this list"))
             })
             .transpose()?;
         let records = self
@@ -84,12 +92,18 @@ impl ListReads {
             .search(&ReadRecordQuery {
                 key_id: (!query.should_include_every_key).then(|| query.caller.key_id()),
                 before,
-                limit: query.limit.unwrap_or(self.page_size).clamp(1, 200),
+                limit,
             })
             .await?;
-        Ok(records
-            .iter()
-            .map(|record| ReadDto::new(record, None))
-            .collect())
+        let next_cursor = (records.len() == limit)
+            .then(|| records.last().map(|record| record.id().to_string()))
+            .flatten();
+        Ok(Listed::page(
+            records
+                .iter()
+                .map(|record| ReadDto::new(record, None))
+                .collect(),
+            next_cursor,
+        ))
     }
 }

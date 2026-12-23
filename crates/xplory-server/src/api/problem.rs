@@ -8,27 +8,40 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use utoipa::ToSchema;
-use xplory::kernel::DomainError;
+use xplory::kernel::{DomainError, RetryAdvice};
+use xplory::reading::application::{FailureCodeDto, FailureDto};
 
 const TYPE_BASE: &str = "https://github.com/aboglioli/xplory/blob/main/README.md#errors";
 
 #[derive(Debug)]
 pub(crate) struct Problem(pub(crate) DomainError);
 
+/// A request this server did not carry out, as RFC 9457 problem details. `code`, `detail` and
+/// `retry` mean the same as in the `failure` of an answer.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ProblemBody {
+    /// A URI that names the kind of problem.
     #[serde(rename = "type")]
     kind: String,
     title: String,
+    /// The HTTP status of this answer.
     status: u16,
+    /// One sentence for a person.
     detail: String,
-    code: String,
+    code: FailureCodeDto,
+    /// What to do next.
+    retry: RetryAdvice,
+    /// How long to wait before trying again; also sent as `Retry-After`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u64>,
+    /// The fields of the request that are not valid.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     errors: Vec<FieldError>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct FieldError {
+    /// The name of the field, with dots for nesting: `select.extract`.
     field: String,
     message: String,
 }
@@ -62,6 +75,7 @@ impl Problem {
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
         let status = self.status();
+        let failure = FailureDto::of(&self.0);
         let code = self.0.code().as_str();
         let errors = match &self.0 {
             DomainError::Validation { field, message } => vec![FieldError {
@@ -74,8 +88,10 @@ impl IntoResponse for Problem {
             kind: format!("{TYPE_BASE}-{code}"),
             title: status.canonical_reason().unwrap_or("Error").to_owned(),
             status: status.as_u16(),
-            detail: self.0.to_string(),
-            code: code.to_owned(),
+            detail: failure.detail,
+            code: failure.code,
+            retry: failure.retry,
+            retry_after_seconds: failure.retry_after_seconds,
             errors,
         };
         let mut response = (status, Json(body)).into_response();

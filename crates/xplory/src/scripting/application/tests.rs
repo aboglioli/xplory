@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::access::contract::{Caller, Capability, Cost, KeyId};
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
-use crate::scripting::contract::{RunProgramCommand, ScriptingFacade};
+use crate::scripting::contract::{RunFailureCode, RunProgramCommand, ScriptingFacade};
 use crate::scripting::domain::{
     ProgramHost, ProgramHostProvider, ProgramSource, RunnableSource, ScriptFailure,
     ScriptFailureKind, ScriptOutcome, ScriptRun, ScriptRuntime, SourceTranslator,
@@ -184,7 +184,10 @@ async fn a_failing_script_is_an_answer_and_a_refused_one_is_an_error() {
         .await
         .unwrap();
     assert!(!thrown.ok);
-    assert_eq!(thrown.failure.as_ref().unwrap().code, "script_threw");
+    assert_eq!(
+        thrown.failure.as_ref().unwrap().code,
+        RunFailureCode::ScriptThrew
+    );
     assert_eq!(thrown.logs, vec!["before".to_owned()]);
     assert_eq!(thrown.cost, 8);
     let broken = fixture
@@ -193,7 +196,7 @@ async fn a_failing_script_is_an_answer_and_a_refused_one_is_an_error() {
         .execute(inline(runner.clone(), "broken"))
         .await
         .unwrap();
-    assert_eq!(broken.failure.unwrap().code, "syntax_error");
+    assert_eq!(broken.failure.unwrap().code, RunFailureCode::SyntaxError);
     assert_eq!(broken.cost, 1);
     let code = |outcome: crate::kernel::Result<_>| {
         outcome

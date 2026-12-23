@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use super::retry_advice::RetryAdvice;
+
 pub type Result<T> = StdResult<T, DomainError>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -85,6 +87,25 @@ impl DomainError {
             Self::Unauthorized(_) => ErrorCode::Unauthorized,
             Self::Limited { .. } => ErrorCode::Limited,
             Self::Unavailable(_) => ErrorCode::Unavailable,
+        }
+    }
+}
+
+impl DomainError {
+    pub fn retry(&self) -> RetryAdvice {
+        match self {
+            Self::Validation { .. } | Self::Conflict(_) => RetryAdvice::WithChanges,
+            Self::Limited { .. } | Self::Unavailable(_) => RetryAdvice::Later,
+            Self::NotFound { .. } | Self::Forbidden(_) | Self::Unauthorized(_) => {
+                RetryAdvice::Never
+            }
+        }
+    }
+
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Limited { retry_after, .. } => Some(*retry_after),
+            _ => None,
         }
     }
 }

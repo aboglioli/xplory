@@ -126,8 +126,8 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
         .json()
         .await
         .unwrap();
-    assert_eq!(history.as_array().unwrap().len(), 1);
-    assert_eq!(history[0]["ok"], false);
+    assert_eq!(history["items"].as_array().unwrap().len(), 1);
+    assert_eq!(history["items"][0]["ok"], false);
 
     assert!(run(url, &["key", "revoke", &id]).status.success());
     let revoked = client

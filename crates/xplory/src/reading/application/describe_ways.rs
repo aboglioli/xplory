@@ -5,18 +5,21 @@ use serde::Serialize;
 use crate::reading::domain::{ALL_PARTS, PageRenderer, ReadStep, ReadWay, SiteMetadataResolver};
 
 use super::ReadSettings;
+use super::read_dto::WantedPart;
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One way this server can read a page, and what it supports.
 pub struct ReadWayDto {
     /// The way as answers name it in `via` and `trace`.
     pub way: String,
     /// What to send in `via` to force it. Without it, only `auto` uses this way.
     pub via: Option<String>,
+    /// Whether this server can use it now.
     pub available: bool,
     pub cost: u64,
     /// The `want` parts this way can answer.
-    pub answers: Vec<String>,
+    pub answers: Vec<WantedPart>,
     /// Whether `request.headers` and `request.cookies` reach the site this way.
     pub sends_request_options: bool,
     /// Whether the `page` group works this way.
@@ -73,7 +76,7 @@ impl DescribeWays {
             answers: ALL_PARTS
                 .into_iter()
                 .filter(|part| step.answers(*part))
-                .map(|part| part.as_str().to_owned())
+                .map(WantedPart::from)
                 .collect(),
             sends_request_options: step.can_be_forced(),
             drives_a_page: step.drives_a_page(),

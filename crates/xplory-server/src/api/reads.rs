@@ -1,12 +1,15 @@
 use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use utoipa::IntoParams;
 use xplory::access::contract::Caller;
+use xplory::kernel::Listed;
 use xplory::reading::application::{
-    GetReadQuery, ListReadsQuery, ReadBatchDto, ReadDto, ReadPageRequest, ReadPagesRequest,
+    GetReadQuery, GetScreenshotQuery, ListReadsQuery, ReadBatchDto, ReadDto, ReadPageRequest,
+    ReadPagesRequest,
 };
 
 use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};
@@ -15,8 +18,9 @@ use super::{ApiResult, ApiState, charged};
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ListReadsParams {
-    /// Only reads recorded before this RFC 3339 instant.
-    before: Option<String>,
+    /// The `next_cursor` of the page before this one.
+    cursor: Option<String>,
+    /// Between 1 and 200.
     limit: Option<usize>,
     /// Reads of every key; needs the admin capability.
     all: bool,
@@ -82,7 +86,7 @@ pub(crate) async fn read_pages(
     path = "/v1/reads",
     tag = "read",
     params(ListReadsParams),
-    responses((status = 200, description = "Past reads, newest first, without their content", body = [ReadDto]), (status = 401, body = ProblemBody)),
+    responses((status = 200, description = "Past reads, newest first, without their content", body = Listed<ReadDto>), (status = 401, body = ProblemBody)),
     security(("key" = []))
 )]
 pub(crate) async fn list_reads(
@@ -96,7 +100,7 @@ pub(crate) async fn list_reads(
         .list_reads
         .execute(ListReadsQuery {
             caller,
-            before: params.before,
+            cursor: params.cursor,
             limit: params.limit,
             should_include_every_key: params.all,
         })
@@ -124,4 +128,29 @@ pub(crate) async fn get_read(
         .execute(GetReadQuery { caller, read_id })
         .await?;
     Ok(charged(StatusCode::OK, &read, 0))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/reads/{id}/screenshot",
+    tag = "read",
+    params(("id" = String, Path, description = "The id of a read that asked for `screenshot`")),
+    responses(
+        (status = 200, description = "The image", content_type = "image/png", body = Vec<u8>),
+        (status = 404, description = "No such read, or it has no screenshot", body = ProblemBody),
+    ),
+    security(("key" = []))
+)]
+pub(crate) async fn get_screenshot(
+    State(state): State<ApiState>,
+    Extension(caller): Extension<Caller>,
+    ApiPath(read_id): ApiPath<String>,
+) -> ApiResult<Response> {
+    let image = state
+        .xplory
+        .reading
+        .get_screenshot
+        .execute(GetScreenshotQuery { caller, read_id })
+        .await?;
+    Ok(([(CONTENT_TYPE, image.media_type)], image.bytes).into_response())
 }

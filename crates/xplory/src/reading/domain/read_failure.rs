@@ -2,6 +2,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::kernel::RetryAdvice;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureCode {
@@ -83,6 +85,31 @@ impl ReadFailure {
         }
     }
 
+    pub fn retry(&self, has_tried_a_browser: bool) -> RetryAdvice {
+        match self.code {
+            FailureCode::Timeout
+            | FailureCode::Unreachable
+            | FailureCode::RenderUnavailable
+            | FailureCode::ProfileBusy => RetryAdvice::Later,
+            FailureCode::TooLarge | FailureCode::InvalidSelection | FailureCode::BudgetExceeded => {
+                RetryAdvice::WithChanges
+            }
+            FailureCode::BlockedAddress
+            | FailureCode::RobotsDisallowed
+            | FailureCode::UnsupportedContent
+            | FailureCode::ProgramFailed => RetryAdvice::Never,
+            FailureCode::HttpError => match self.status {
+                Some(429 | 500..=599) => RetryAdvice::Later,
+                Some(status)
+                    if STATUSES_ANOTHER_WAY_MAY_PASS.contains(&status) && !has_tried_a_browser =>
+                {
+                    RetryAdvice::WithBrowser
+                }
+                _ => RetryAdvice::Never,
+            },
+        }
+    }
+
     pub fn code(&self) -> FailureCode {
         self.code
     }
@@ -121,6 +148,24 @@ mod tests {
         ] {
             assert!(ReadFailure::new(code, "no").is_final(), "{code:?}");
         }
+    }
+
+    #[test]
+    fn the_advice_says_what_a_caller_can_do_next() {
+        let refused = ReadFailure::refused_with_status;
+        assert_eq!(refused(403).retry(false), RetryAdvice::WithBrowser);
+        assert_eq!(refused(403).retry(true), RetryAdvice::Never);
+        assert_eq!(refused(404).retry(false), RetryAdvice::Never);
+        for status in [429, 500, 503] {
+            assert_eq!(refused(status).retry(false), RetryAdvice::Later, "{status}");
+        }
+        let failed = |code| ReadFailure::new(code, "no").retry(false);
+        assert_eq!(failed(FailureCode::Timeout), RetryAdvice::Later);
+        assert_eq!(
+            failed(FailureCode::BudgetExceeded),
+            RetryAdvice::WithChanges
+        );
+        assert_eq!(failed(FailureCode::BlockedAddress), RetryAdvice::Never);
     }
 
     #[test]

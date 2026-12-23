@@ -51,7 +51,7 @@ impl ProgramReader for LocalProgramReader {
             (true, _) => Ok(run.value.unwrap_or(Value::Null)),
             (false, Some(failure)) => Err(ReadFailure::new(
                 FailureCode::ProgramFailed,
-                format!("{}: {}", failure.code, failure.detail),
+                format!("{}: {}", failure.code.as_str(), failure.detail),
             )),
             (false, None) => Err(ReadFailure::new(
                 FailureCode::ProgramFailed,

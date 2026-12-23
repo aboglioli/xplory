@@ -37,7 +37,7 @@ pub(crate) struct CapabilitiesDto {
     /// Who you are, as the key is named.
     caller: String,
     /// What your key may do.
-    capabilities: Vec<String>,
+    capabilities: Vec<Capability>,
     /// Every way this server can read a page, cheapest first: what each answers and which request groups it honours.
     ways: Vec<ReadWayDto>,
 }
@@ -53,6 +53,7 @@ pub(crate) struct CapabilitiesDto {
         reads::read_pages,
         reads::list_reads,
         reads::get_read,
+        reads::get_screenshot,
         search::search_web,
         scripts::run_script,
         scripts::script_api,
@@ -109,7 +110,7 @@ pub(crate) async fn capabilities(
         capabilities: CAPABILITIES
             .iter()
             .filter(|capability| caller.can(**capability))
-            .map(|capability| capability.as_str().to_owned())
+            .copied()
             .collect(),
         ways: state.xplory.reading.describe_ways.execute(),
     })

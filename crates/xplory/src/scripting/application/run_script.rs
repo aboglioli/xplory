@@ -6,10 +6,10 @@ use tokio::sync::Semaphore;
 
 use crate::access::contract::{Caller, Capability};
 use crate::kernel::{DomainError, Result};
-use crate::scripting::contract::{ProgramReferenceDto, RunDto, RunFailureDto};
+use crate::scripting::contract::{ProgramReferenceDto, RunDto, RunFailureCode, RunFailureDto};
 use crate::scripting::domain::{
     ProgramHostProvider, ProgramName, ProgramRepository, ProgramSource, ScriptFailure,
-    ScriptLimits, ScriptRun, ScriptRuntime, SourceTranslator,
+    ScriptFailureKind, ScriptLimits, ScriptRun, ScriptRuntime, SourceTranslator,
 };
 
 use super::scripting_settings::ScriptingSettings;
@@ -162,8 +162,19 @@ fn failed(
         ok: false,
         value: None,
         failure: Some(RunFailureDto {
-            code: failure.kind().as_str().to_owned(),
+            code: match failure.kind() {
+                ScriptFailureKind::Syntax => RunFailureCode::SyntaxError,
+                ScriptFailureKind::Thrown => RunFailureCode::ScriptThrew,
+                ScriptFailureKind::Timeout => RunFailureCode::Timeout,
+                ScriptFailureKind::OutOfMemory => RunFailureCode::OutOfMemory,
+                ScriptFailureKind::TooManyCalls => RunFailureCode::TooManyCalls,
+                ScriptFailureKind::OutputTooLarge => RunFailureCode::OutputTooLarge,
+                ScriptFailureKind::NeverFinished => RunFailureCode::NeverFinished,
+                ScriptFailureKind::Runtime => RunFailureCode::RuntimeFailed,
+            },
             detail: failure.detail().to_owned(),
+            retry: failure.kind().retry(),
+            retry_after_seconds: None,
         }),
         logs: failure.logs().to_vec(),
         cost,

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::access::contract::Capability;
 use crate::access::domain::Key;
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -7,11 +8,13 @@ use crate::access::domain::Key;
 pub struct KeyDto {
     pub id: String,
     pub name: String,
+    /// The first characters of the token, to tell keys apart.
     pub prefix: String,
-    pub capabilities: Vec<String>,
+    pub capabilities: Vec<Capability>,
     pub profiles: Vec<String>,
     pub requests_per_minute: u32,
     pub concurrent_requests: u32,
+    /// Cost units a day; 0 means no limit.
     pub daily_cost: u64,
     pub expires_at: Option<String>,
     pub issued_at: String,
@@ -22,6 +25,7 @@ pub struct KeyDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssuedKeyDto {
     pub key: KeyDto,
+    /// The secret to send as `Authorization: Bearer <token>`. It is shown only this once.
     pub token: String,
 }
 
@@ -31,11 +35,7 @@ impl From<&Key> for KeyDto {
             id: key.id().to_string(),
             name: key.name().to_string(),
             prefix: key.prefix().as_str().to_owned(),
-            capabilities: key
-                .capabilities()
-                .iter()
-                .map(|c| c.as_str().to_owned())
-                .collect(),
+            capabilities: key.capabilities().iter().copied().collect(),
             profiles: key.profiles().iter().cloned().collect(),
             requests_per_minute: key.limits().requests_per_minute(),
             concurrent_requests: key.limits().concurrent_requests(),

@@ -8,6 +8,7 @@ use utoipa::ToSchema;
 use xplory::access::application::{IssueKeyCommand, IssuedKeyDto, KeyDto, RevokeKeyCommand};
 use xplory::access::contract::{Caller, Capability};
 use xplory::browsing::application::ImportProfileCommand;
+use xplory::kernel::Listed;
 
 use super::problem::{ApiJson, ApiPath, ProblemBody};
 use super::{ApiResult, ApiState, charged};
@@ -16,8 +17,7 @@ use super::{ApiResult, ApiState, charged};
 #[serde(deny_unknown_fields)]
 pub(crate) struct IssueKeyRequest {
     name: String,
-    /// Any of read, search, run, render, programs, saved, profile, ignore_robots, admin.
-    capabilities: Vec<String>,
+    capabilities: Vec<Capability>,
     /// The profiles this key may browse with; needs the profile capability.
     #[serde(default)]
     profiles: Vec<String>,
@@ -41,7 +41,7 @@ pub(crate) struct ImportedProfile {
     get,
     path = "/v1/keys",
     tag = "admin",
-    responses((status = 200, body = [KeyDto]), (status = 403, body = ProblemBody)),
+    responses((status = 200, body = Listed<KeyDto>), (status = 403, body = ProblemBody)),
     security(("key" = []))
 )]
 pub(crate) async fn list_keys(
@@ -50,7 +50,7 @@ pub(crate) async fn list_keys(
 ) -> ApiResult<Response> {
     caller.require(Capability::Admin)?;
     let keys = state.xplory.access.list_keys.execute().await?;
-    Ok(charged(StatusCode::OK, &keys, 0))
+    Ok(charged(StatusCode::OK, &Listed::whole(keys), 0))
 }
 
 #[utoipa::path(
@@ -77,7 +77,11 @@ pub(crate) async fn issue_key(
         .issue_key
         .execute(IssueKeyCommand {
             name: request.name,
-            capabilities: request.capabilities,
+            capabilities: request
+                .capabilities
+                .iter()
+                .map(|capability| capability.as_str().to_owned())
+                .collect(),
             profiles: request.profiles,
             requests_per_minute: request.requests_per_minute,
             concurrent_requests: request.concurrent_requests,
@@ -115,7 +119,7 @@ pub(crate) async fn revoke_key(
     get,
     path = "/v1/profiles",
     tag = "admin",
-    responses((status = 200, description = "The names of the stored browser profiles", body = [String])),
+    responses((status = 200, description = "The names of the stored browser profiles", body = Listed<String>)),
     security(("key" = []))
 )]
 pub(crate) async fn list_profiles(
@@ -123,7 +127,7 @@ pub(crate) async fn list_profiles(
     Extension(caller): Extension<Caller>,
 ) -> ApiResult<Response> {
     let profiles = state.xplory.browsing.list_profiles.execute(caller).await?;
-    Ok(charged(StatusCode::OK, &profiles, 0))
+    Ok(charged(StatusCode::OK, &Listed::whole(profiles), 0))
 }
 
 #[utoipa::path(

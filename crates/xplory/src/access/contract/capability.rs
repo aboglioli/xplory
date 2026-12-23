@@ -5,17 +5,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::{DomainError, Result};
 
+/// Something a key may do.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
+    /// Read pages and see its own history.
     Read,
     Search,
+    /// Run scripts and stored programs.
     Run,
+    /// Use the browser: `via: browser`, the `page` group, screenshots and sessions.
     Render,
+    /// Store and remove programs.
     Programs,
     Saved,
+    /// Browse with the stored profiles the key is allowed.
     Profile,
+    /// Ask for `request.ignore_robots`.
     IgnoreRobots,
+    /// Manage keys and profiles and see every key's history.
     Admin,
 }
 

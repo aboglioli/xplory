@@ -242,11 +242,12 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     );
     assert_eq!(reads[1]["ok"], false);
     assert_eq!(reads[1]["url"], "not a url");
-    assert_eq!(reads[1]["failure"]["code"], "invalid_request");
+    assert_eq!(reads[1]["failure"]["code"], "validation");
+    assert_eq!(reads[1]["failure"]["retry"], "with_changes");
     assert_eq!(reads[1]["cost"], 0);
     assert!(reads[1].get("id").is_none());
     assert_eq!(reads[2]["failure"]["code"], "http_error");
-    assert_eq!(reads[3]["failure"]["code"], "invalid_request");
+    assert_eq!(reads[3]["failure"]["code"], "validation");
     assert_eq!(batch["cost"].to_string(), spent);
 
     let fresh = json!({ "url": url, "limits": { "max_age_seconds": 0 } });
@@ -270,7 +271,16 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
 
     let (status, history) = server.get("/v1/reads?limit=10", &key).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(history.as_array().unwrap().len(), 8);
+    assert_eq!(history["items"].as_array().unwrap().len(), 8);
+    assert!(history.get("next_cursor").is_none());
+    let (_, first_page) = server.get("/v1/reads?limit=5", &key).await;
+    assert_eq!(first_page["items"].as_array().unwrap().len(), 5);
+    let cursor = first_page["next_cursor"].as_str().unwrap();
+    let (_, second_page) = server
+        .get(&format!("/v1/reads?limit=5&cursor={cursor}"), &key)
+        .await;
+    assert_eq!(second_page["items"].as_array().unwrap().len(), 3);
+    assert!(second_page.get("next_cursor").is_none());
     let (status, stored) = server
         .get(&format!("/v1/reads/{}", read["id"].as_str().unwrap()), &key)
         .await;
@@ -291,7 +301,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, theirs) = server.get("/v1/reads", &other).await;
-    assert!(theirs.as_array().unwrap().is_empty());
+    assert!(theirs["items"].as_array().unwrap().is_empty());
     let (status, _) = server.get("/v1/reads?all=true", &other).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
@@ -397,7 +407,7 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
         .await;
     assert_eq!(
         thrown["failure"],
-        json!({ "code": "script_threw", "detail": "boom" })
+        json!({ "code": "script_threw", "detail": "boom", "retry": "with_changes" })
     );
     let (_, broken) = server
         .post("/v1/run", &key, json!({ "source": "async ( => {" }))
@@ -415,8 +425,8 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
     assert_eq!(saved.status(), StatusCode::OK);
     let saved: Value = saved.json().await.unwrap();
     let (_, listed) = server.get("/v1/programs", &key).await;
-    assert_eq!(listed[0]["name"], "product-title");
-    assert_eq!(listed[0]["version"], saved["version"]);
+    assert_eq!(listed["items"][0]["name"], "product-title");
+    assert_eq!(listed["items"][0]["version"], saved["version"]);
 
     let (_, by_name) = server
         .post(
@@ -581,7 +591,7 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
         StatusCode::OK
     );
     let (_, keys) = server.get("/v1/keys", &admin).await;
-    assert_eq!(keys.as_array().unwrap().len(), 3);
+    assert_eq!(keys["items"].as_array().unwrap().len(), 3);
     assert!(!keys.to_string().contains(&token));
     let (status, _) = server
         .post(
@@ -613,7 +623,10 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
         imported.json::<Value>().await.unwrap(),
         json!({ "name": "shop", "cookies": 1 })
     );
-    assert_eq!(server.get("/v1/profiles", &admin).await.1, json!(["shop"]));
+    assert_eq!(
+        server.get("/v1/profiles", &admin).await.1,
+        json!({ "items": ["shop"] })
+    );
     let refused = server
         .call(
             Method::PUT,
@@ -761,12 +774,23 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
             .unwrap()
             .contains("thirty hours")
     );
-    assert!(
-        rendered["content"]["screenshot"]["base64"]
-            .as_str()
-            .unwrap()
-            .len()
-            > 1000
+    let screenshot = &rendered["content"]["screenshot"];
+    assert!(screenshot.get("base64").is_none());
+    assert_eq!(screenshot["media_type"], "image/png");
+    assert!(screenshot["bytes"].as_u64().unwrap() > 1000);
+    let image = server
+        .call(
+            Method::GET,
+            screenshot["url"].as_str().unwrap(),
+            Some(&key),
+            None,
+        )
+        .await;
+    assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(image.headers()["content-type"], "image/png");
+    assert_eq!(
+        image.bytes().await.unwrap().len() as u64,
+        screenshot["bytes"].as_u64().unwrap()
     );
 
     let (_, private) = server
