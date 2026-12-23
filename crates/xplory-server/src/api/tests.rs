@@ -968,6 +968,58 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
 }
 
 #[tokio::test]
+async fn a_body_that_is_not_valid_names_the_field_that_is_wrong() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "render"], 120, 0).await;
+    for (body, field, reason) in [
+        (json!({ "want": ["text"] }), "url", "missing field `url`"),
+        (
+            json!({ "url": "https://example.com", "wants": [] }),
+            "wants",
+            "unknown field `wants`",
+        ),
+        (
+            json!({ "url": "https://example.com", "select": { "max_chars": "many" } }),
+            "select.max_chars",
+            "invalid type",
+        ),
+        (
+            json!({ "url": "https://example.com", "select": { "limit": 1 } }),
+            "select.limit",
+            "unknown field `limit`",
+        ),
+        (
+            json!({ "url": "https://example.com", "want": ["everything"] }),
+            "want[0]",
+            "unknown variant `everything`",
+        ),
+    ] {
+        let (status, problem) = server.post("/v1/read", &key, body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+        assert_eq!(problem["code"], "validation");
+        assert_eq!(problem["errors"][0]["field"], field, "{problem}");
+        let message = problem["errors"][0]["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{message}");
+        assert!(!message.contains("at line"), "{message}");
+        assert!(!message.contains("target type"), "{message}");
+    }
+    let broken = server
+        .client
+        .post(format!("{}/v1/read", server.api))
+        .bearer_auth(&key)
+        .header("content-type", "application/json")
+        .body("{ not json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(broken.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        broken.json::<Value>().await.unwrap()["errors"][0]["field"],
+        "body"
+    );
+}
+
+#[tokio::test]
 async fn a_request_repeated_with_its_idempotency_key_is_answered_once() {
     let server = Server::start(true).await;
     let key = server.key(&["read", "run"], 120, 0).await;

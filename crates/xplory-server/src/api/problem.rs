@@ -125,11 +125,38 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
             Err(rejection @ JsonRejection::MissingJsonContentType(_)) => Err(Problem(
                 DomainError::validation("content-type", rejection.body_text()),
             )),
-            Err(rejection) => Err(Problem(DomainError::validation(
-                "body",
-                rejection.body_text(),
-            ))),
+            Err(rejection) => Err(Problem(body_problem(&rejection.body_text()))),
         }
+    }
+}
+
+fn body_problem(rejection: &str) -> DomainError {
+    let reason = rejection
+        .split_once("into the target type: ")
+        .or_else(|| rejection.split_once("Failed to parse the request body as JSON: "))
+        .map_or(rejection, |(_, reason)| reason);
+    let reason = reason
+        .rsplit_once(" at line ")
+        .map_or(reason, |(reason, _)| reason);
+    let named = |marker: &str| {
+        reason
+            .split_once(marker)
+            .and_then(|(_, rest)| rest.split_once('`'))
+            .map(|(field, _)| field)
+    };
+    let path = reason.split_once(": ").filter(|(path, _)| {
+        !path.is_empty()
+            && path
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c))
+    });
+    match (path, named("missing field `")) {
+        (Some((path, reason)), Some(field)) => {
+            DomainError::validation(format!("{path}.{field}"), reason)
+        }
+        (Some((path, reason)), None) => DomainError::validation(path, reason),
+        (None, Some(field)) => DomainError::validation(field, reason),
+        (None, None) => DomainError::validation(named("unknown field `").unwrap_or("body"), reason),
     }
 }
 
