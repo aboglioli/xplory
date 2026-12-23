@@ -15,18 +15,39 @@ Status: first version in development. The API under `/v1` may still change befor
 | `POST /v1/read` | reads one page: metadata, text, Markdown, links, structured data, named fields, screenshot |
 | `POST /v1/batch` | reads up to 20 pages in one request, with shared defaults and a budget |
 | `GET /v1/reads`, `GET /v1/reads/{id}` | the history of your reads and their stored content |
+| `GET /v1/reads/{id}/screenshot` | the image of a read that asked for a screenshot |
 | `POST /v1/search` | searches the web through a SearXNG instance |
 | `POST /v1/run` | runs a JavaScript or TypeScript function in a sandbox next to the browser |
 | `PUT /v1/programs/{name}` | stores a script to run by name or to read pages through |
 | `POST /v1/sessions` | opens a browser page of your own to drive step by step |
+| `POST /v1/sessions/{id}/read` | reads the page a session has open, in the shape of a read |
+| `POST /mcp` | the same reading, batch, search and run as Model Context Protocol tools |
 | `GET /v1/capabilities` | what this server and your key can do, and what each way to read supports |
 | `GET /openapi.json` | the complete contract |
 
 Every request carries a key (`Authorization: Bearer xpl_…`). A key has capabilities, a per-minute limit and
-an optional daily budget; each answer says what it cost in `X-Xplory-Cost`.
+an optional daily budget. Every JSON answer under `/v1` ends with a `usage` object: what the request cost
+and what the key has left today and in this minute. The cost is also in `X-Xplory-Cost`.
 
-A read that cannot be completed is still an answer: HTTP 200 with `ok: false` and a `failure.code`. HTTP
-errors are for requests that are wrong or refused, as RFC 9457 problem documents.
+Answers have one shape each, described field by field in `/openapi.json`:
+
+- A list is always `{ "items": [...], "next_cursor": "..." }`; send `next_cursor` back as `cursor` for the
+  next page. It is absent on the last one.
+- A read that cannot be completed is still an answer: HTTP 200 with `ok: false` and a `failure`. HTTP errors
+  are for requests that are wrong or refused, as RFC 9457 problem documents.
+- A `failure` and a problem document carry the same three things: a `code` from one list, a `detail` for a
+  person and `retry`, which says what to do next: `never`, `later` (with `retry_after_seconds` when known),
+  `with_browser` or `with_changes`.
+- `POST /v1/batch` and `POST /v1/run` accept an `Idempotency-Key`: a repeat with the same key and body gets
+  the first answer back and costs nothing.
+
+## Agents
+
+An MCP client reaches the tools `read`, `batch`, `search` and `run` at `POST /mcp` with the same key in
+`Authorization: Bearer`. Their inputs are the request bodies of the HTTP endpoints. The endpoint is
+stateless, answers plain JSON and speaks protocol revision `2026-07-28`; it also answers the `initialize`
+handshake of clients on `2025-03-26` to `2025-11-25`. A key is a static secret: the OAuth flow of the
+protocol is not offered.
 
 ## Safety
 
@@ -78,6 +99,12 @@ a coding agent to use a running server.
 | `conflict` | 409 | the thing changed or is in use |
 | `limited` | 429 | over the rate or the daily budget; see `Retry-After` |
 | `unavailable` | 503 | a part this needs is not configured or did not answer |
+
+Inside an answer with `ok: false`, a read fails with one of `blocked_address`, `robots_disallowed`,
+`timeout`, `too_large`, `http_error`, `unreachable`, `unsupported_content`, `render_unavailable`,
+`profile_busy`, `invalid_selection`, `budget_exceeded` or `program_failed`, and a run with one of
+`syntax_error`, `script_threw`, `timeout`, `out_of_memory`, `too_many_calls`, `output_too_large`,
+`never_finished` or `runtime_failed`.
 
 ## Development
 

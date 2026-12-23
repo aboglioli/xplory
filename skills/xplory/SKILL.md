@@ -90,11 +90,18 @@ Answers name the implementation that produced them, as `kind:name`: `via` and ea
 
 The answer is always HTTP 200 when the request was valid. Look at `ok`:
 
-- `ok: true`: `content` holds the parts; `via` says how it was read; `truncated` lists parts cut short.
+- `ok: true`: `content` holds the parts; `via` says how it was read. `truncated` lists each part cut short
+  as `{part, total_chars, offset, returned_chars}`: read on with `"select": {"offset": N}`.
 - `ok: false`: `failure.code` says why: `blocked_address`, `robots_disallowed`, `timeout`, `too_large`,
-  `http_error` (the detail carries the status; 404 and the like are not retried in a browser), `unreachable`, `unsupported_content`, `render_unavailable`, `budget_exceeded`.
-  Do not retry `blocked_address`. `robots_disallowed` appears only on a server set to respect `robots.txt`;
+  `http_error` (the detail carries the status), `unreachable`, `unsupported_content`, `render_unavailable`,
+  `budget_exceeded`. `failure.retry` says what to do: `never` (do not repeat it), `later` (wait, for
+  `retry_after_seconds` when given), `with_browser` (repeat with `"via": "browser"`) or `with_changes` (the
+  request must change). `robots_disallowed` appears only on a server set to respect `robots.txt`;
   `"request": {"ignore_robots": true}` skips it when your key allows that.
+- `http.headers` is a list of `{name, value}`. A `screenshot` comes as `{media_type, bytes, url}`: fetch
+  `url` with your key, or ask for `"page": {"inline_screenshot": true}` to also get `base64`.
+- Every answer ends with `usage`: `cost` of this request, `remaining_cost_today`, `remaining_requests`.
+- Lists (`/v1/reads`, `/v1/programs`, `/v1/sessions`) answer `{items, next_cursor}`.
 
 Prefer `data` on product pages: the name, price, currency and availability are usually there and are
 steadier than selectors.
@@ -125,7 +132,7 @@ JSON
   nothing is type-checked. No imports, no timers, no network, no files.
 - **API:** `xplory.read(url, options)`, `xplory.search(query, options)`, `xplory.browser.open()` for a page with
   `goto`, `click`, `fill`, `press`, `waitFor`, `evaluate`, `content`, `text`, `screenshot`, `close`,
-  `xplory.sleep(ms)` and `console.log`. `GET /v1/api` returns the full declarations.
+  `xplory.sleep(ms)` and `console.log`. `GET /v1/run/api` returns the full declarations.
 - **`page.evaluate(fn, argument)`** runs `fn` inside the page. It cannot see the script's variables; pass what
   it needs as the argument.
 - **Output:** the returned value as JSON under `value`, with `logs`. Return the fields you will use, never
@@ -146,21 +153,26 @@ step() { curl -s "$XPLORY_URL/v1/sessions/$session/steps" -H "Authorization: Bea
 step '{"step": "goto", "url": "https://example.com/list"}'
 step '{"step": "find", "text": "Free shipping"}'
 step '{"step": "evaluate", "script": "() => document.querySelectorAll(\"li.item\").length"}'
-step '{"step": "act", "action": "click", "selector": "a.next"}'
+step '{"step": "act", "actions": [{"action": "click", "selector": "a.next"}]}'
+curl -s "$XPLORY_URL/v1/sessions/$session/read" -H "Authorization: Bearer $XPLORY_KEY" \
+  -H 'content-type: application/json' -d '{"want": ["markdown"], "select": {"main_content": true}}'
 curl -s -X DELETE "$XPLORY_URL/v1/sessions/$session" -H "Authorization: Bearer $XPLORY_KEY"
 ```
 
-Steps: `goto`, `act` (`click`, `fill`, `type`, `select`, `check`, `uncheck`, `press`, `hover`, `scroll_to`,
-`scroll_to_bottom`, `wait_for`, `wait_for_url`, `go_back`, `reload`, `wait`), `evaluate`, `content`, `text`,
-`find`, `screenshot`. A selector in an action is CSS, `text=Visible text` or `role=button[name="Text"]`. In a
-script the page also has `$eval`, `$$eval`, `textContent`, `getAttribute`, `count`, `isVisible` and `title`
-(CSS only); `GET /v1/api` has the full list. Close the session when done; idle ones are closed
+Steps: `goto`, `act` (a list of `actions`, the same as `page.actions` of a read: `click`, `fill`, `type`,
+`select`, `check`, `uncheck`, `press`, `hover`, `scroll_to`, `scroll_to_bottom`, `wait_for`, `wait_for_url`,
+`go_back`, `reload`, `wait`), `evaluate` and `find`. A step answers `{url, status, value}`. To read the page,
+`POST /v1/sessions/{id}/read` takes the `want` and `select` of a read and answers `{url, content}` with the
+same `content` shape, `screenshot` included. A selector in an action is CSS, `text=Visible text` or
+`role=button[name="Text"]`. In a script the page also has `content`, `text`, `screenshot`, `$eval`, `$$eval`,
+`textContent`, `getAttribute`, `count`, `isVisible` and `title` (CSS only); `GET /v1/run/api` has the full
+list. Close the session when done; idle ones are closed
 for you. A session opened with `{"profile": "name"}` starts with that profile's stored cookies, if your key is
 allowed to use it.
 
 ## Limits and cost
 
-Every answer carries `X-Xplory-Cost`. A plain read costs little, a browser read or session more. `429` means
+Every answer carries `X-Xplory-Cost` and a `usage` object. A plain read costs little, a browser read or session more. `429` means
 you are over your rate or daily budget: wait for `Retry-After`, do not retry at once. Go slowly on one site: a
 handful of pages at a time.
 

@@ -70,6 +70,14 @@ is the one place that chooses implementations and builds every context from sett
   (`site:oembed`, `browser:cdp`, `site_resolver:oembed`, search `provider`, run `runtime`). The name comes
   from the adapter; the domain never spells one.
 - A run of a script is not recorded in the history; the reads it makes are.
+- A session read (`ReadOpenPage`) is not recorded, costs nothing beyond the session and returns its
+  screenshot inline; a read stores its screenshot and answers the address that serves it.
+- Answers kept for an `Idempotency-Key` live in the memory of one process, for a day, and only for `/batch`
+  and `/run`; a restart forgets them.
+- `/mcp` accepts the same static key as `/v1`. The authorization flow of the protocol (OAuth, protected
+  resource metadata) is not implemented.
+- The `usage` object is added to JSON answers by the admission layer, and to the answer schemas of the
+  description after it is generated; no DTO declares it.
 - A read through a program costs the fixed program cost, whatever the program reads.
 
 ## Naming

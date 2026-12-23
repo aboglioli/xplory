@@ -4,6 +4,27 @@
 
 ### Changed
 
+- Every answer is described field by field. `content` parts have their own types: `metadata` with sourced
+  values, `links`, `data`, `assets`, `http`, `screenshot`, `network`, `captured` and `truncated`. Values that
+  come from a fixed list are enumerations: `want`, `failure.code`, `failure.retry`, trace outcomes, link and
+  asset kinds, key `capabilities`, search `freshness`.
+- `url` is required in a read, `query` in a search and `source` when storing a program.
+- One failure shape. A `failure` in an answer and a problem document both carry `code`, `detail` and `retry`
+  (`never`, `later`, `with_browser`, `with_changes`), with `retry_after_seconds` when known. An invalid entry
+  of a batch answers `validation`, as an invalid request does, instead of `invalid_request`.
+- Lists answer `{ items, next_cursor }`: `/v1/reads`, `/v1/keys`, `/v1/programs`, `/v1/sessions` and
+  `/v1/profiles`. The history is paged with `cursor` instead of `before`.
+- `http.headers` is a list of `{ name, value }`.
+- A screenshot is `{ media_type, bytes, url }` and its image is served at `GET /v1/reads/{id}/screenshot`;
+  `page.inline_screenshot` also returns it as `base64`.
+- `truncated` lists `{ part, total_chars, offset, returned_chars }` instead of part names, and
+  `select.offset` reads on from there.
+- A read served from the cache keeps the `via` of the read it came from and adds `cached_from` and
+  `cached_at`.
+- Session steps are `goto`, `act` with a list of `actions`, `evaluate` and `find`, and answer
+  `{ url, status, value }`. `content`, `text` and `screenshot` are replaced by the session read.
+- The script API description moved from `/v1/api` to `/v1/run/api`.
+
 - Names that say what they are. Ways: `head` is now `partial` (it reads the start of the page; it was never an
   HTTP `HEAD`) and `http` is now `fetch`. Parts, in `want` and in `content`: `response` is `http`, `structured`
   is `data`, `extracted` is `fields`, `excerpts` is `matches` and `resources` is `assets`. The cost settings
@@ -16,9 +37,18 @@
 
 ### Added
 
+- `usage` on every JSON answer under `/v1`: the cost of the request, what the key may still spend today and
+  the requests left in the rate window.
+- `POST /v1/sessions/{id}/read` reads the page a session has open with the `want` and `select` of a read and
+  answers the same `content` shape.
+- `Idempotency-Key` on `POST /v1/batch` and `POST /v1/run`: a repeat with the same key and body gets the first
+  answer back, marked `Idempotent-Replayed: true`, and costs nothing.
+- `POST /mcp`: `read`, `batch`, `search` and `run` as Model Context Protocol tools, stateless, for protocol
+  revision `2026-07-28` and for the handshake of earlier clients.
+
 - `POST /v1/batch` reads up to 20 pages in one request, a few at a time, and answers each in order with its
   own `ok`. `defaults` holds what every read asks unless it says otherwise, a read may carry a `key` that comes
-  back on its answer, an invalid read answers `invalid_request` without affecting the others, and
+  back on its answer, an invalid read answers `validation` without affecting the others, and
   `limits.max_cost` stops new reads once the batch has spent it.
 - Page actions `type`, `check`, `uncheck`, `wait_for_url`, `go_back` and `reload`; `text=` and `role=`
   selectors in every action; and `$eval`, `$$eval`, `textContent`, `getAttribute`, `count`, `isVisible` and
