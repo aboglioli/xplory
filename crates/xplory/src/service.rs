@@ -32,9 +32,9 @@ use crate::reading::domain::{
 };
 use crate::reading::infrastructure::{
     DisabledPageRenderer, DiskBodyStore, EncodingDocumentDecoder, FetchSettings,
-    HtmlDocumentExtractor, LocalPageRenderer, LocalProgramReader, MemoryBodyStore,
-    MemoryReadRecordRepository, OembedProvider, OembedSiteMetadataResolver, ReqwestDocumentFetcher,
-    Sha256RequestFingerprinter, TokioHostResolver,
+    HtmlDocumentExtractor, LocalOpenPageReader, LocalPageRenderer, LocalProgramReader,
+    MemoryBodyStore, MemoryReadRecordRepository, OembedProvider, OembedSiteMetadataResolver,
+    ReqwestDocumentFetcher, Sha256RequestFingerprinter, TokioHostResolver,
 };
 use crate::scripting::application::{
     ScriptingApplication, ScriptingApplicationDeps, ScriptingSettings,
@@ -221,6 +221,9 @@ impl Xplory {
                 records: stores.records,
                 bodies,
                 fingerprinter: Arc::new(Sha256RequestFingerprinter),
+                open_pages: Arc::new(LocalOpenPageReader::new(
+                    Arc::clone(&browsing) as Arc<dyn BrowsingFacade>
+                )),
                 ids: Arc::clone(&ids),
                 clock: Arc::clone(&clock),
                 settings: settings.read,

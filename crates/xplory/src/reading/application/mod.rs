@@ -4,6 +4,7 @@ mod expire_reads;
 mod get_read;
 mod get_screenshot;
 mod read_dto;
+mod read_open_page;
 mod read_page;
 mod read_pages;
 mod read_settings;
@@ -24,6 +25,7 @@ pub use read_dto::{
     LinkDto, LinkKindDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto, SourcedDto,
     StepOutcomeDto, TraceStepDto, TruncatedPartDto, WantedPart,
 };
+pub use read_open_page::{OpenPageDto, ReadOpenPage, ReadOpenPageCommand, ReadOpenPageRequest};
 pub use read_page::{
     FieldRuleSpec, FieldSpec, LimitOptions, PageOptions, ReadPage, ReadPageCommand, ReadPageDeps,
     ReadPageRequest, RequestOptions, SelectOptions, Selectors,
@@ -37,6 +39,7 @@ pub use read_settings::ReadSettings;
 pub struct ReadingApplication {
     pub read_page: Arc<ReadPage>,
     pub read_pages: ReadPages,
+    pub read_open_page: ReadOpenPage,
     pub get_read: GetRead,
     pub get_screenshot: GetScreenshot,
     pub list_reads: ListReads,
@@ -50,6 +53,11 @@ impl ReadingApplication {
         let bodies = Arc::clone(&deps.bodies);
         let clock = Arc::clone(&deps.clock);
         let history_page_size = deps.settings.history_page_size;
+        let read_open_page = ReadOpenPage::new(
+            Arc::clone(&deps.open_pages),
+            Arc::clone(&deps.extractor),
+            deps.settings.clone(),
+        );
         let describe_ways = DescribeWays::new(
             Arc::clone(&deps.renderer),
             deps.site_resolvers.iter().map(Arc::clone).collect(),
@@ -62,6 +70,7 @@ impl ReadingApplication {
             list_reads: ListReads::new(Arc::clone(&records), history_page_size),
             expire_reads: ExpireReads::new(records, bodies, clock, retention),
             describe_ways,
+            read_open_page,
             read_pages: ReadPages::new(Arc::clone(&read_page)),
             read_page,
         }

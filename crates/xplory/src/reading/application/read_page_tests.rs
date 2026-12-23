@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::TimeDelta;
 use uuid::Uuid;
+use xplory_address::WebAddress;
 
 use crate::access::contract::{Caller, Capability, KeyId};
 use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
@@ -13,12 +14,12 @@ use crate::event_log::MemoryEventLog;
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::domain::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode, FetchedDocument, MetadataSource,
-    NetworkExchange, PageMetadata, PageRenderer, ReadFailure, RenderRequest, RenderedPage,
-    SiteMetadataResolver, Sourced,
+    NetworkExchange, OpenPageSnapshot, PageMetadata, PageRenderer, ReadFailure, RenderRequest,
+    RenderedPage, SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
     DisabledProgramReader, EncodingDocumentDecoder, HtmlDocumentExtractor, MemoryBodyStore,
-    MemoryReadRecordRepository, Sha256RequestFingerprinter,
+    MemoryOpenPageReader, MemoryReadRecordRepository, Sha256RequestFingerprinter,
 };
 
 use super::*;
@@ -141,6 +142,7 @@ struct Fixture {
     events: Arc<MemoryEventLog>,
     bodies: Arc<MemoryBodyStore>,
     clock: Arc<MemoryClock>,
+    open_pages: Arc<MemoryOpenPageReader>,
 }
 
 struct DescribingSite {
@@ -195,6 +197,7 @@ fn fixture_with(
 ) -> Fixture {
     let events = Arc::new(MemoryEventLog::new());
     let bodies = Arc::new(MemoryBodyStore::new());
+    let open_pages = Arc::new(MemoryOpenPageReader::default());
     let clock = Arc::new(MemoryClock::at("2026-12-21T10:00:00Z".parse().unwrap()));
     let fetcher = Arc::new(ScriptedFetcher {
         whole,
@@ -216,6 +219,7 @@ fn fixture_with(
             records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
             bodies: Arc::<MemoryBodyStore>::clone(&bodies),
             fingerprinter: Arc::new(Sha256RequestFingerprinter),
+            open_pages: Arc::<MemoryOpenPageReader>::clone(&open_pages),
             ids: Arc::new(UuidV7IdGenerator),
             clock: Arc::<MemoryClock>::clone(&clock),
             settings: ReadSettings::default(),
@@ -229,6 +233,7 @@ fn fixture_with(
         events,
         bodies,
         clock,
+        open_pages,
     }
 }
 
@@ -631,7 +636,10 @@ async fn a_screenshot_comes_from_the_browser_with_the_requested_options() {
     let screenshot = read.content.unwrap().screenshot.unwrap();
     assert_eq!(screenshot.base64, None);
     assert_eq!(screenshot.bytes, 3);
-    assert_eq!(screenshot.url, format!("/v1/reads/{}/screenshot", read.id));
+    assert_eq!(
+        screenshot.url,
+        Some(format!("/v1/reads/{}/screenshot", read.id))
+    );
     let image = fixture
         .application
         .get_screenshot
@@ -1262,4 +1270,96 @@ async fn a_rendered_page_larger_than_the_limit_is_refused() {
     small.max_bytes = Some(20);
     let read = fixture.application.read_page.execute(small).await.unwrap();
     assert_eq!(read.failure.unwrap().code, FailureCodeDto::TooLarge);
+}
+
+#[tokio::test]
+async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    fixture.open_pages.open(
+        "session-1",
+        OpenPageSnapshot {
+            address: WebAddress::new("https://example.com/after-login").unwrap(),
+            markup: ARTICLE.to_owned(),
+            picture: None,
+        },
+    );
+    let browsing = caller(&[Capability::Read, Capability::Render]);
+    let ask = |want: Vec<WantedPart>, select: SelectOptions| {
+        ReadOpenPageRequest {
+            want,
+            select,
+            full_page: false,
+        }
+        .into_command(browsing.clone(), "session-1".to_owned())
+    };
+    let page = fixture
+        .application
+        .read_open_page
+        .execute(ask(
+            vec![
+                WantedPart::Metadata,
+                WantedPart::Text,
+                WantedPart::Screenshot,
+            ],
+            SelectOptions {
+                max_chars: Some(20),
+                extract: Some(BTreeMap::from([(
+                    "heading".to_owned(),
+                    FieldSpec::Selector("h1".to_owned()),
+                )])),
+                ..SelectOptions::default()
+            },
+        ))
+        .await
+        .unwrap();
+    assert_eq!(page.url, "https://example.com/after-login");
+    assert_eq!(
+        page.content.metadata.unwrap().title.unwrap().value,
+        "An article"
+    );
+    assert_eq!(page.content.text.unwrap().chars().count(), 20);
+    assert_eq!(page.content.truncated[0].part, WantedPart::Text);
+    assert_eq!(page.content.fields.unwrap()["heading"], "An article");
+    let screenshot = page.content.screenshot.unwrap();
+    assert_eq!(
+        (
+            screenshot.url,
+            screenshot.base64.as_deref(),
+            screenshot.bytes
+        ),
+        (None, Some("cG5n"), 3)
+    );
+    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
+
+    let refused = fixture
+        .application
+        .read_open_page
+        .execute(ask(vec![WantedPart::Http], SelectOptions::default()))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Validation);
+    let missing =
+        ReadOpenPageRequest::default().into_command(browsing.clone(), "session-2".to_owned());
+    assert_eq!(
+        fixture
+            .application
+            .read_open_page
+            .execute(missing)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::NotFound
+    );
+    let without_a_browser = ReadOpenPageRequest::default()
+        .into_command(caller(&[Capability::Read]), "session-1".to_owned());
+    assert_eq!(
+        fixture
+            .application
+            .read_open_page
+            .execute(without_a_browser)
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::Forbidden
+    );
 }

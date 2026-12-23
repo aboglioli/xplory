@@ -111,7 +111,7 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
         .route("/reads/{id}/screenshot", get(reads::get_screenshot))
         .route("/search", post(search::search_web))
         .route("/run", post(scripts::run_script))
-        .route("/api", get(scripts::script_api))
+        .route("/run/api", get(scripts::script_api))
         .route("/programs", get(scripts::list_programs))
         .route(
             "/programs/{name}",
@@ -125,6 +125,7 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
         )
         .route("/sessions/{id}", delete(sessions::close_session))
         .route("/sessions/{id}/steps", post(sessions::run_step))
+        .route("/sessions/{id}/read", post(sessions::read_open_page))
         .route("/profiles", get(admin::list_profiles))
         .route(
             "/profiles/{name}",

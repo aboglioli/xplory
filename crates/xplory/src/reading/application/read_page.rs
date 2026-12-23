@@ -16,16 +16,16 @@ use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 use crate::reading::domain::{
     BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
-    FieldRule, FieldRules, PageDocument, PageMetadata, PageRenderer, Part, ProgramReader,
-    ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository,
-    ReadStep, ReadVia, ReadWay, RenderRequest, RequestCookie, RequestFingerprinter, RequestHeader,
-    RequestedParts, RobotsRule, SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep,
-    is_sufficient,
+    FieldRule, FieldRules, OpenPageReader, PageDocument, PageMetadata, PageRenderer, Part,
+    ProgramReader, ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
+    ReadRecordRepository, ReadStep, ReadVia, ReadWay, RenderRequest, RequestCookie,
+    RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule, SiteMetadataResolver,
+    StoredContent, TraceOutcome, TraceStep, is_sufficient,
 };
 
 use super::read_dto::{
-    AssetDto, DataDto, ExchangeDto, HeaderDto, HttpDto, LinkDto, MetadataDto, ReadContentDto,
-    ReadDto, ScreenshotDto, TruncatedPartDto, WantedPart,
+    ExchangeDto, HeaderDto, HttpDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto,
+    WantedPart,
 };
 use super::read_settings::ReadSettings;
 
@@ -211,7 +211,7 @@ pub enum Selectors {
 }
 
 impl Selectors {
-    fn into_selector(self) -> String {
+    pub(super) fn into_selector(self) -> String {
         match self {
             Self::One(selector) => selector,
             Self::Many(selectors) => selectors.join(", "),
@@ -259,7 +259,40 @@ impl ReadPageRequest {
     }
 }
 
-fn field_rules(specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
+pub(super) fn requested_parts(
+    want: &[String],
+    has_query: bool,
+    has_fields: bool,
+) -> Result<RequestedParts> {
+    let parts = if want.is_empty() && has_fields {
+        RequestedParts::only(Part::Fields)
+    } else if want.is_empty() {
+        RequestedParts::default_parts()
+    } else {
+        RequestedParts::new(
+            want.iter()
+                .map(|part| Part::from_str(part))
+                .collect::<Result<Vec<_>>>()?,
+        )?
+    };
+    let parts = if has_query {
+        parts.with(Part::Matches)
+    } else {
+        parts
+    };
+    if has_fields {
+        return Ok(parts.with(Part::Fields));
+    }
+    if parts.contains(Part::Fields) {
+        return Err(DomainError::validation(
+            "select.extract",
+            "names the fields the extracted part is made of; it is missing",
+        ));
+    }
+    Ok(parts)
+}
+
+pub(super) fn field_rules(specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
     let rules = specs
         .iter()
         .map(|(name, spec)| {
@@ -300,6 +333,7 @@ pub struct ReadPageDeps {
     pub records: Arc<dyn ReadRecordRepository>,
     pub bodies: Arc<dyn BodyStore>,
     pub fingerprinter: Arc<dyn RequestFingerprinter>,
+    pub open_pages: Arc<dyn OpenPageReader>,
     pub ids: Arc<dyn IdGenerator>,
     pub clock: Arc<dyn Clock>,
     pub settings: ReadSettings,
@@ -506,34 +540,7 @@ impl ReadPage {
             .map_err(|error| DomainError::validation("url", error.to_string()))?
             .without_fragment();
         let fields = command.extract.as_ref().map(field_rules).transpose()?;
-        let parts = if command.want.is_empty() && fields.is_some() {
-            RequestedParts::only(Part::Fields)
-        } else if command.want.is_empty() {
-            RequestedParts::default_parts()
-        } else {
-            RequestedParts::new(
-                command
-                    .want
-                    .iter()
-                    .map(|part| Part::from_str(part))
-                    .collect::<Result<Vec<_>>>()?,
-            )?
-        };
-        let parts = if command.query.is_some() {
-            parts.with(Part::Matches)
-        } else {
-            parts
-        };
-        let parts = if fields.is_some() {
-            parts.with(Part::Fields)
-        } else if parts.contains(Part::Fields) {
-            return Err(DomainError::validation(
-                "select.extract",
-                "names the fields the extracted part is made of; it is missing",
-            ));
-        } else {
-            parts
-        };
+        let parts = requested_parts(&command.want, command.query.is_some(), fields.is_some())?;
         let via = ReadVia::from_str(&command.via)?;
         let needs_a_page = command.needs_a_page
             || command.wait_for.is_some()
@@ -974,7 +981,7 @@ impl ReadPage {
         answer.content.screenshot = rendered.screenshot.map(|image| ScreenshotDto {
             media_type: "image/png".to_owned(),
             bytes: 0,
-            url: String::new(),
+            url: None,
             base64: Some(STANDARD.encode(image)),
         });
         let exchanges = |seen: Vec<_>| -> Vec<ExchangeDto> {
@@ -1006,50 +1013,15 @@ impl ReadPage {
         response: Option<HttpDto>,
     ) -> StepAnswer {
         let is_enough = is_sufficient(&read.parts, &extracted);
-        let mut truncated = Vec::new();
-        let mut bounded = |part: WantedPart, whole: Option<String>| {
-            whole.map(|text| {
-                let total_chars = text.chars().count();
-                if read.offset == 0 && total_chars <= read.max_chars {
-                    return text;
-                }
-                let piece: String = text
-                    .chars()
-                    .skip(read.offset)
-                    .take(read.max_chars)
-                    .collect();
-                truncated.push(TruncatedPartDto {
-                    part,
-                    total_chars,
-                    offset: read.offset.min(total_chars),
-                    returned_chars: piece.chars().count(),
-                });
-                piece
-            })
-        };
-        let text = bounded(WantedPart::Text, extracted.text);
-        let markdown = bounded(WantedPart::Markdown, extracted.markdown);
-        let html = bounded(WantedPart::Html, extracted.html);
+        let mut extracted = extracted;
+        let metadata = extracted.metadata.take();
         StepAnswer {
             final_address,
             status,
-            metadata: extracted.metadata,
+            metadata,
             content: ReadContentDto {
-                text,
-                markdown,
-                html,
-                links: extracted
-                    .links
-                    .map(|links| links.into_iter().map(LinkDto::from).collect()),
-                data: extracted.data.map(DataDto::from),
-                assets: extracted
-                    .assets
-                    .map(|assets| assets.into_iter().map(AssetDto::from).collect()),
-                matches: extracted.matches,
-                fields: extracted.fields,
                 http: response.filter(|_| read.parts.contains(Part::Http)),
-                truncated,
-                ..ReadContentDto::default()
+                ..ReadContentDto::of(extracted, read.offset, read.max_chars)
             },
             is_sufficient: is_enough,
         }

@@ -76,7 +76,7 @@ pub(crate) async fn run_script(
 
 #[utoipa::path(
     get,
-    path = "/v1/api",
+    path = "/v1/run/api",
     tag = "scripts",
     responses((status = 200, description = "The TypeScript declarations of what a script can call", content_type = "text/plain", body = String)),
     security(("key" = []))

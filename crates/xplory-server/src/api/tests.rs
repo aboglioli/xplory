@@ -452,7 +452,9 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
     assert_eq!(through["ok"], true, "{through}");
     assert_eq!(through["content"]["program"]["title"], "Nova headphones");
 
-    let api = server.call(Method::GET, "/v1/api", Some(&key), None).await;
+    let api = server
+        .call(Method::GET, "/v1/run/api", Some(&key), None)
+        .await;
     assert!(api.text().await.unwrap().contains("interface Xplory"));
 
     let removed = server
@@ -693,6 +695,9 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         "/v1/run",
         "/v1/programs/{name}",
         "/v1/sessions/{id}/steps",
+        "/v1/sessions/{id}/read",
+        "/v1/run/api",
+        "/v1/reads/{id}/screenshot",
         "/v1/keys",
     ] {
         assert!(openapi["paths"][path].is_object(), "{path} is described");
@@ -704,7 +709,11 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         "SearchDto",
         "RunDto",
         "ProgramDto",
-        "SessionStepDto",
+        "SessionStepRequest",
+        "SessionStepAnswerDto",
+        "OpenPageDto",
+        "ReadOpenPageRequest",
+        "UsageDto",
         "KeyDto",
         "ProblemBody",
         "PageAction",
@@ -847,10 +856,46 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
         .post(
             &steps,
             &key,
-            json!({ "step": "act", "action": "click", "selector": "#missing" }),
+            json!({ "step": "act", "actions": [{ "action": "click", "selector": "#missing" }] }),
         )
         .await;
     assert_ne!(status, StatusCode::OK);
+    let (status, stayed) = server
+        .post(
+            &steps,
+            &key,
+            json!({ "step": "act", "actions": [{ "action": "scroll_to_bottom" }, { "action": "wait", "milliseconds": 10 }] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stayed}");
+    assert_eq!(stayed["url"], url);
+    let reading = format!("/v1/sessions/{}/read", session["id"].as_str().unwrap());
+    let (status, page) = server
+        .post(
+            &reading,
+            &key,
+            json!({ "want": ["metadata", "text", "screenshot"], "select": { "extract": { "heading": "h1" } } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["url"], url);
+    assert_eq!(
+        page["content"]["metadata"]["title"]["value"],
+        "Nova headphones"
+    );
+    assert_eq!(page["content"]["fields"]["heading"], "Nova headphones");
+    assert!(
+        page["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("thirty hours")
+    );
+    assert!(page["content"]["screenshot"]["bytes"].as_u64().unwrap() > 1000);
+    assert!(page["content"]["screenshot"]["base64"].is_string());
+    let (status, _) = server
+        .post(&reading, &key, json!({ "want": ["network"] }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, _) = server.post(&steps, &key, json!({ "step": "dance" })).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, refused) = server
@@ -862,10 +907,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
         .await;
     assert_ne!(status, StatusCode::OK, "{refused}");
     assert_eq!(
-        server
-            .get("/v1/sessions", &key)
-            .await
-            .1
+        server.get("/v1/sessions", &key).await.1["items"]
             .as_array()
             .unwrap()
             .len(),
@@ -873,7 +915,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
     );
     let other = server.key(&["render"], 60, 0).await;
     let (status, _) = server
-        .post(&steps, &other, json!({ "step": "content" }))
+        .post(&steps, &other, json!({ "step": "find", "text": "Nova" }))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let path = format!("/v1/sessions/{}", session["id"].as_str().unwrap());
@@ -900,10 +942,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
     );
     assert_eq!(run["cost"], 6);
     assert!(
-        server
-            .get("/v1/sessions", &key)
-            .await
-            .1
+        server.get("/v1/sessions", &key).await.1["items"]
             .as_array()
             .unwrap()
             .is_empty()

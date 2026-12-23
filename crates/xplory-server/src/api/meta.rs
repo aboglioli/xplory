@@ -69,6 +69,7 @@ pub(crate) struct CapabilitiesDto {
         sessions::open_session,
         sessions::list_sessions,
         sessions::run_step,
+        sessions::read_open_page,
         sessions::close_session,
         admin::list_keys,
         admin::issue_key,

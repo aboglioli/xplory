@@ -4,6 +4,7 @@ mod document_extractor;
 mod document_fetcher;
 mod field_rules;
 mod host_resolver;
+mod open_page_reader;
 mod page;
 mod page_renderer;
 mod program_reader;
@@ -26,6 +27,7 @@ pub use document_fetcher::{
 };
 pub use field_rules::{FieldRule, FieldRules};
 pub use host_resolver::HostResolver;
+pub use open_page_reader::{OpenPageReader, OpenPageSnapshot, PagePicture};
 pub use page::{
     ExtractedParts, LinkKind, MetadataSource, PageLink, PageMetadata, PageResource, PageSignals,
     ResourceKind, Sourced, StructuredData,

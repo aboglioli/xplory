@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use crate::kernel::{DomainError, ErrorCode, RetryAdvice};
 use crate::reading::domain::{
-    FailureCode, LinkKind, NetworkExchange, PageLink, PageMetadata, PageResource, Part,
-    ReadOutcome, ReadRecord, ResourceKind, Sourced, StructuredData, TraceOutcome, TraceStep,
+    ExtractedParts, FailureCode, LinkKind, NetworkExchange, PageLink, PageMetadata, PageResource,
+    Part, ReadOutcome, ReadRecord, ResourceKind, Sourced, StructuredData, TraceOutcome, TraceStep,
 };
 
 /// One part of a page. `screenshot`, `network` and `accessibility` need a browser.
@@ -304,9 +304,10 @@ pub struct ScreenshotDto {
     pub media_type: String,
     #[serde(default)]
     pub bytes: u64,
-    /// A path on this server that answers the image to the key that made the read.
-    #[serde(default)]
-    pub url: String,
+    /// A path on this server that answers the image to the key that made the read. Absent in a
+    /// session read, whose image comes only as `base64`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base64: Option<String>,
 }
@@ -439,7 +440,7 @@ impl ReadContentDto {
                     .count();
                 screenshot.bytes = (encoded.len() / 4 * 3).saturating_sub(padding) as u64;
             }
-            screenshot.url = format!("/v1/reads/{read_id}/screenshot");
+            screenshot.url = Some(format!("/v1/reads/{read_id}/screenshot"));
         }
         self
     }
@@ -613,6 +614,48 @@ impl From<Part> for WantedPart {
             Part::Screenshot => Self::Screenshot,
             Part::Network => Self::Network,
             Part::Accessibility => Self::Accessibility,
+        }
+    }
+}
+
+impl ReadContentDto {
+    pub(super) fn of(extracted: ExtractedParts, offset: usize, max_chars: usize) -> Self {
+        let mut truncated = Vec::new();
+        let mut bounded = |part: WantedPart, whole: Option<String>| {
+            whole.map(|text| {
+                let total_chars = text.chars().count();
+                if offset == 0 && total_chars <= max_chars {
+                    return text;
+                }
+                let piece: String = text.chars().skip(offset).take(max_chars).collect();
+                truncated.push(TruncatedPartDto {
+                    part,
+                    total_chars,
+                    offset: offset.min(total_chars),
+                    returned_chars: piece.chars().count(),
+                });
+                piece
+            })
+        };
+        let text = bounded(WantedPart::Text, extracted.text);
+        let markdown = bounded(WantedPart::Markdown, extracted.markdown);
+        let html = bounded(WantedPart::Html, extracted.html);
+        Self {
+            metadata: extracted.metadata.map(MetadataDto::from),
+            text,
+            markdown,
+            html,
+            links: extracted
+                .links
+                .map(|links| links.into_iter().map(LinkDto::from).collect()),
+            data: extracted.data.map(DataDto::from),
+            assets: extracted
+                .assets
+                .map(|assets| assets.into_iter().map(AssetDto::from).collect()),
+            matches: extracted.matches,
+            fields: extracted.fields,
+            truncated,
+            ..Self::default()
         }
     }
 }
