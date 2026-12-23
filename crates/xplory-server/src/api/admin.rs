@@ -3,7 +3,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use utoipa::ToSchema;
 use xplory::access::application::{IssueKeyCommand, IssuedKeyDto, KeyDto, RevokeKeyCommand};
 use xplory::access::contract::{Caller, Capability};
@@ -34,7 +34,69 @@ pub(crate) struct IssueKeyRequest {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ImportedProfile {
     name: String,
+    /// How many cookies the profile now holds.
     cookies: usize,
+}
+
+/// The cookies a profile starts with: a browser storage state, or the list alone.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub(crate) enum ProfileCookiesRequest {
+    StorageState(ProfileStorageState),
+    Cookies(Vec<ProfileCookie>),
+}
+
+/// The file a browser automation tool saves as its storage state. Only `cookies` is read.
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct ProfileStorageState {
+    cookies: Vec<ProfileCookie>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct ProfileCookie {
+    name: String,
+    value: String,
+    /// The host the cookie belongs to; a leading dot includes its subdomains.
+    domain: String,
+    /// `/` when left out.
+    #[serde(default)]
+    path: Option<String>,
+    /// Seconds since 1970. Without it the cookie lasts for the session.
+    #[serde(default)]
+    expires: Option<f64>,
+    /// Also accepted as `httpOnly`.
+    #[serde(default, alias = "httpOnly")]
+    http_only: bool,
+    #[serde(default)]
+    secure: bool,
+    /// `Strict`, `Lax` or `None`. Also accepted as `sameSite`.
+    #[serde(default, alias = "sameSite")]
+    same_site: Option<String>,
+}
+
+impl ProfileCookiesRequest {
+    fn into_cookies_json(self) -> String {
+        let (Self::StorageState(ProfileStorageState { cookies }) | Self::Cookies(cookies)) = self;
+        let cookies: Vec<Value> = cookies
+            .into_iter()
+            .map(|cookie| {
+                json!({
+                    "name": cookie.name,
+                    "value": cookie.value,
+                    "domain": cookie.domain,
+                    "path": cookie.path.unwrap_or_else(|| "/".to_owned()),
+                    "expires": cookie
+                        .expires
+                        .filter(|expires| *expires > 0.0)
+                        .map(|expires| expires as i64),
+                    "http_only": cookie.http_only,
+                    "secure": cookie.secure,
+                    "same_site": cookie.same_site,
+                })
+            })
+            .collect();
+        Value::Array(cookies).to_string()
+    }
 }
 
 #[utoipa::path(
@@ -135,7 +197,7 @@ pub(crate) async fn list_profiles(
     path = "/v1/profiles/{name}",
     tag = "admin",
     params(("name" = String, Path, description = "Lowercase letters, digits and dashes")),
-    request_body(content = Object, description = "A list of cookies, or a browser storage state with a `cookies` list"),
+    request_body = ProfileCookiesRequest,
     responses((status = 200, body = ImportedProfile), (status = 422, body = ProblemBody)),
     security(("key" = []))
 )]
@@ -143,7 +205,7 @@ pub(crate) async fn import_profile(
     State(state): State<ApiState>,
     Extension(caller): Extension<Caller>,
     ApiPath(name): ApiPath<String>,
-    ApiJson(cookies): ApiJson<Value>,
+    ApiJson(request): ApiJson<ProfileCookiesRequest>,
 ) -> ApiResult<Response> {
     let imported = state
         .xplory
@@ -152,7 +214,7 @@ pub(crate) async fn import_profile(
         .execute(ImportProfileCommand {
             caller,
             name: name.clone(),
-            cookies_json: cookies.to_string(),
+            cookies_json: request.into_cookies_json(),
         })
         .await?;
     Ok(charged(

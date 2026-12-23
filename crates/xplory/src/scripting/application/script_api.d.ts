@@ -44,6 +44,8 @@ interface ReadOptions {
     viewport?: { width: number; height: number };
     profile?: string;
     full_page?: boolean;
+    /** Also return the screenshot as `content.screenshot.base64`. */
+    inline_screenshot?: boolean;
     /** Kinds of resources the page does not load. */
     block?: ('image' | 'font' | 'media' | 'stylesheet')[];
     /** Parts of addresses; matching responses come back with their body in `content.captured`. */
@@ -58,6 +60,8 @@ interface ReadOptions {
     /** Named fields, returned as `content.fields`. Without `want`, only they come back. */
     extract?: Record<string, Field>;
     max_chars?: number;
+    /** Characters of `text`, `markdown` and `html` to skip: read on after a truncated answer. */
+    offset?: number;
   };
   limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number };
 }
@@ -84,27 +88,76 @@ type Action =
   | { action: 'wait_for'; selector: string }
   | { action: 'wait'; milliseconds: number };
 
+/** What to do after a failure: give up, wait, repeat in a browser, or change the request. */
+type Retry = 'never' | 'later' | 'with_browser' | 'with_changes';
+
+interface Failure {
+  code: string;
+  detail: string;
+  retry: Retry;
+  retry_after_seconds?: number;
+}
+
+/** A value and where on the page it was found, such as `open_graph` or `site_resolver:oembed`. */
+interface Sourced {
+  value: string;
+  source: string;
+}
+
+interface Exchange {
+  url: string;
+  method: string;
+  status: number | null;
+  resource_kind: string;
+  content_type?: string;
+  body?: string;
+  truncated?: boolean;
+}
+
+interface Content {
+  metadata?: {
+    title?: Sourced; description?: Sourced; site_name?: Sourced; image?: Sourced; icon?: Sourced;
+    author?: Sourced; language?: string; canonical?: string; published_at?: string;
+  };
+  text?: string;
+  markdown?: string;
+  html?: string;
+  links?: { url: string; text: string; rel: string[]; kind: string; same_site: boolean }[];
+  /** What the page declares about itself: its JSON-LD blocks and its OpenGraph and Twitter properties. */
+  data?: { linked_data: unknown[]; open_graph: Record<string, string>; twitter: Record<string, string> };
+  assets?: { url: string; kind: string }[];
+  http?: {
+    status: number; final_url: string; headers: { name: string; value: string }[];
+    redirects: number; elapsed_ms: number; truncated: boolean;
+  };
+  matches?: string[];
+  fields?: Record<string, unknown>;
+  /** `base64` is present only when the read asked for `page.inline_screenshot`. */
+  screenshot?: { media_type: string; bytes: number; url?: string; base64?: string };
+  network?: Exchange[];
+  captured?: Exchange[];
+  accessibility?: unknown;
+  /** Parts cut short. Read on with `select.offset`. */
+  truncated?: { part: Part; total_chars: number; offset: number; returned_chars: number }[];
+}
+
 interface Read {
   id: string;
   ok: boolean;
   url: string;
   final_url: string | null;
   status: number | null;
+  /** How it was read, as `kind` or `kind:implementation`: `fetch`, `browser:cdp`, `site:oembed`. */
   via: string | null;
   cached: boolean;
+  cached_from?: string;
+  cached_at?: string;
   cost: number;
-  failure: { code: string; detail: string } | null;
-  content: {
-    metadata?: Record<string, unknown>;
-    text?: string;
-    markdown?: string;
-    html?: string;
-    links?: { url: string; text: string; kind: string }[];
-    data?: unknown[];
-    fields?: Record<string, unknown>;
-    captured?: { address: string; status: number | null; content_type?: string; body?: string; is_truncated?: boolean }[];
-    [part: string]: unknown;
-  } | null;
+  elapsed_ms: number;
+  recorded_at: string;
+  failure: Failure | null;
+  content: Content | null;
+  trace: { step: string; outcome: string; detail: string; cost: number; elapsed_ms: number }[];
 }
 
 interface SearchOptions {

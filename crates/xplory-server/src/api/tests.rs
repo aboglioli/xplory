@@ -621,6 +621,21 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
         .await;
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 
+    let state = json!({
+        "cookies": [
+            { "name": "a", "value": "b", "domain": ".shop.example", "path": "/", "expires": 1893456000.5, "httpOnly": true, "secure": true, "sameSite": "Lax" },
+            { "name": "s", "value": "1", "domain": "shop.example", "expires": -1 }
+        ],
+        "origins": []
+    });
+    let (status, saved) = server
+        .call(Method::PUT, "/v1/profiles/shop", Some(&admin), Some(state))
+        .await
+        .json::<Value>()
+        .await
+        .map(|saved| (StatusCode::OK, saved))
+        .unwrap();
+    assert_eq!((status, &saved["cookies"]), (StatusCode::OK, &json!(2)));
     let cookies = json!([{ "name": "sid", "value": "1", "domain": "shop.example", "path": "/" }]);
     let imported = server
         .call(
@@ -714,6 +729,8 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         "SessionStepAnswerDto",
         "OpenPageDto",
         "ReadOpenPageRequest",
+        "ProfileCookiesRequest",
+        "ProfileCookie",
         "UsageDto",
         "KeyDto",
         "ProblemBody",
