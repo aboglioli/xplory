@@ -13,7 +13,7 @@ Status: first version in development. The API under `/v1` may still change befor
 | Endpoint | Does |
 |---|---|
 | `POST /v1/read` | reads one page: metadata, text, Markdown, links, structured data, named fields, screenshot |
-| `POST /v1/reads` | reads up to 20 pages in one request |
+| `POST /v1/batch` | reads up to 20 pages in one request, with shared defaults and a budget |
 | `GET /v1/reads`, `GET /v1/reads/{id}` | the history of your reads and their stored content |
 | `POST /v1/search` | searches the web through a SearXNG instance |
 | `POST /v1/run` | runs a JavaScript or TypeScript function in a sandbox next to the browser |

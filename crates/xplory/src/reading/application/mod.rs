@@ -22,7 +22,7 @@ pub use read_page::{
     FieldRuleSpec, FieldSpec, LimitOptions, PageOptions, ReadPage, ReadPageCommand, ReadPageDeps,
     ReadPageRequest, RequestOptions, SelectOptions, Selectors,
 };
-pub use read_pages::{BatchReadDto, ReadBatchDto, ReadPages, ReadPagesRequest, RefusedReadDto};
+pub use read_pages::{BatchLimits, BatchReadDto, ReadBatchDto, ReadPages, ReadPagesRequest};
 pub use read_settings::ReadSettings;
 
 pub struct ReadingApplication {

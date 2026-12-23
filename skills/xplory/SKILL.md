@@ -20,7 +20,7 @@ contract is at `GET /openapi.json`.
 | You want | Use |
 |---|---|
 | The content of a page you already have the address of | `POST /v1/read` |
-| The same for several addresses at once (up to 20) | `POST /v1/reads` with `{"reads": [ ... ]}` |
+| The same for several addresses at once (up to 20) | `POST /v1/batch` with `{"defaults": { ... }, "reads": [{"url": ...}, ...]}` |
 | Addresses for a question | `POST /v1/search` |
 | Many pages, pagination, clicks, or a result combined from several pages | `POST /v1/run` |
 | To look around a page while you work out selectors | a session: `POST /v1/sessions` |

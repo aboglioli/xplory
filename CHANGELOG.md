@@ -16,8 +16,10 @@
 
 ### Added
 
-- `POST /v1/reads` reads up to 20 pages in one request, a few at a time, and answers each in order: the read,
-  or why that one request was refused.
+- `POST /v1/batch` reads up to 20 pages in one request, a few at a time, and answers each in order with its
+  own `ok`. `defaults` holds what every read asks unless it says otherwise, a read may carry a `key` that comes
+  back on its answer, an invalid read answers `invalid_request` without affecting the others, and
+  `limits.max_cost` stops new reads once the batch has spent it.
 - Page actions `type`, `check`, `uncheck`, `wait_for_url`, `go_back` and `reload`; `text=` and `role=`
   selectors in every action; and `$eval`, `$$eval`, `textContent`, `getAttribute`, `count`, `isVisible` and
   `title` on a script's page.

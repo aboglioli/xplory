@@ -52,11 +52,11 @@ pub(crate) async fn read_page(
 
 #[utoipa::path(
     post,
-    path = "/v1/reads",
+    path = "/v1/batch",
     tag = "read",
     request_body = ReadPagesRequest,
     responses(
-        (status = 200, description = "One entry per read, in the order asked: the read, or why that one request was refused", body = ReadBatchDto),
+        (status = 200, description = "One answer per read, in the order asked; each has its own `ok`", body = ReadBatchDto),
         (status = 401, body = ProblemBody),
         (status = 422, body = ProblemBody),
         (status = 429, body = ProblemBody),

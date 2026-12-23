@@ -208,13 +208,20 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     assert_eq!(again["cached"], true);
     assert_eq!(again["cost"], 0);
 
-    let batch = json!({ "reads": [
-        { "url": url, "select": { "extract": { "name": "h1", "links": { "selector": "a", "attribute": "href", "all": true } } } },
-        { "url": "not a url" },
-        { "url": format!("{}/missing", server.site), "want": ["text"] },
-    ] });
+    let batch = json!({
+        "defaults": {
+            "want": ["text"],
+            "select": { "extract": { "name": "h1", "links": { "selector": "a", "attribute": "href", "all": true } } },
+        },
+        "reads": [
+            { "key": "nova", "url": url },
+            { "url": "not a url" },
+            { "url": format!("{}/missing", server.site), "select": {} },
+            { "url": url, "wait_for": "h1" },
+        ],
+    });
     let response = server
-        .call(Method::POST, "/v1/reads", Some(&key), Some(batch))
+        .call(Method::POST, "/v1/batch", Some(&key), Some(batch))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     let spent = response.headers()["x-xplory-cost"]
@@ -223,25 +230,47 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
         .to_owned();
     let batch: Value = response.json().await.unwrap();
     let reads = batch["reads"].as_array().unwrap();
-    assert_eq!(reads.len(), 3);
+    assert_eq!(reads.len(), 4);
+    assert_eq!(reads[0]["key"], "nova", "{batch}");
+    assert_eq!(reads[0]["ok"], true);
+    assert!(reads[0]["content"]["fields"]["name"].is_string());
+    assert!(reads[0]["content"]["text"].is_string());
     assert!(
-        reads[0]["read"]["content"]["fields"]["name"].is_string(),
-        "{batch}"
-    );
-    assert!(
-        reads[0]["read"]["content"]["fields"]["links"]
+        reads[0]["content"]["fields"]["links"]
             .to_string()
             .contains("/specs")
     );
-    assert_eq!(reads[1]["refused"]["code"], "validation");
-    assert_eq!(reads[2]["read"]["failure"]["code"], "http_error");
+    assert_eq!(reads[1]["ok"], false);
+    assert_eq!(reads[1]["url"], "not a url");
+    assert_eq!(reads[1]["failure"]["code"], "invalid_request");
+    assert_eq!(reads[1]["cost"], 0);
+    assert!(reads[1].get("id").is_none());
+    assert_eq!(reads[2]["failure"]["code"], "http_error");
+    assert_eq!(reads[3]["failure"]["code"], "invalid_request");
     assert_eq!(batch["cost"].to_string(), spent);
-    let (status, _) = server.post("/v1/reads", &key, json!({ "reads": [] })).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let fresh = json!({ "url": url, "limits": { "max_age_seconds": 0 } });
+    let (_, bounded) = server
+        .post(
+            "/v1/batch",
+            &key,
+            json!({ "limits": { "max_cost": 1 }, "reads": [fresh, fresh, fresh, fresh, fresh] }),
+        )
+        .await;
+    assert_eq!(bounded["cost"], 4, "{bounded}");
+    assert_eq!(bounded["reads"][4]["failure"]["code"], "budget_exceeded");
+    for refused in [
+        json!({ "reads": [] }),
+        json!({ "defaults": { "url": url }, "reads": [{ "url": url }] }),
+        json!({ "defaults": { "wait_for": "h1" }, "reads": [{ "url": url }] }),
+    ] {
+        let (status, _) = server.post("/v1/batch", &key, refused).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
 
     let (status, history) = server.get("/v1/reads?limit=10", &key).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(history.as_array().unwrap().len(), 4);
+    assert_eq!(history.as_array().unwrap().len(), 8);
     let (status, stored) = server
         .get(&format!("/v1/reads/{}", read["id"].as_str().unwrap()), &key)
         .await;
