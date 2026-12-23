@@ -15,7 +15,7 @@ use xplory::access::contract::Cost;
 use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
 use xplory::{BrowserSettings, Xplory, XplorySettings};
 
-use super::{ApiState, Metrics, router};
+use super::{ApiState, IdempotentAnswers, Metrics, router};
 
 const ARTICLE: &str = r#"<!doctype html><html lang="en"><head><title>Nova headphones</title>
 <meta name="description" content="Wireless headphones with a long battery">
@@ -60,6 +60,7 @@ impl Server {
             request_timeout: Duration::from_secs(30),
             session_cost: Cost::new(5),
             metrics: Arc::new(Metrics::default()),
+            idempotent: Arc::new(IdempotentAnswers::new(64 * 1024)),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -947,4 +948,54 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_request_repeated_with_its_idempotency_key_is_answered_once() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "run"], 120, 0).await;
+    let send = |body: Value, idempotency_key: &'static str| {
+        server
+            .client
+            .post(format!("{}/v1/run", server.api))
+            .bearer_auth(&key)
+            .header("idempotency-key", idempotency_key)
+            .json(&body)
+            .send()
+    };
+    let counting = json!({ "source": "() => Date.now() + Math.random()" });
+
+    let first = send(counting.clone(), "attempt-1").await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert!(first.headers().get("idempotent-replayed").is_none());
+    assert_eq!(first.headers()["x-xplory-cost"], "1");
+    let first: Value = first.json().await.unwrap();
+
+    let again = send(counting.clone(), "attempt-1").await.unwrap();
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(again.headers()["idempotent-replayed"], "true");
+    assert_eq!(again.headers()["x-xplory-cost"], "0");
+    let again: Value = again.json().await.unwrap();
+    assert_eq!(again["value"], first["value"]);
+    assert_eq!(again["cost"], 1);
+    assert_eq!(again["usage"]["cost"], 0);
+
+    let other = send(counting.clone(), "attempt-2").await.unwrap();
+    let other: Value = other.json().await.unwrap();
+    assert_ne!(other["value"], first["value"]);
+
+    let different = send(json!({ "source": "() => 1" }), "attempt-1")
+        .await
+        .unwrap();
+    assert_eq!(different.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let different: Value = different.json().await.unwrap();
+    assert_eq!(different["errors"][0]["field"], "Idempotency-Key");
+
+    let refused = send(json!({ "nonsense": true }), "attempt-3")
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let retried = send(counting, "attempt-3").await.unwrap();
+    assert_eq!(retried.status(), StatusCode::OK);
+    assert!(retried.headers().get("idempotent-replayed").is_none());
 }

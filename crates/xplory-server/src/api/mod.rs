@@ -1,5 +1,6 @@
 mod admin;
 mod admission;
+mod idempotency;
 mod meta;
 mod problem;
 mod reads;
@@ -24,6 +25,7 @@ use serde::Serialize;
 use xplory::Xplory;
 use xplory::access::contract::Cost;
 
+pub(crate) use idempotency::IdempotentAnswers;
 pub(crate) use problem::Problem;
 
 pub(crate) type ApiResult<T> = Result<T, Problem>;
@@ -35,6 +37,7 @@ pub(crate) struct ApiState {
     pub(crate) request_timeout: Duration,
     pub(crate) session_cost: Cost,
     pub(crate) metrics: Arc<Metrics>,
+    pub(crate) idempotent: Arc<IdempotentAnswers>,
 }
 
 #[derive(Default)]
@@ -103,14 +106,17 @@ pub(crate) fn charged<T: Serialize>(status: StatusCode, body: &T, cost: u64) -> 
 }
 
 pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
+    let retried_safely = Router::new()
+        .route("/batch", post(reads::read_pages))
+        .route("/run", post(scripts::run_script))
+        .route_layer(from_fn_with_state(state.clone(), idempotency::once_per_key));
     let versioned = Router::new()
         .route("/read", post(reads::read_page))
         .route("/reads", get(reads::list_reads))
-        .route("/batch", post(reads::read_pages))
+        .merge(retried_safely)
         .route("/reads/{id}", get(reads::get_read))
         .route("/reads/{id}/screenshot", get(reads::get_screenshot))
         .route("/search", post(search::search_web))
-        .route("/run", post(scripts::run_script))
         .route("/run/api", get(scripts::script_api))
         .route("/programs", get(scripts::list_programs))
         .route(

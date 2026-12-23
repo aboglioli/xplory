@@ -11,7 +11,7 @@ use xplory::access::contract::{Caller, Capability, Cost};
 use xplory::browsing::application::ImportProfileCommand;
 use xplory::postgres::PostgresDatabase;
 
-use crate::api::{ApiState, Metrics, router};
+use crate::api::{ApiState, IdempotentAnswers, Metrics, router};
 use crate::config::{Config, LogFormat};
 use crate::{Command, KeyCommand, ProfileCommand};
 
@@ -41,6 +41,7 @@ async fn serve(config: Config) -> Result<(), String> {
         request_timeout: config.request_timeout(),
         session_cost: Cost::new(config.costs.browser),
         metrics: Arc::new(Metrics::default()),
+        idempotent: Arc::new(IdempotentAnswers::new(config.server.max_body_bytes)),
     };
     let listener = TcpListener::bind(config.server.listen)
         .await

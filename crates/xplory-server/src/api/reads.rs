@@ -58,6 +58,7 @@ pub(crate) async fn read_page(
     post,
     path = "/v1/batch",
     tag = "read",
+    params(("Idempotency-Key" = Option<String>, Header, description = "Any text of your own, up to 255 characters. A repeat with the same key and the same body gets the first answer back with `Idempotent-Replayed: true` and costs nothing; the same key with another body is refused. Answers are kept for a day, in the memory of this process.")),
     request_body = ReadPagesRequest,
     responses(
         (status = 200, description = "One answer per read, in the order asked; each has its own `ok`", body = ReadBatchDto),
