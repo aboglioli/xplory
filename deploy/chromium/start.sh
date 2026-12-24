@@ -4,7 +4,17 @@ set -eu
 width=${BROWSER_SIZE%x*}
 height=${BROWSER_SIZE#*x}
 
+display=${DISPLAY#:}
+rm -f "/tmp/.X${display}-lock" "/tmp/.X11-unix/X${display}" /home/browser/profile/Singleton*
+
 Xvfb "$DISPLAY" -screen 0 "${width}x${height}x24" -nolisten tcp &
+
+waited=0
+until [ -S "/tmp/.X11-unix/X${display}" ]; do
+    waited=$((waited + 1))
+    [ "$waited" -le 100 ] || exit 1
+    sleep 0.1
+done
 
 if [ "${LIVE_VIEW}" = "on" ]; then
     x11vnc -display "$DISPLAY" -forever -shared -nopw -quiet -rfbport 5900 -localhost &
