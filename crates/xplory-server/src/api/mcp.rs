@@ -8,16 +8,18 @@ use axum::extract::State;
 use axum::http::header::{HOST, ORIGIN};
 use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use utoipa::ToSchema;
 use xplory::access::contract::Caller;
-use xplory::kernel::DomainError;
-use xplory::reading::application::{FailureDto, ReadPageRequest, ReadPagesRequest};
+use xplory::kernel::{DomainError, Listed};
+use xplory::reading::application::{CrawlRequest, FailureDto, ReadPageRequest, ReadPagesRequest};
 use xplory::search::application::SearchWebRequest;
 
 use super::meta::DESCRIPTION;
 use super::scripts::RunRequest;
+use super::watches::{CreateWatchRequest, watch_id};
 use super::{ApiState, Enveloped, Spent};
 
 const CURRENT_VERSION: &str = "2026-07-28";
@@ -34,7 +36,8 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 const TOOLS_TTL_MS: u64 = 3_600_000;
 const INSTRUCTIONS: &str = "xplory reads the web. `read` answers one address with the parts you name in `want` \
     (metadata, markdown, text, links, fields and more); `batch` reads up to 20 addresses in one call; \
-    `search` finds addresses for a question; `run` executes a script that can read, search and drive a page. \
+    `crawl` follows the links of a site; `search` finds addresses for a question; `run` executes a script that can read, search and drive a page; \
+    `watch` checks an address on a schedule and tells you when it changes. \
     A page that could not be read is still an answer: look at `ok` and `failure.retry`.";
 
 struct Tool {
@@ -45,7 +48,7 @@ struct Tool {
     is_read_only: bool,
 }
 
-const TOOLS: [Tool; 4] = [
+const TOOLS: [Tool; 8] = [
     Tool {
         name: "read",
         title: "Read a page",
@@ -63,6 +66,14 @@ const TOOLS: [Tool; 4] = [
         is_read_only: true,
     },
     Tool {
+        name: "crawl",
+        title: "Read a site",
+        description: "Read a page, then the pages it links to, up to `follow.max_pages` and `follow.max_depth`. \
+            Narrow it with `follow.include` paths such as `/docs/*`. Ask only for `links` to map a site.",
+        request_schema: "CrawlRequest",
+        is_read_only: true,
+    },
+    Tool {
         name: "search",
         title: "Search the web",
         description: "Search the web and return addresses with their titles and snippets. Read the ones that \
@@ -77,6 +88,29 @@ const TOOLS: [Tool; 4] = [
             that can read, search and drive a browser page. Use it for work with steps: paginate, follow links, \
             fill a form, combine results. Only the returned value comes back.",
         request_schema: "RunRequest",
+        is_read_only: false,
+    },
+    Tool {
+        name: "watch",
+        title: "Watch a page",
+        description: "Check an address on a schedule and send a notice when `condition` is met: it changes, a number \
+            falls below or rises above a value, a phrase appears. Watch one thing with `read.select.extract`. \
+            Use this instead of reading the same page again and again.",
+        request_schema: "CreateWatchRequest",
+        is_read_only: false,
+    },
+    Tool {
+        name: "list_watches",
+        title: "List your watches",
+        description: "Every watch of your key, with what its last check saw.",
+        request_schema: "ListWatchesArguments",
+        is_read_only: true,
+    },
+    Tool {
+        name: "remove_watch",
+        title: "Remove a watch",
+        description: "Stop checking an address. Its past checks are no longer listed.",
+        request_schema: "RemoveWatchArguments",
         is_read_only: false,
     },
 ];
@@ -100,6 +134,17 @@ static REQUEST_SCHEMAS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         })
         .collect()
 });
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListWatchesArguments {}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoveWatchArguments {
+    /// The `id` of the watch.
+    id: String,
+}
 
 struct Rejection {
     status: StatusCode,
@@ -319,6 +364,50 @@ async fn call(state: &ApiState, caller: Caller, params: &Value) -> Result<(Value
                 .execute(caller, request)
                 .await
                 .map(|batch| shown(&batch, true, batch.cost)),
+        },
+        "crawl" => match parsed::<CrawlRequest>(arguments) {
+            Err(error) => Err(error),
+            Ok(request) => state
+                .xplory
+                .reading
+                .crawl_site
+                .execute(caller, request)
+                .await
+                .map(|crawl| shown(&crawl, true, crawl.cost)),
+        },
+        "watch" => match parsed::<CreateWatchRequest>(arguments)
+            .and_then(|request| request.into_command(caller))
+        {
+            Err(error) => Err(error),
+            Ok(command) => state
+                .xplory
+                .watching
+                .create_watch
+                .execute(command)
+                .await
+                .map(|created| shown(&created.watch, true, created.cost)),
+        },
+        "list_watches" => match parsed::<ListWatchesArguments>(arguments) {
+            Err(error) => Err(error),
+            Ok(ListWatchesArguments {}) => state
+                .xplory
+                .watching
+                .list_watches
+                .execute(caller, false)
+                .await
+                .map(|watches| shown(&Listed::whole(watches), true, 0)),
+        },
+        "remove_watch" => match parsed::<RemoveWatchArguments>(arguments)
+            .and_then(|request| watch_id(&request.id))
+        {
+            Err(error) => Err(error),
+            Ok(id) => state
+                .xplory
+                .watching
+                .remove_watch
+                .execute(caller, id)
+                .await
+                .map(|()| shown(&json!({ "removed": id.to_string() }), true, 0)),
         },
         "search" => match parsed::<SearchWebRequest>(arguments) {
             Err(error) => Err(error),

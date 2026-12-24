@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,6 +10,8 @@ use xplory::access::contract::Cost;
 use xplory::browsing::application::BrowsingSettings;
 use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
 use xplory::scripting::application::ScriptingSettings;
+use xplory::watching::domain::DestinationName;
+use xplory::watching::infrastructure::{NtfySettings, WebhookSettings};
 use xplory::{BrowserSettings, DatabaseSettings, SearchSettings, XplorySettings};
 
 const ENVIRONMENT_PREFIX: &str = "XPLORY_";
@@ -26,6 +29,7 @@ pub(crate) struct Config {
     pub(crate) search: Option<SearchConfig>,
     pub(crate) browser: Option<BrowserConfig>,
     pub(crate) scripting: ScriptingConfig,
+    pub(crate) notices: NoticesConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -142,6 +146,71 @@ pub(crate) struct ScriptingConfig {
     pub(crate) max_concurrent_runs: usize,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct NoticesConfig {
+    pub(crate) ntfy: Vec<NtfyConfig>,
+    pub(crate) webhook: Vec<WebhookConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NtfyConfig {
+    pub(crate) name: String,
+    #[serde(default = "default_ntfy_server")]
+    pub(crate) server: String,
+    pub(crate) topic: String,
+    pub(crate) token_env: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WebhookConfig {
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) secret_env: String,
+}
+
+impl NoticesConfig {
+    fn destinations(&self) -> Result<(Vec<NtfySettings>, Vec<WebhookSettings>), String> {
+        let mut names = HashSet::new();
+        let mut name = |text: &str| {
+            if !names.insert(text.to_owned()) {
+                return Err(format!("notices: {text} is declared twice"));
+            }
+            DestinationName::new(text).map_err(|error| format!("notices: {error}"))
+        };
+        let secret = |variable: &str| {
+            std::env::var(variable)
+                .map_err(|_| format!("notices: the environment variable {variable} is not set"))
+        };
+        let ntfy = self
+            .ntfy
+            .iter()
+            .map(|ntfy| {
+                Ok(NtfySettings {
+                    name: name(&ntfy.name)?,
+                    server: ntfy.server.clone(),
+                    topic: ntfy.topic.clone(),
+                    token: ntfy.token_env.as_deref().map(secret).transpose()?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let webhooks = self
+            .webhook
+            .iter()
+            .map(|webhook| {
+                Ok(WebhookSettings {
+                    name: name(&webhook.name)?,
+                    address: webhook.url.clone(),
+                    secret: secret(&webhook.secret_env)?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((ntfy, webhooks))
+    }
+}
+
 impl Config {
     pub(crate) fn load(path: Option<&Path>) -> Result<Self, String> {
         let mut figment = Figment::new();
@@ -236,6 +305,7 @@ impl Config {
         } else {
             None
         };
+        let (ntfy, webhooks) = self.notices.destinations()?;
         Ok(XplorySettings {
             database: self.database.as_ref().map(|database| DatabaseSettings {
                 url: database.url.clone(),
@@ -259,6 +329,8 @@ impl Config {
             browser,
             browsing,
             scripting,
+            ntfy,
+            webhooks,
         })
     }
 
@@ -357,6 +429,10 @@ fn positive_millis(name: &str, milliseconds: u64) -> Result<Duration, String> {
     Ok(Duration::from_millis(milliseconds))
 }
 
+fn default_ntfy_server() -> String {
+    "https://ntfy.sh".to_owned()
+}
+
 fn default_connections() -> u32 {
     10
 }
@@ -426,6 +502,13 @@ mod tests {
         assert!(parse("[fetch]\nallowed_ports = []\n").is_err());
         assert!(parse("[fetch]\nallow_private = [\"10.0.0.0/99\"]\n").is_err());
         assert!(parse("[fetch]\ntimeout_ms = 0\n").is_err());
+        let ntfy = "[[notices.ntfy]]\nname = \"phone\"\ntopic = \"alerts\"\n";
+        assert_eq!(parse(ntfy).unwrap().ntfy[0].server, "https://ntfy.sh");
+        assert!(parse(&ntfy.repeat(2)).is_err());
+        assert!(
+            parse("[[notices.webhook]]\nname = \"hook\"\nurl = \"https://example.com\"\nsecret_env = \"XPLORY_TEST_UNSET\"\n")
+                .is_err()
+        );
         assert!(
             parse("[scripting]\nenabled = false\n")
                 .unwrap()

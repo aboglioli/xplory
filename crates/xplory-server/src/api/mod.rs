@@ -1,5 +1,6 @@
 mod admin;
 mod admission;
+mod crawl;
 mod idempotency;
 mod mcp;
 mod meta;
@@ -8,6 +9,7 @@ mod reads;
 mod scripts;
 mod search;
 mod sessions;
+mod watches;
 
 #[cfg(test)]
 mod tests;
@@ -110,6 +112,7 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
     let retried_safely = Router::new()
         .route("/batch", post(reads::read_pages))
         .route("/run", post(scripts::run_script))
+        .route("/crawl", post(crawl::crawl_site))
         .route_layer(from_fn_with_state(state.clone(), idempotency::once_per_key));
     let versioned = Router::new()
         .route("/read", post(reads::read_page))
@@ -133,6 +136,17 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
         .route("/sessions/{id}", delete(sessions::close_session))
         .route("/sessions/{id}/steps", post(sessions::run_step))
         .route("/sessions/{id}/read", post(sessions::read_open_page))
+        .route(
+            "/watches",
+            get(watches::list_watches).post(watches::create_watch),
+        )
+        .route(
+            "/watches/{id}",
+            get(watches::get_watch).delete(watches::remove_watch),
+        )
+        .route("/watches/{id}/state", put(watches::set_watch_state))
+        .route("/watches/{id}/check", post(watches::check_watch))
+        .route("/watches/{id}/checks", get(watches::list_checks))
         .route("/profiles", get(admin::list_profiles))
         .route(
             "/profiles/{name}",

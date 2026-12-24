@@ -16,6 +16,7 @@ use crate::config::{Config, LogFormat};
 use crate::{Command, KeyCommand, ProfileCommand};
 
 const OPERATOR: &str = "operator";
+const WATCH_ROUND: Duration = Duration::from_secs(30);
 
 pub(crate) async fn run(command: Command, config: Config) -> Result<(), String> {
     match command {
@@ -61,10 +62,12 @@ async fn serve(config: Config) -> Result<(), String> {
         Arc::clone(&xplory),
         Duration::from_secs(config.server.maintenance_minutes.max(1) * 60),
     ));
+    let watches = tokio::spawn(check_watches(Arc::clone(&xplory)));
     let served = axum::serve(listener, router(state, config.server.max_body_bytes))
         .with_graceful_shutdown(stop_signal())
         .await;
     maintenance.abort();
+    watches.abort();
     xplory.stop().await;
     tracing::info!("stopped");
     served.map_err(|error| format!("the server failed: {error}"))
@@ -77,6 +80,17 @@ async fn maintain(xplory: Arc<Xplory>, every: Duration) {
         ticks.tick().await;
         if let Err(error) = xplory.maintain().await {
             tracing::warn!(%error, "maintenance failed");
+        }
+    }
+}
+
+async fn check_watches(xplory: Arc<Xplory>) {
+    let mut ticks = interval(WATCH_ROUND);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        if let Err(error) = xplory.check_watches().await {
+            tracing::warn!(%error, "the watches could not be checked");
         }
     }
 }

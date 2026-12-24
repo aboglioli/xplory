@@ -1,9 +1,11 @@
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
+use axum::http::HeaderMap;
 use axum::response::Html;
-use axum::routing::get;
+use axum::routing::{get, post};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 use testcontainers::GenericImage;
@@ -13,6 +15,8 @@ use tokio::net::TcpListener;
 use xplory::access::application::IssueKeyCommand;
 use xplory::access::contract::Cost;
 use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
+use xplory::watching::domain::DestinationName;
+use xplory::watching::infrastructure::WebhookSettings;
 use xplory::{BrowserSettings, Xplory, XplorySettings};
 
 use super::{ApiState, IdempotentAnswers, Metrics, router};
@@ -28,6 +32,8 @@ const ARTICLE: &str = r#"<!doctype html><html lang="en"><head><title>Nova headph
 struct Server {
     api: String,
     site: String,
+    price: Arc<AtomicU32>,
+    notices: Arc<Mutex<Vec<(String, Value)>>>,
     client: Client,
     xplory: Arc<Xplory>,
 }
@@ -40,7 +46,32 @@ impl Server {
     async fn start_with(is_auth_required: bool, browser: Option<BrowserSettings>) -> Self {
         let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site_port = site.local_addr().unwrap().port();
-        let pages = Router::new().route("/nova", get(|| async { Html(ARTICLE) }));
+        let price = Arc::new(AtomicU32::new(120));
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let (shown, received) = (Arc::clone(&price), Arc::clone(&notices));
+        let guide = |name: &str, links: &str| {
+            Html(format!(
+                "<html><head><title>{name}</title></head><body><article><h1>{name}</h1><p>{}</p>{links}</article></body></html>",
+                "This guide explains one part of the product in enough words to be a page. "
+                    .repeat(4)
+            ))
+        };
+        let pages = Router::new()
+            .route("/nova", get(|| async { Html(ARTICLE) }))
+            .route("/docs/", get(move || async move {
+                guide("Start", r#"<a href="/docs/install">Install</a> <a href="/docs/use#top">Use</a> <a href="/nova">Shop</a>"#)
+            }))
+            .route("/docs/install", get(move || async move {
+                guide("Install", r#"<a href="/docs/">Start</a> <a href="/docs/missing">Gone</a>"#)
+            }))
+            .route("/docs/use", get(move || async move { guide("Use", "") }))
+            .route("/price", get(move || async move {
+                Html(format!("<html><head><title>Nova</title></head><body><b class=price>US$ {}.50</b></body></html>", shown.load(Ordering::SeqCst)))
+            }))
+            .route("/hook", post(move |headers: HeaderMap, body: String| async move {
+                let signature = headers["xplory-signature"].to_str().unwrap().to_owned();
+                received.lock().unwrap().push((signature, serde_json::from_str(&body).unwrap()));
+            }));
         tokio::spawn(async move { axum::serve(site, pages).await.unwrap() });
 
         let mut settings = XplorySettings {
@@ -50,6 +81,11 @@ impl Server {
             )
             .unwrap(),
             browser,
+            webhooks: vec![WebhookSettings {
+                name: DestinationName::new("hook").unwrap(),
+                address: format!("http://127.0.0.1:{site_port}/hook"),
+                secret: "a secret of the tests".to_owned(),
+            }],
             ..XplorySettings::default()
         };
         settings.fetch.per_host_pause = Duration::ZERO;
@@ -72,6 +108,8 @@ impl Server {
         Self {
             api,
             site: format!("http://127.0.0.1:{site_port}"),
+            price,
+            notices,
             client: Client::new(),
             xplory,
         }
@@ -1126,7 +1164,19 @@ async fn the_tools_are_served_to_agents_over_the_model_context_protocol() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["read", "batch", "search", "run"]);
+    assert_eq!(
+        names,
+        [
+            "read",
+            "batch",
+            "crawl",
+            "search",
+            "run",
+            "watch",
+            "list_watches",
+            "remove_watch"
+        ]
+    );
     assert!(!listed.to_string().contains("$ref"));
     assert_eq!(tools[0]["inputSchema"]["type"], "object");
     assert_eq!(tools[0]["inputSchema"]["required"], json!(["url"]));
@@ -1270,4 +1320,147 @@ async fn the_tools_are_served_to_agents_over_the_model_context_protocol() {
             .status(),
         StatusCode::METHOD_NOT_ALLOWED
     );
+}
+
+#[tokio::test]
+async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read"], 60, 0).await;
+    let start = format!("{}/docs/", server.site);
+
+    let (status, crawl) = server
+        .post(
+            "/v1/crawl",
+            &key,
+            json!({ "url": start, "follow": { "include": ["/docs/*"] }, "read": { "want": ["metadata"] } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{crawl}");
+    assert_eq!(crawl["stopped"], "finished");
+    assert_eq!(crawl["unread_links"], 0);
+    let pages = crawl["pages"].as_array().unwrap();
+    let read: Vec<(u64, &str, bool)> = pages
+        .iter()
+        .map(|page| {
+            (
+                page["depth"].as_u64().unwrap(),
+                page["url"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix(&server.site)
+                    .unwrap(),
+                page["ok"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (0, "/docs/", true),
+            (1, "/docs/install", true),
+            (1, "/docs/use", true),
+            (2, "/docs/missing", false),
+        ],
+        "{crawl}"
+    );
+    assert_eq!(pages[1]["found_on"], start);
+    assert_eq!(pages[1]["content"]["metadata"]["title"]["value"], "Install");
+    assert!(pages[0]["content"].get("links").is_none());
+    assert_eq!(crawl["usage"]["cost"], crawl["cost"]);
+
+    let (_, short) = server
+        .post(
+            "/v1/crawl",
+            &key,
+            json!({ "url": start, "follow": { "max_pages": 1 } }),
+        )
+        .await;
+    assert_eq!(short["stopped"], "max_pages");
+    assert_eq!(short["pages"].as_array().unwrap().len(), 1);
+    assert_eq!(short["unread_links"], 3);
+
+    let (status, refused) = server
+        .post(
+            "/v1/crawl",
+            &key,
+            json!({ "url": start, "follow": { "max_pages": 0 } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused["errors"][0]["field"], "follow.max_pages");
+}
+
+#[tokio::test]
+async fn a_watched_price_is_checked_told_once_and_forgotten_when_removed() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "saved"], 60, 0).await;
+    let other = server.key(&["read", "saved"], 60, 0).await;
+    let watch = json!({
+        "url": format!("{}/price", server.site),
+        "name": "Nova",
+        "read": { "select": { "extract": { "price": ".price" } } },
+        "condition": { "when": "falls_below", "value": 100 },
+        "every_minutes": 5,
+        "notify": ["hook"],
+    });
+
+    let (status, created) = server.post("/v1/watches", &key, watch.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["last_number"], 120.5);
+    assert_eq!(created["state"], "active");
+    let path = format!("/v1/watches/{}", created["id"].as_str().unwrap());
+
+    server.price.store(90, Ordering::SeqCst);
+    for _ in 0..2 {
+        let (status, checked) = server.post(&format!("{path}/check"), &key, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{checked}");
+        assert_eq!(checked["last_number"], 90.5, "{checked}");
+        assert_eq!(checked["notice_pending"], false);
+    }
+    {
+        let notices = server.notices.lock().unwrap();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].0.starts_with("sha256="));
+        assert_eq!(notices[0].1["watch"], "Nova");
+        assert!(notices[0].1["now"].as_str().unwrap().contains("90.50"));
+    }
+    let (_, checks) = server.get(&format!("{path}/checks?limit=2"), &key).await;
+    let results: Vec<(&str, bool)> = checks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| {
+            (
+                check["result"].as_str().unwrap(),
+                check["noticed"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(results, [("same", false), ("changed", true)]);
+    assert!(checks["next_cursor"].is_string());
+
+    assert_eq!(server.get(&path, &other).await.0, StatusCode::NOT_FOUND);
+    let mut unknown = watch.clone();
+    unknown["notify"] = json!(["nobody"]);
+    let (status, _) = server.post("/v1/watches", &key, unknown).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut wordless = watch;
+    wordless["read"] = json!({ "select": { "extract": { "price": "title" } } });
+    let (status, refused) = server.post("/v1/watches", &key, wordless).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused["errors"][0]["field"], "condition");
+
+    let paused = server
+        .call(
+            Method::PUT,
+            &format!("{path}/state"),
+            Some(&key),
+            Some(json!({ "state": "paused" })),
+        )
+        .await;
+    assert_eq!(paused.json::<Value>().await.unwrap()["state"], "paused");
+    let removed = server.call(Method::DELETE, &path, Some(&key), None).await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let (_, left) = server.get("/v1/watches", &key).await;
+    assert_eq!(left["items"], json!([]));
 }

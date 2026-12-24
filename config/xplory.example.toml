@@ -86,3 +86,17 @@ max_calls = 200
 max_output_kb = 1024
 max_log_lines = 200
 max_concurrent_runs = 4
+
+# Where watches send their notices. A watch names them in "notify". Secrets stay in the environment:
+# token_env and secret_env hold the name of the variable, never the value.
+# [[notices.ntfy]]
+# name = "phone"
+# server = "https://ntfy.sh"
+# topic = "my-alerts"
+# token_env = "NTFY_TOKEN"
+#
+# Each request carries "Xplory-Signature: sha256=<HMAC-SHA256 of the body>".
+# [[notices.webhook]]
+# name = "service"
+# url = "https://service.example/hooks/xplory"
+# secret_env = "XPLORY_WEBHOOK_SECRET"

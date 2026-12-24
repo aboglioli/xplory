@@ -15,8 +15,9 @@ use xplory::kernel::DomainError;
 use xplory::reading::application::ReadWayDto;
 
 use super::admission::UsageDto;
+use super::mcp::{ListWatchesArguments, RemoveWatchArguments};
 use super::problem::{FieldError, ProblemBody};
-use super::{ApiState, Problem, admin, reads, scripts, search, sessions};
+use super::{ApiState, Problem, admin, crawl, reads, scripts, search, sessions, watches};
 
 const CAPABILITIES: [Capability; 9] = [
     Capability::Read,
@@ -45,17 +46,20 @@ pub(crate) struct CapabilitiesDto {
     capabilities: Vec<Capability>,
     /// Every way this server can read a page, cheapest first: what each answers and which request groups it honours.
     ways: Vec<ReadWayDto>,
+    /// Destinations a watch may name in `notify`.
+    notify: Vec<String>,
 }
 
 #[derive(OpenApi)]
 #[openapi(
     info(
         title = "xplory",
-        description = "Reads the web for programs: page metadata and content, search, rendered pages, browser sessions and sandboxed scripts.\n\nEvery JSON answer under `/v1` carries a `usage` object: what the request cost and what the key has left.\n\nTwo kinds of answer say something went wrong, and both use the same `code`, `detail` and `retry`. A request this server did not carry out is an HTTP error with an `application/problem+json` body (RFC 9457). A page or a script that was tried and failed is HTTP 200 with `ok: false` and a `failure`.\n\nEvery list answers `{ items, next_cursor? }`."
+        description = "Reads the web for programs: page metadata and content, search, rendered pages, browser sessions sandboxed scripts and watches that tell you when a page changes.\n\nEvery JSON answer under `/v1` carries a `usage` object: what the request cost and what the key has left.\n\nTwo kinds of answer say something went wrong, and both use the same `code`, `detail` and `retry`. A request this server did not carry out is an HTTP error with an `application/problem+json` body (RFC 9457). A page or a script that was tried and failed is HTTP 200 with `ok: false` and a `failure`.\n\nEvery list answers `{ items, next_cursor? }`."
     ),
     paths(
         reads::read_page,
         reads::read_pages,
+        crawl::crawl_site,
         reads::list_reads,
         reads::get_read,
         reads::get_screenshot,
@@ -71,6 +75,13 @@ pub(crate) struct CapabilitiesDto {
         sessions::run_step,
         sessions::read_open_page,
         sessions::close_session,
+        watches::create_watch,
+        watches::list_watches,
+        watches::get_watch,
+        watches::remove_watch,
+        watches::set_watch_state,
+        watches::check_watch,
+        watches::list_checks,
         admin::list_keys,
         admin::issue_key,
         admin::revoke_key,
@@ -79,7 +90,13 @@ pub(crate) struct CapabilitiesDto {
         admin::remove_profile,
         capabilities,
     ),
-    components(schemas(ProblemBody, FieldError, UsageDto)),
+    components(schemas(
+        ProblemBody,
+        FieldError,
+        UsageDto,
+        ListWatchesArguments,
+        RemoveWatchArguments
+    )),
     modifiers(&KeySecurity)
 )]
 struct ApiDescription;
@@ -119,6 +136,7 @@ pub(crate) async fn capabilities(
             .copied()
             .collect(),
         ways: state.xplory.reading.describe_ways.execute(),
+        notify: state.xplory.watching.notices.destinations(),
     })
 }
 
