@@ -119,6 +119,8 @@ pub struct PageSignals {
     pub asks_for_scripting: bool,
     #[serde(default)]
     pub has_empty_container: bool,
+    #[serde(default)]
+    pub is_plain_text: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -154,6 +154,7 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
         fields: None,
         signals: PageSignals {
             text_length: text.chars().count(),
+            is_plain_text: true,
             ..PageSignals::default()
         },
         markdown: wants(Part::Markdown).then(|| text.clone()),
@@ -213,7 +214,14 @@ fn signals(html: &Html) -> PageSignals {
         .any(|phrase| lowered.contains(phrase));
     PageSignals {
         text_length: text.chars().count(),
-        script_count: html.select(&fixed_selector("script")).count(),
+        script_count: html
+            .select(&fixed_selector("script"))
+            .filter(|script| {
+                script
+                    .attr("type")
+                    .is_none_or(|kind| kind == "module" || kind.contains("javascript"))
+            })
+            .count(),
         asks_for_scripting,
         has_empty_container: html
             .select(&fixed_selector("body > div, body > main, body > section"))
@@ -221,6 +229,7 @@ fn signals(html: &Html) -> PageSignals {
                 element.child_elements().next().is_none()
                     && element.text().all(|text| text.trim().is_empty())
             }),
+        is_plain_text: false,
     }
 }
 

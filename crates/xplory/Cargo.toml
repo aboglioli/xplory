@@ -25,8 +25,11 @@ dom_smoothie.workspace = true
 ego-tree.workspace = true
 encoding_rs.workspace = true
 futures.workspace = true
+feed-rs.workspace = true
 hex.workspace = true
+hmac.workspace = true
 htmd.workspace = true
+pdf-extract.workspace = true
 rand.workspace = true
 rquickjs = { workspace = true, optional = true }
 reqwest.workspace = true

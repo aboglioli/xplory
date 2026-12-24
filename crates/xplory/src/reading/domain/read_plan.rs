@@ -260,6 +260,9 @@ impl ReadPlan {
 
 pub fn is_sufficient(parts: &RequestedParts, extracted: &ExtractedParts) -> bool {
     let signals = extracted.signals;
+    if signals.is_plain_text {
+        return true;
+    }
     let wants_content = [Part::Text, Part::Markdown, Part::Matches, Part::Links]
         .into_iter()
         .any(|part| parts.contains(part));
@@ -411,6 +414,19 @@ mod tests {
             ..ExtractedParts::default()
         };
         assert!(is_sufficient(&parts(&[Part::Markdown]), &article));
+    }
+
+    #[test]
+    fn a_document_that_is_not_a_page_never_needs_a_browser() {
+        let file = ExtractedParts {
+            metadata: Some(PageMetadata::default()),
+            signals: PageSignals {
+                is_plain_text: true,
+                ..PageSignals::default()
+            },
+            ..ExtractedParts::default()
+        };
+        assert!(is_sufficient(&parts(&[Part::Metadata, Part::Text]), &file));
     }
 
     #[test]
