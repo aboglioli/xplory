@@ -15,7 +15,7 @@ use xplory::access::application::{Admission, AdmitRequestCommand, RecordCostComm
 use xplory::access::contract::{Caller, Cost};
 use xplory::kernel::DomainError;
 
-use super::{ApiState, Enveloped, Problem, Spent};
+use super::{ApiState, Problem, Spent};
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const COST: HeaderName = HeaderName::from_static("x-xplory-cost");
@@ -171,7 +171,7 @@ async fn with_usage(response: Response, usage: UsageDto) -> Response {
         .is_some_and(|kind| {
             kind.starts_with("application/json") || kind.starts_with("application/problem+json")
         });
-    if !is_json || response.extensions().get::<Enveloped>().is_some() {
+    if !is_json {
         return response;
     }
     let (mut parts, body) = response.into_parts();

@@ -24,7 +24,6 @@ Status: first version in development. The API under `/v1` may still change befor
 | `POST /v1/sessions` | opens a browser page of your own to drive step by step |
 | `POST /v1/sessions/{id}/read` | reads the page a session has open, in the shape of a read |
 | `POST /v1/watches` | checks an address on a schedule and sends a notice when it changes, crosses a value or shows a phrase |
-| `POST /mcp` | reading, batches, crawls, search, runs and watches as Model Context Protocol tools |
 | `GET /v1/capabilities` | what this server and your key can do, and what each way to read supports |
 | `GET /openapi.json` | the complete contract |
 
@@ -75,12 +74,13 @@ curl -s http://127.0.0.1:8787/v1/watches -H "Authorization: Bearer $XPLORY_KEY" 
 
 ## Agents
 
-An MCP client reaches the tools `read`, `batch`, `crawl`, `search`, `run`, `watch`, `list_watches` and
-`remove_watch` at `POST /mcp` with the same key in
-`Authorization: Bearer`. Their inputs are the request bodies of the HTTP endpoints. The endpoint is
-stateless, answers plain JSON and speaks protocol revision `2026-07-28`; it also answers the `initialize`
-handshake of clients on `2025-03-26` to `2025-11-25`. A key is a static secret: the OAuth flow of the
-protocol is not offered.
+Agents call the HTTP API directly. `skills/xplory/SKILL.md` teaches them how: copy that folder where your agent looks
+for skills and set two environment variables where the agent runs. The skill reads nothing else.
+
+| Variable | Holds |
+|---|---|
+| `XPLORY_URL` | the address of the server, without a final `/`, such as `http://127.0.0.1:8787` |
+| `XPLORY_KEY` | the key made with `xplory key create` |
 
 ## Safety
 

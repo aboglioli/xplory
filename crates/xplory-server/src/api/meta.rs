@@ -15,7 +15,6 @@ use xplory::kernel::DomainError;
 use xplory::reading::application::ReadWayDto;
 
 use super::admission::UsageDto;
-use super::mcp::{ListWatchesArguments, RemoveWatchArguments};
 use super::problem::{FieldError, ProblemBody};
 use super::{ApiState, Problem, admin, crawl, reads, scripts, search, sessions, watches};
 
@@ -96,9 +95,7 @@ pub(crate) struct CapabilitiesDto {
     components(schemas(
         ProblemBody,
         FieldError,
-        UsageDto,
-        ListWatchesArguments,
-        RemoveWatchArguments
+        UsageDto
     )),
     modifiers(&KeySecurity)
 )]
@@ -206,7 +203,7 @@ fn browser_traffic(state: &ApiState) -> String {
     .collect()
 }
 
-pub(crate) static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
+static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
     let mut document = serde_json::to_value(ApiDescription::openapi()).unwrap_or_default();
     let answers: BTreeSet<String> = document
         .pointer("/paths")

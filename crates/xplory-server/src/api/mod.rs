@@ -2,7 +2,6 @@ mod admin;
 mod admission;
 mod crawl;
 mod idempotency;
-mod mcp;
 mod meta;
 mod problem;
 mod reads;
@@ -56,9 +55,6 @@ pub(crate) struct Metrics {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Spent(pub(crate) u64);
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Enveloped;
 
 type Counter = fn(&Metrics) -> &AtomicU64;
 
@@ -185,10 +181,6 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize, has_web_interface: 
         .fallback(meta::unknown)
         .layer(from_fn_with_state(state.clone(), admission::admit))
         .layer(from_fn(request_span::record_span));
-    let tools = Router::new()
-        .route("/mcp", post(mcp::handle))
-        .layer(from_fn_with_state(state.clone(), admission::admit))
-        .layer(from_fn(request_span::record_span));
     let pages = match has_web_interface {
         true => Router::new()
             .route("/", get(web::page))
@@ -198,7 +190,6 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize, has_web_interface: 
     Router::new()
         .merge(pages)
         .nest("/v1", versioned)
-        .merge(tools)
         .route("/livez", get(meta::livez))
         .route("/readyz", get(meta::readyz))
         .route("/metrics", get(meta::metrics))

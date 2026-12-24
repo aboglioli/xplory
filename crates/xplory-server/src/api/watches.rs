@@ -116,7 +116,7 @@ fn hourly() -> u32 {
     60
 }
 
-pub(crate) fn watch_id(text: &str) -> Result<WatchId, DomainError> {
+fn watch_id(text: &str) -> Result<WatchId, DomainError> {
     text.parse()
         .map_err(|_| DomainError::not_found("watch", text))
 }

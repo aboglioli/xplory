@@ -75,8 +75,8 @@ is the one place that chooses implementations and builds every context from sett
   screenshot inline; a read stores its screenshot and answers the address that serves it.
 - Answers kept for an `Idempotency-Key` live in the memory of one process, for a day, and only for `/batch`,
   `/crawl` and `/run`; a restart forgets them.
-- `/mcp` accepts the same static key as `/v1`. The authorization flow of the protocol (OAuth, protected
-  resource metadata) is not implemented.
+- Agents use the HTTP API through `skills/xplory/SKILL.md`; there is no Model Context Protocol endpoint.
+- `XPLORY_URL` and `XPLORY_KEY` belong to clients. The server ignores them when it reads its own `XPLORY_*` settings.
 - The `usage` object is added to JSON answers by the admission layer, and to the answer schemas of the
   description after it is generated; no DTO declares it.
 - A watch keeps its due notice in its own row and delivers it after the save, so a notice is sent at least once.

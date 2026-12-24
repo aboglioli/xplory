@@ -35,4 +35,3 @@ The first version. Nothing has been released yet.
 - Rules per site and named proxies.
 - An OpenAPI 3.1 description, Problem Details, Prometheus metrics, and traces and metrics over OTLP.
 - A web interface, operator commands, container files, Podman Quadlets and an agent skill.
-- The tools of the API at `POST /mcp` for Model Context Protocol clients.
