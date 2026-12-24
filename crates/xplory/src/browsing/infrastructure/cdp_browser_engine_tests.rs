@@ -43,6 +43,18 @@ const APP: &str = r#"<!doctype html><html><head><title>Shop</title></head><body>
   fetch('http://internal.test:9/secret').then(() => document.body.dataset.leak = 'yes').catch(() => document.body.dataset.leak = 'no');
 </script></body></html>"#;
 
+const FRAMED: &str = r#"<!doctype html><html><body style="margin:40px"><h1>Outside</h1>
+<input type="file" id="file" onchange="this.files[0].text().then((text) => { document.getElementById('sent').textContent = this.files[0].name + ':' + this.files[0].type + ':' + text; })">
+<p id="sent"></p>
+<button id="load" onclick="setTimeout(() => fetch('/data.json').then((r) => r.json()).then((d) => { document.getElementById('price').textContent = d.price; }), 700)">Load</button>
+<p id="price"></p>
+<iframe id="pay" src="/inner" width="400" height="200" style="border:5px solid"></iframe>
+<iframe id="ad" src="http://OTHER/inner"></iframe></body></html>"#;
+const INNER: &str = r#"<!doctype html><html><body><p>Card details</p><a href="/second">Terms</a><input id="card">
+<select id="plan"><option value="m">Month</option><option value="y">Year</option></select>
+<button onclick="document.getElementById('paid').textContent = 'paid ' + document.getElementById('card').value + ' ' + document.getElementById('plan').value">Pay now</button>
+<p id="paid"></p></body></html>"#;
+
 struct TestSiteGuard {
     origin_port: u16,
 }
@@ -120,6 +132,17 @@ async fn stage() -> Stage {
                 Html("<html><head><title>Second</title></head><body><h1>Second</h1></body></html>")
             }),
         )
+        .route(
+            "/framed",
+            get(|headers: HeaderMap| async move {
+                let host = headers["host"]
+                    .to_str()
+                    .unwrap()
+                    .replace("site.test", "other.test");
+                Html(FRAMED.replace("OTHER", &host))
+            }),
+        )
+        .route("/inner", get(|| async { Html(INNER) }))
         .route(
             "/data.json",
             get(|| async { ([("content-type", "application/json")], r#"{"price":100}"#) }),
@@ -202,6 +225,7 @@ fn options(
         cookies,
         blocked: Vec::new(),
         captures: Vec::new(),
+        should_include_frames: false,
         should_record_exchanges,
     }
 }
@@ -531,4 +555,68 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
         missing.unwrap_err().kind(),
         BrowseFailureKind::ElementNotFound
     );
+}
+
+#[tokio::test]
+async fn a_page_with_frames_a_file_input_and_late_responses_can_be_driven() {
+    let stage = stage().await;
+    let home = WebAddress::new(&format!("http://site.test:{}/framed", stage.origin_port)).unwrap();
+    let mut options = options(&home, Vec::new(), false);
+    options.should_include_frames = true;
+    let page = stage.engine.open(&options).await.unwrap();
+    page.goto(&home).await.unwrap();
+
+    for action in [
+        PageAction::Type {
+            selector: "iframe#pay >> #card".to_owned(),
+            text: "4242".to_owned(),
+        },
+        PageAction::Select {
+            selector: "iframe#pay >> #plan".to_owned(),
+            value: "y".to_owned(),
+        },
+        PageAction::Click {
+            selector: "iframe#pay >> role=button[name=\"Pay now\"]".to_owned(),
+        },
+        PageAction::WaitFor {
+            selector: "iframe#pay >> text=paid 4242 y".to_owned(),
+        },
+        PageAction::Upload {
+            selector: "#file".to_owned(),
+            file_name: "note.txt".to_owned(),
+            base64: "aG9sYQ==".to_owned(),
+            media_type: Some("text/plain".to_owned()),
+        },
+        PageAction::Click {
+            selector: "#load".to_owned(),
+        },
+        PageAction::WaitForResponse {
+            contains: "/data.json".to_owned(),
+        },
+    ] {
+        page.perform(&action)
+            .await
+            .unwrap_or_else(|failure| panic!("{action:?}: {failure}"));
+    }
+    assert_eq!(
+        text_of(&*page, "#sent").await,
+        json!("note.txt:text/plain:hola")
+    );
+    assert_eq!(text_of(&*page, "#price").await, json!("100"));
+
+    let content = page.content().await.unwrap();
+    assert!(content.contains("<h1>Outside</h1>"), "{content}");
+    assert!(content.contains("paid 4242 y"), "{content}");
+    let terms = format!("href=\"http://site.test:{}/second\"", stage.origin_port);
+    assert!(content.contains(&terms), "{content}");
+    assert_eq!(content.matches("Card details").count(), 1, "{content}");
+
+    let foreign = page
+        .perform(&PageAction::Click {
+            selector: "iframe#ad >> button".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(foreign.detail().contains("another site"), "{foreign}");
+    page.close().await.unwrap();
 }

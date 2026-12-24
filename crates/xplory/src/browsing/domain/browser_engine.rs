@@ -58,6 +58,7 @@ pub struct PageOptions {
     pub cookies: Vec<BrowserCookie>,
     pub blocked: Vec<BlockedResource>,
     pub captures: Vec<String>,
+    pub should_include_frames: bool,
     pub should_record_exchanges: bool,
 }
 

@@ -212,6 +212,7 @@ impl OpenSession {
                     cookies: Vec::new(),
                     blocked: Vec::new(),
                     captures: Vec::new(),
+                    should_include_frames: false,
                     should_record_exchanges: false,
                 },
                 profile.clone(),

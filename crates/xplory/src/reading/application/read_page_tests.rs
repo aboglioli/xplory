@@ -275,6 +275,7 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         should_inline_screenshot: false,
         blocked: Vec::new(),
         captures: Vec::new(),
+        should_include_frames: false,
     }
 }
 

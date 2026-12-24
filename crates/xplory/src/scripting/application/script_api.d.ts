@@ -50,6 +50,8 @@ interface ReadOptions {
     block?: ('image' | 'font' | 'media' | 'stylesheet')[];
     /** Parts of addresses; matching responses come back with their body in `content.captured`. */
     capture?: string[];
+    /** Read same-site frames in the place of their `iframe`. */
+    include_frames?: boolean;
   };
   /** Which content to keep. Works over http and the browser alike. */
   select?: {
@@ -71,6 +73,7 @@ type Field =
   | string
   | { selector?: string; attribute?: string; all?: boolean; fields?: Record<string, Field> };
 
+/** `iframe#pay >> button` reaches inside a frame of the same site. */
 type Action =
   | { action: 'click'; selector: string }
   | { action: 'fill'; selector: string; value: string }
@@ -78,6 +81,8 @@ type Action =
   | { action: 'check'; selector: string }
   | { action: 'uncheck'; selector: string }
   | { action: 'wait_for_url'; contains: string }
+  | { action: 'wait_for_response'; contains: string }
+  | { action: 'upload'; selector: string; file_name: string; base64: string; media_type?: string }
   | { action: 'go_back' }
   | { action: 'reload' }
   | { action: 'select'; selector: string; value: string }

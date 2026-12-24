@@ -58,6 +58,7 @@ pub struct ReadPageCommand {
     pub should_inline_screenshot: bool,
     pub blocked: Vec<BlockedResource>,
     pub captures: Vec<String>,
+    pub should_include_frames: bool,
 }
 
 const MAX_CAPTURES: usize = 10;
@@ -65,7 +66,7 @@ const MAX_CAPTURE_CHARS: usize = 200;
 
 /// One read: an address, the parts wanted from it and, optionally, how to get them.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadPageRequest {
     /// An absolute `http` or `https` address.
@@ -138,6 +139,9 @@ pub struct PageOptions {
     /// Parts of addresses. Responses the page receives from an address containing one come back, with their
     /// body, as `captured`: the way to read the data a page loads instead of its markup.
     pub capture: Vec<String>,
+    /// Read the frames of the page too, each in the place of its `iframe`. Only frames of the same site can be
+    /// read; read any other frame by its own address.
+    pub include_frames: bool,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -255,6 +259,7 @@ impl ReadPageRequest {
             should_inline_screenshot: page.inline_screenshot,
             blocked: page.block,
             captures: page.capture,
+            should_include_frames: page.include_frames,
         }
     }
 }
@@ -367,6 +372,7 @@ struct ParsedRead {
     should_inline_screenshot: bool,
     blocked: Vec<BlockedResource>,
     captures: Vec<String>,
+    should_include_frames: bool,
 }
 
 struct Progress {
@@ -436,6 +442,7 @@ impl ParsedRead {
             "full_page": self.should_capture_full_page,
             "block": self.blocked.iter().map(BlockedResource::as_str).collect::<Vec<_>>(),
             "capture": self.captures,
+            "frames": self.should_include_frames,
         })
         .to_string()
     }
@@ -549,7 +556,8 @@ impl ReadPage {
             || command.profile.is_some()
             || command.should_capture_full_page
             || !command.blocked.is_empty()
-            || !command.captures.is_empty();
+            || !command.captures.is_empty()
+            || command.should_include_frames;
         if command.captures.len() > MAX_CAPTURES
             || command
                 .captures
@@ -642,6 +650,7 @@ impl ReadPage {
             should_inline_screenshot: command.should_inline_screenshot,
             blocked: command.blocked,
             captures: command.captures,
+            should_include_frames: command.should_include_frames,
             caller,
         })
     }
@@ -937,6 +946,7 @@ impl ReadPage {
                 profile: read.profile.clone(),
                 blocked: read.blocked.clone(),
                 captures: read.captures.clone(),
+                should_include_frames: read.should_include_frames,
                 should_obey_robots: read.robots == RobotsRule::Obey,
                 should_capture_screenshot: read.parts.contains(Part::Screenshot),
                 should_capture_full_page: read.should_capture_full_page,

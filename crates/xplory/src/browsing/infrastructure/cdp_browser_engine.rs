@@ -14,6 +14,7 @@ use chromiumoxide::cdp::browser_protocol::fetch::{
     ContinueRequestParams, EnableParams as InterceptParams, EventRequestPaused, FailRequestParams,
     HeaderEntry,
 };
+use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
 use chromiumoxide::cdp::browser_protocol::network::{
     CookieParam, EnableParams, ErrorReason, EventLoadingFinished, EventRequestWillBeSent,
     EventResponseReceived, GetResponseBodyParams, ResourceType,
@@ -25,6 +26,7 @@ use chromiumoxide::cdp::browser_protocol::target::{
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::error::CdpError;
 use chromiumoxide::handler::HandlerConfig;
+use chromiumoxide::layout::Point;
 use chromiumoxide::page::ScreenshotParams;
 use chromiumoxide::{Browser, Element, Page};
 use futures::StreamExt;
@@ -40,6 +42,7 @@ use crate::browsing::domain::{
     Landing, PageExchange, PageOptions, ScopedHeaders,
 };
 
+const FRAME_MARK: &str = " >> ";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_EXCHANGES: usize = 2000;
 const MAX_CAPTURED_BODIES: usize = 20;
@@ -58,8 +61,21 @@ const SETTLE_SCRIPT: &str = r#"() => new Promise((resolve) => {
   function finish() { observer.disconnect(); resolve(true); }
   observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
 })"#;
+const WITH_FRAMES: &str = r#"const __within = (selector) => {
+  const parts = selector.split(' >> ');
+  const own = parts.pop();
+  let root = document;
+  for (const part of parts) {
+    const frame = root.querySelector(part);
+    if (!frame) return { parts, own, root: null };
+    if (!frame.contentDocument) throw new Error(`the frame ${part} belongs to another site; read its own address`);
+    root = frame.contentDocument;
+  }
+  return { parts, own, root };
+};
+const __find = (selector) => { const { own, root } = __within(selector); return root && root.querySelector(own); };"#;
 const VISIBLE_SCRIPT: &str = r#"(selector) => {
-  const element = document.querySelector(selector);
+  const element = __find(selector);
   if (!element) return false;
   const box = element.getBoundingClientRect();
   const style = getComputedStyle(element);
@@ -74,14 +90,16 @@ const LOCATE_SCRIPT: &str = r#"(selector) => {
   const squeezed = (text) => (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const name = (el) => squeezed(el.getAttribute('aria-label') || el.innerText || el.value
     || el.getAttribute('alt') || el.getAttribute('title') || el.getAttribute('placeholder'));
+  const { parts, own, root } = __within(selector);
+  if (!root) return null;
   let found = null;
-  if (selector.startsWith('text=')) {
-    const wanted = squeezed(selector.slice(5));
-    const holding = [...document.querySelectorAll('body *')].filter((el) =>
+  if (own.startsWith('text=')) {
+    const wanted = squeezed(own.slice(5));
+    const holding = [...root.querySelectorAll('body *')].filter((el) =>
       !['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName) && visible(el) && squeezed(el.innerText).includes(wanted));
     found = holding.find((el) => !holding.some((other) => other !== el && el.contains(other))) || null;
-  } else if (selector.startsWith('role=')) {
-    const parsed = /^role=([a-z]+)(?:\[name="(.*)"\])?$/i.exec(selector);
+  } else if (own.startsWith('role=')) {
+    const parsed = /^role=([a-z]+)(?:\[name="(.*)"\])?$/i.exec(own);
     if (!parsed) throw new Error('a role selector reads role=button or role=button[name="Text"]');
     const implicit = {
       button: 'button, input[type=button], input[type=submit], input[type=reset]',
@@ -98,34 +116,82 @@ const LOCATE_SCRIPT: &str = r#"(selector) => {
     const role = parsed[1].toLowerCase();
     const css = `[role="${role}"]` + (implicit[role] ? ', ' + implicit[role] : '');
     const wanted = parsed[2] === undefined ? null : squeezed(parsed[2]);
-    found = [...document.querySelectorAll(css)].find((el) => visible(el) && (wanted === null || name(el).includes(wanted))) || null;
+    found = [...root.querySelectorAll(css)].find((el) => visible(el) && (wanted === null || name(el).includes(wanted))) || null;
   } else {
     return selector;
   }
   if (!found) return null;
   window.__xploryRef = (window.__xploryRef || 0) + 1;
   found.setAttribute('data-xplory-ref', String(window.__xploryRef));
-  return `[data-xplory-ref="${window.__xploryRef}"]`;
+  return [...parts, `[data-xplory-ref="${window.__xploryRef}"]`].join(' >> ');
 }"#;
 const CHECK_SCRIPT: &str = r#"([selector, wanted]) => {
-  const element = document.querySelector(selector);
+  const element = __find(selector);
   if (element && element.checked !== wanted) element.click();
   return Boolean(element);
 }"#;
 const FILL_SCRIPT: &str = r#"([selector, value]) => {
-  const element = document.querySelector(selector);
+  const element = __find(selector);
   if (!element) return false;
   element.focus();
   if (element.isContentEditable) { element.textContent = value; }
   else {
-    const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
-      : element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const view = element.ownerDocument.defaultView;
+    const prototype = element instanceof view.HTMLTextAreaElement ? view.HTMLTextAreaElement.prototype
+      : element instanceof view.HTMLSelectElement ? view.HTMLSelectElement.prototype : view.HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(prototype, 'value');
     if (setter && setter.set) setter.set.call(element, value); else element.value = value;
   }
   element.dispatchEvent(new Event('input', { bubbles: true }));
   element.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
+}"#;
+const POINT_SCRIPT: &str = r#"(selector) => {
+  const element = __find(selector);
+  if (!element) return null;
+  element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  const box = element.getBoundingClientRect();
+  let x = box.x + box.width / 2, y = box.y + box.height / 2;
+  for (let view = element.ownerDocument.defaultView; view !== window; view = view.parent) {
+    const frame = view.frameElement;
+    const outer = frame.getBoundingClientRect();
+    x += outer.x + frame.clientLeft;
+    y += outer.y + frame.clientTop;
+  }
+  return [x, y];
+}"#;
+const UPLOAD_SCRIPT: &str = r#"([selector, name, type, base64]) => {
+  const input = __find(selector);
+  if (!input || input.type !== 'file') throw new Error('the element is not a file input');
+  const view = input.ownerDocument.defaultView;
+  const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  const files = new view.DataTransfer();
+  files.items.add(new view.File([bytes], name, { type }));
+  input.files = files.files;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}"#;
+const CONTENT_WITH_FRAMES_SCRIPT: &str = r#"() => {
+  const copied = (page) => {
+    const root = page.documentElement.cloneNode(true);
+    for (const name of ['href', 'src']) {
+      for (const element of root.querySelectorAll(`[${name}]`)) {
+        if (typeof element[name] === 'string') element.setAttribute(name, element[name]);
+      }
+    }
+    const live = [...page.documentElement.querySelectorAll('iframe')];
+    const frames = [...root.querySelectorAll('iframe')];
+    live.forEach((frame, index) => {
+      const inner = frame.contentDocument;
+      if (!inner || !inner.body || !inner.body.childNodes.length) return;
+      const section = page.createElement('section');
+      section.setAttribute('data-frame', inner.location.href);
+      section.append(...copied(inner).querySelector('body').childNodes);
+      frames[index].replaceWith(section);
+    });
+    return root;
+  };
+  return '<!doctype html>' + copied(document).outerHTML;
 }"#;
 const SCROLL_SCRIPT: &str = r#"async () => {
   let last = -1;
@@ -170,6 +236,8 @@ struct CdpBrowserPage {
     header_writer: Option<JoinHandle<()>>,
     landing: Arc<Mutex<Landing>>,
     landing_watcher: JoinHandle<()>,
+    answered: Arc<Mutex<Vec<String>>>,
+    should_include_frames: bool,
     is_closed: AtomicBool,
 }
 
@@ -313,7 +381,9 @@ impl CdpBrowserEngine {
             Some(intercept_requests(&page, options.headers.clone(), blocked).await?)
         };
         let landing = Arc::new(Mutex::new(Landing::default()));
-        let landing_watcher = watch_landing(&page, Arc::clone(&landing)).await?;
+        let answered = Arc::new(Mutex::new(Vec::new()));
+        let landing_watcher =
+            watch_landing(&page, Arc::clone(&landing), Arc::clone(&answered)).await?;
         let exchanges = Arc::new(Mutex::new(Vec::new()));
         let recorder = if options.should_record_exchanges || !options.captures.is_empty() {
             Some(record_exchanges(&page, options.clone(), Arc::clone(&exchanges)).await?)
@@ -330,6 +400,8 @@ impl CdpBrowserEngine {
             header_writer,
             landing,
             landing_watcher,
+            answered,
+            should_include_frames: options.should_include_frames,
             is_closed: AtomicBool::new(false),
         }))
     }
@@ -360,11 +432,63 @@ impl CdpBrowserPage {
         }
     }
 
+    async fn call_with_frames(&self, function: &str, argument: &Value) -> BrowseResult<Value> {
+        let scoped = format!("(argument) => {{ {WITH_FRAMES} return ({function})(argument); }}");
+        self.call(&scoped, argument).await
+    }
+
+    async fn point(&self, selector: &str) -> BrowseResult<Point> {
+        let located = self.wait_for(selector).await?;
+        let point = self.call_with_frames(POINT_SCRIPT, &json!(located)).await?;
+        match (point[0].as_f64(), point[1].as_f64()) {
+            (Some(x), Some(y)) => Ok(Point::new(x, y)),
+            _ => Err(BrowseFailure::new(
+                BrowseFailureKind::ElementNotFound,
+                "the element is gone",
+            )),
+        }
+    }
+
+    fn forget_responses(&self) {
+        self.answered
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
+    async fn wait_for_response(&self, part: &str) -> BrowseResult<()> {
+        let deadline = Instant::now() + self.timeout.min(MAX_WAIT_ACTION);
+        loop {
+            let has_answered = self
+                .answered
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .any(|address| address.contains(part));
+            if has_answered {
+                self.settle().await;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(BrowseFailure::new(
+                    BrowseFailureKind::Timeout,
+                    format!("no response came from an address containing {part}"),
+                ));
+            }
+            sleep(POLL_INTERVAL).await;
+        }
+    }
+
     async fn wait_for(&self, selector: &str) -> BrowseResult<String> {
         let deadline = Instant::now() + self.timeout.min(MAX_WAIT_ACTION);
         loop {
-            if let Value::String(located) = self.call(LOCATE_SCRIPT, &json!(selector)).await?
-                && self.call(VISIBLE_SCRIPT, &json!(located)).await? == Value::Bool(true)
+            if let Value::String(located) = self
+                .call_with_frames(LOCATE_SCRIPT, &json!(selector))
+                .await?
+                && self
+                    .call_with_frames(VISIBLE_SCRIPT, &json!(located))
+                    .await?
+                    == Value::Bool(true)
             {
                 return Ok(located);
             }
@@ -423,6 +547,7 @@ impl BrowserPage for CdpBrowserPage {
             .landing
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Landing::default();
+        self.forget_responses();
         match timeout(self.timeout, self.page.goto(address.as_str())).await {
             Err(_) => {
                 return Err(BrowseFailure::new(
@@ -458,6 +583,10 @@ impl BrowserPage for CdpBrowserPage {
     }
 
     async fn content(&self) -> BrowseResult<String> {
+        if self.should_include_frames {
+            let content = self.call(CONTENT_WITH_FRAMES_SCRIPT, &Value::Null).await?;
+            return Ok(content.as_str().unwrap_or_default().to_owned());
+        }
         let deadline = Instant::now() + NAVIGATION_GRACE;
         loop {
             match self.page.content().await {
@@ -475,7 +604,51 @@ impl BrowserPage for CdpBrowserPage {
     }
 
     async fn perform(&self, action: &PageAction) -> BrowseResult<()> {
+        let is_wait = matches!(
+            action,
+            PageAction::WaitFor { .. }
+                | PageAction::WaitForUrl { .. }
+                | PageAction::WaitForResponse { .. }
+                | PageAction::Wait { .. }
+        );
+        if !is_wait {
+            self.forget_responses();
+        }
         match action {
+            PageAction::Click { selector } if selector.contains(FRAME_MARK) => {
+                let point = self.point(selector).await?;
+                self.page.click(point).await.map_err(cdp_failure)?;
+                self.settle().await;
+            }
+            PageAction::Type { selector, text } if selector.contains(FRAME_MARK) => {
+                let point = self.point(selector).await?;
+                self.page.click(point).await.map_err(cdp_failure)?;
+                self.page
+                    .execute(InsertTextParams::new(text.clone()))
+                    .await
+                    .map_err(cdp_failure)?;
+            }
+            PageAction::Hover { selector } | PageAction::ScrollTo { selector }
+                if selector.contains(FRAME_MARK) =>
+            {
+                let point = self.point(selector).await?;
+                self.page.move_mouse(point).await.map_err(cdp_failure)?;
+            }
+            PageAction::Upload {
+                selector,
+                file_name,
+                base64,
+                media_type,
+            } => {
+                let located = self
+                    .call_with_frames(LOCATE_SCRIPT, &json!(selector))
+                    .await?;
+                let media_type = media_type.as_deref().unwrap_or("application/octet-stream");
+                let file = json!([located, file_name, media_type, base64]);
+                self.call_with_frames(UPLOAD_SCRIPT, &file).await?;
+                self.settle().await;
+            }
+            PageAction::WaitForResponse { contains } => self.wait_for_response(contains).await?,
             PageAction::Click { selector } => {
                 let element = self.element(selector).await?;
                 element.click().await.map_err(cdp_failure)?;
@@ -483,7 +656,8 @@ impl BrowserPage for CdpBrowserPage {
             }
             PageAction::Fill { selector, value } | PageAction::Select { selector, value } => {
                 let located = self.wait_for(selector).await?;
-                self.call(FILL_SCRIPT, &json!([located, value])).await?;
+                self.call_with_frames(FILL_SCRIPT, &json!([located, value]))
+                    .await?;
             }
             PageAction::Type { selector, text } => {
                 let element = self.element(selector).await?;
@@ -493,7 +667,8 @@ impl BrowserPage for CdpBrowserPage {
             PageAction::Check { selector } | PageAction::Uncheck { selector } => {
                 let located = self.wait_for(selector).await?;
                 let wanted = matches!(action, PageAction::Check { .. });
-                self.call(CHECK_SCRIPT, &json!([located, wanted])).await?;
+                self.call_with_frames(CHECK_SCRIPT, &json!([located, wanted]))
+                    .await?;
             }
             PageAction::Press { key } => {
                 let focused = match self.page.find_element(":focus").await {
@@ -663,7 +838,11 @@ impl Drop for CdpBrowserPage {
     }
 }
 
-async fn watch_landing(page: &Page, landing: Arc<Mutex<Landing>>) -> BrowseResult<JoinHandle<()>> {
+async fn watch_landing(
+    page: &Page,
+    landing: Arc<Mutex<Landing>>,
+    answered: Arc<Mutex<Vec<String>>>,
+) -> BrowseResult<JoinHandle<()>> {
     let main_frame = page.mainframe().await.map_err(cdp_failure)?;
     let mut requests = page
         .event_listener::<EventRequestWillBeSent>()
@@ -685,6 +864,11 @@ async fn watch_landing(page: &Page, landing: Arc<Mutex<Landing>>) -> BrowseResul
                     }
                 }
                 Some(response) = responses.next() => {
+                    let mut answered = answered.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if answered.len() < MAX_EXCHANGES {
+                        answered.push(response.response.url.clone());
+                    }
+                    drop(answered);
                     if response.r#type != ResourceType::Document || response.frame_id != main_frame {
                         continue;
                     }

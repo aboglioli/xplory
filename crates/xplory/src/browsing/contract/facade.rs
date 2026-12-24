@@ -34,6 +34,7 @@ pub struct RenderPageCommand {
     pub profile: Option<String>,
     pub blocked: Vec<BlockedResource>,
     pub captures: Vec<String>,
+    pub should_include_frames: bool,
     pub should_obey_robots: bool,
     pub should_capture_screenshot: bool,
     pub should_capture_full_page: bool,

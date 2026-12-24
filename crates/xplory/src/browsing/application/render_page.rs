@@ -81,6 +81,7 @@ impl RenderPage {
                     cookies,
                     blocked: command.blocked.clone(),
                     captures: command.captures.clone(),
+                    should_include_frames: command.should_include_frames,
                     should_record_exchanges: command.should_record_network,
                 },
                 profile,
