@@ -25,6 +25,8 @@ exec chromium \
     --no-default-browser-check \
     --disable-dev-shm-usage \
     --disable-background-networking \
+    --disable-component-update \
+    --disable-extensions \
     --disable-sync \
     --disable-features=Translate,MediaRouter,AutofillServerCommunication \
     --password-store=basic \

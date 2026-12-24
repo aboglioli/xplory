@@ -35,7 +35,8 @@
 - `GET /v1/sessions` shows the address each page is on.
 - A short page, such as `https://example.com/`, no longer goes to the browser unless a script still has to fill it.
 - An invalid JSON body names the field that is wrong in `errors[0].field`.
-- The Chromium image no longer asks Google about the forms of the pages it loads.
+- The Chromium image no longer asks Google about the forms of the pages it loads, nor for updates.
+- A browser that restarts is connected again by the next read, and a page it had open fails instead of hanging.
 - A page action that navigates, such as submitting a form, no longer breaks the next step: reading the page
   waits for the new document instead of failing on the one that was left.
 
