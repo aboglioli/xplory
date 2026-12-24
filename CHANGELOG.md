@@ -10,6 +10,8 @@ The first version. Nothing has been released yet.
   the page, one plain request, a browser or a stored program.
 - `want` names the parts: metadata with its source, text, Markdown, HTML, links, data, assets, HTTP facts, matching
   passages, named fields, screenshot, network, accessibility tree and the file as the site sent it.
+- `select.fields` takes named values in the shape they are written in: texts, attributes, numbers, HTML, Markdown, lists
+  and objects. `content.notes` tells what a selection did not find.
 - Options in four groups: `request`, `page`, `select` and `limits`. A way that cannot do what was asked is refused.
 - `POST /v1/batch` reads up to 20 pages with shared defaults. `POST /v1/crawl` follows links, or a "next" link, within
   the pages, depth, paths, cost and time given.

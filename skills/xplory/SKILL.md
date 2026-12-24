@@ -95,7 +95,7 @@ browser when the page or your request needs one. Options come in four groups:
   "want": ["metadata", "text"],
   "request": { "headers": {"accept-language": "es"}, "cookies": {}, "timeout_ms": 10000, "ignore_robots": false },
   "page":    { "wait_for": "div.price", "actions": [], "viewport": {"width": 1280, "height": 800}, "profile": null, "full_page": false, "block": ["image"], "capture": [] },
-  "select":  { "include": ["main"], "exclude": ["nav"], "main_content": false, "query": "price", "max_chars": 20000 },
+  "select":  { "include": ["main"], "exclude": ["nav"], "main_content": false, "query": "price", "fields": {"price": ".price"}, "max_chars": 20000 },
   "limits":  { "max_age_seconds": 300, "max_cost": 10, "max_bytes": 5000000 }
 }
 ```
@@ -107,23 +107,52 @@ browser when the page or your request needs one. Options come in four groups:
 - `page.block` (`image`, `font`, `media`, `stylesheet`) stops the page from loading those: faster reads when
   you want text. `page.capture` takes parts of addresses (`["/api/products"]`) and returns the responses the
   page received from them, with their body, in `content.captured`: often the cleanest data a page has.
-- `select` keeps part of the content: `include` and `exclude` take a CSS selector or a list, `main_content`
-  keeps the article, `query` adds `matches` (the passages that match). It works the same over plain HTTP and
-  in the browser.
-- `select.extract` returns named fields as JSON in `content.fields`, and nothing else unless you also send
-  `want`. Prefer it to reading a whole page when you know what you need:
-
-  ```json
-  {"url": "https://shop.example/search?q=nova",
-   "select": {"extract": {
-     "heading": "h1",
-     "offers": {"selector": "li.result", "all": true, "fields": {
-       "name": "h2", "price": ".price", "url": {"selector": "a", "attribute": "href"}}}}}}
-  ```
-
-  A field is a CSS selector (the text of its first match) or `{selector, attribute, all, fields}`. A field that
-  matches nothing is `null`; `href` and `src` come back absolute.
+- `select` says what to take from the page. It works the same over plain HTTP and in the browser; see the next
+  section.
 - `limits`: `max_age_seconds: 0` skips the cache; `max_cost` stops the read before it spends more.
+
+### Select and parse
+
+Name the values you want in `select.fields`: they come back in `content.fields` **in the shape you wrote them**, and
+nothing else comes back unless you also send `want`. Prefer this to reading a whole page.
+
+```json
+{"url": "https://shop.example/search?q=nova",
+ "select": {
+   "include": "main", "exclude": ".ad",
+   "fields": {
+     "heading": "h1",
+     "next": "a[rel=next]@href",
+     "tags": [".tag"],
+     "offers": [{"selector": "li.result", "fields": {
+       "name": "h2",
+       "price": {"selector": ".price", "as": "number"},
+       "url": "a@href",
+       "id": "@data-id"}}]}}}
+```
+
+| Write | Get |
+|---|---|
+| `"h1"` | the text of the first match |
+| `"a@href"` | an attribute of the first match; `href`, `src`, `action` and `poster` come back as full addresses |
+| `"@data-id"` | inside `fields`: an attribute of the element itself |
+| `[".tag"]` | a list with every match; the one thing inside can be any other row of this table |
+| `{"selector": "...", "fields": {...}}` | an object, its fields looked for inside the match |
+| `{"selector": "...", "as": "number"}` | the first number in it (`$ 1.234,56` is `1234.56`); also `html`, `markdown`, `text` |
+
+The names are yours. `selector`, `fields` and `as` are the only keywords. Selectors are standard CSS (`text=` and
+`role=` work only in `page.actions`). Fields nest up to 3 levels.
+
+- `include` and `exclude` (a CSS selector or a list) bound the area for every part except `metadata` and `data`.
+- `main_content: true` keeps the article, like the reader view of a browser: for news, posts and documentation, with
+  `text`, `markdown` and `matches`. On lists and product pages use `include` or `fields`.
+- `query` is free text: `content.matches` has the passages where its words appear most.
+- `max_chars` and `offset` page through `text`, `markdown` and `html`.
+
+**Read `content.notes`.** It lists what `select` could not do, as `{option, code}`: `no_match` (the selector found
+nothing: the value is `null` or `[]`), `not_a_number`, `no_article` (you got the whole page), `cut` (too many or too
+long) and `not_markup` (a PDF or a text file has no elements). With `via: auto`, when nothing at all matched on a page
+with scripts, xplory has already tried the browser. A selector that is not valid CSS is refused with `422`.
 
 `"via"` forces a way: `partial` (only the start of the page, enough for metadata), `fetch` (one plain request), `browser` or `program:<name>`. A way that cannot do what you asked is
 refused with `422` naming the group (`page`, `select` or `want`); nothing is silently ignored.
@@ -173,14 +202,14 @@ with the page send `"page": {"include_frames": true}`; read a frame of another s
 `POST /v1/crawl` answers `pages`, each with its `depth`, the page it was `found_on` and the shape of a read.
 For a list split in pages, `"follow": {"next": "a[rel=next]", "max_pages": 10}` follows only that link.
 
-`stopped` says why it ended (`finished`, `max_pages`, `max_cost`, `max_seconds`) and `unread_links` how many
+`read.select` never hides the links to follow. `stopped` says why it ended (`finished`, `max_pages`, `max_cost`, `max_seconds`) and `unread_links` how many
 links were left. To map a site first, ask only for `"want": ["links"]`. Always give `include` paths when you know them.
 
 ## Watch a page
 
 ```json
 {"url": "https://shop.example/p/1", "name": "Headphones",
- "read": {"select": {"extract": {"price": ".price"}}},
+ "read": {"select": {"fields": {"price": ".price"}}},
  "condition": {"when": "falls_below", "value": 100000},
  "every_minutes": 60, "notify": ["phone"]}
 ```

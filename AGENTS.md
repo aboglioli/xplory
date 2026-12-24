@@ -81,6 +81,10 @@ is the one place that chooses implementations and builds every context from sett
   description after it is generated; no DTO declares it.
 - A watch keeps its due notice in its own row and delivers it after the save, so a notice is sent at least once.
   Two servers on one database may both read a watched page; the version check keeps one of the two results.
+- `select.fields` has one form per shape: text, list of one, object. Do not add a second way to write the same thing.
+- An option of `select` is never ignored in silence: one that cannot apply is a `422`, and one that found nothing is a
+  note in `content.notes`. `include` and `exclude` prune the page, so nested selectors still see its ancestors.
+- The links a crawl follows (`trail`) are taken from the whole page, whatever `select` keeps, and never leave the crawl.
 - A crawl is not an aggregate: it is a use case over reads, and the history holds its pages, not the crawl.
 - A frame of another site cannot be read or driven: the browser isolates it in another process. The error says so.
 - A document that is not a page (PDF, JSON, text) never goes to the browser (`PageSignals::is_plain_text`).

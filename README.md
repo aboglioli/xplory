@@ -48,6 +48,29 @@ one article per entry, so the same parts and selectors work on them.
 
 `POST /v1/crawl` can also read a list page by page: `"follow": {"next": "a[rel=next]"}` follows that one link.
 
+## Taking values from a page
+
+`select.fields` names the values to take, written in the shape they come back in:
+
+```json
+{"url": "https://shop.example/search?q=nova",
+ "select": {"fields": {
+   "heading": "h1",
+   "tags": [".tag"],
+   "offers": [{"selector": "li.result", "fields": {
+     "name": "h2", "url": "a@href", "price": {"selector": ".price", "as": "number"}}}]}}}
+```
+
+```json
+{"heading": "Nova", "tags": ["audio", "usb"],
+ "offers": [{"name": "Nova X", "url": "https://shop.example/p/1", "price": 1234.56}]}
+```
+
+A text is a CSS selector, with `@attribute` for an attribute; a list takes every match; an object has `fields`, or `as`
+for a `number`, `html` or `markdown`. `select.include` and `select.exclude` bound the area for every part except
+`metadata` and `data`, and `select.main_content` keeps the article. `content.notes` tells what found nothing, was cut or
+could not be done.
+
 ## The web interface
 
 `http://127.0.0.1:8787/` serves a page to try the API from a browser: read, crawl, search, run a script, manage
@@ -68,7 +91,7 @@ send one notice too. Checks spend the budget of the key that made the watch, whi
 curl -s http://127.0.0.1:8787/v1/watches -H "Authorization: Bearer $XPLORY_KEY" \
   -H 'content-type: application/json' -d '{
     "url": "https://shop.example/p/1", "name": "Headphones",
-    "read": {"select": {"extract": {"price": ".price"}}},
+    "read": {"select": {"fields": {"price": ".price"}}},
     "condition": {"when": "falls_below", "value": 100000}, "every_minutes": 60, "notify": ["phone"]}'
 ```
 
