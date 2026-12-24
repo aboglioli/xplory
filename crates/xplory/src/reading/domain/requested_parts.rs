@@ -20,6 +20,7 @@ pub enum Part {
     Fields,
     Screenshot,
     Network,
+    Captured,
     Accessibility,
     File,
 }
@@ -27,7 +28,7 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestedParts(BTreeSet<Part>);
 
-pub const ALL_PARTS: [Part; 14] = [
+pub(super) const ALL_PARTS: [Part; 15] = [
     Part::Metadata,
     Part::Text,
     Part::Markdown,
@@ -40,6 +41,7 @@ pub const ALL_PARTS: [Part; 14] = [
     Part::Fields,
     Part::Screenshot,
     Part::Network,
+    Part::Captured,
     Part::Accessibility,
     Part::File,
 ];
@@ -59,13 +61,17 @@ impl Part {
             Self::Fields => "fields",
             Self::Screenshot => "screenshot",
             Self::Network => "network",
+            Self::Captured => "captured",
             Self::Accessibility => "accessibility",
             Self::File => "file",
         }
     }
 
     pub fn needs_browser(&self) -> bool {
-        matches!(self, Self::Screenshot | Self::Network | Self::Accessibility)
+        matches!(
+            self,
+            Self::Screenshot | Self::Network | Self::Captured | Self::Accessibility
+        )
     }
 }
 
@@ -110,9 +116,8 @@ impl RequestedParts {
         self.0.iter().copied()
     }
 
-    pub fn with(mut self, part: Part) -> Self {
-        self.0.insert(part);
-        self
+    pub fn contains_any(&self, parts: &[Part]) -> bool {
+        parts.iter().any(|part| self.contains(*part))
     }
 
     pub fn needs_browser(&self) -> bool {

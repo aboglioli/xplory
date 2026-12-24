@@ -16,6 +16,7 @@ use super::read_pages::{BatchReadDto, ReadDefaults};
 
 const PAGES_AT_ONCE: usize = 4;
 const DEFAULT_SECONDS: u64 = 120;
+const DEFAULT_DEPTH: usize = 2;
 const MAX_SECONDS: u64 = 600;
 
 /// Reads a page, then the pages it links to, then theirs, within the limits given.
@@ -28,8 +29,7 @@ pub struct CrawlRequest {
     pub url: String,
     #[serde(default)]
     pub follow: FollowOptions,
-    /// What to ask of every page, as in a batch. Without `want`: `metadata` and `markdown`. Ask
-    /// only for `links` to map a site.
+    /// What to ask of every page, as in a batch. Ask only for `links` to map a site.
     #[serde(default)]
     pub read: ReadDefaults,
     #[serde(default)]
@@ -44,15 +44,15 @@ pub struct FollowOptions {
     /// The most pages to read, the first included.
     #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 200))]
     pub max_pages: usize,
-    /// How many links away from the first page to go. 0 reads only that page.
+    /// How many links away from the first page to go, 2 when left out. 0 reads only that page. Not with `next`.
     #[cfg_attr(feature = "openapi", schema(maximum = 10))]
-    pub max_depth: usize,
+    pub max_depth: Option<usize>,
     /// Follow only links whose path matches one of these. `*` stands for anything: `/docs/*`.
-    pub include: Vec<String>,
+    pub include_paths: Vec<String>,
     /// Never follow links whose path matches one of these.
-    pub exclude: Vec<String>,
+    pub exclude_paths: Vec<String>,
     /// Read a list page by page: a CSS selector of the link to the next page, such as `a[rel=next]`. Only the
-    /// first link it matches is followed, up to `max_pages`; `max_depth` does not apply.
+    /// first link it matches is followed, up to `max_pages`.
     pub next: Option<String>,
     /// Also follow links to other sites. Subdomains of the first page's site are the same site.
     pub other_sites: bool,
@@ -113,9 +113,9 @@ impl Default for FollowOptions {
     fn default() -> Self {
         Self {
             max_pages: 20,
-            max_depth: 2,
-            include: Vec::new(),
-            exclude: Vec::new(),
+            max_depth: None,
+            include_paths: Vec::new(),
+            exclude_paths: Vec::new(),
             next: None,
             other_sites: false,
         }
@@ -130,11 +130,17 @@ impl CrawlSite {
     pub async fn execute(&self, caller: Caller, request: CrawlRequest) -> Result<CrawlDto> {
         let start = WebAddress::new(&request.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?;
+        if request.follow.next.is_some() && request.follow.max_depth.is_some() {
+            return Err(DomainError::validation(
+                "follow.max_depth",
+                "does not apply with next, which goes page by page; use max_pages",
+            ));
+        }
         let scope = CrawlScope::new(
             request.follow.max_pages,
-            request.follow.max_depth,
-            PathPattern::list("follow.include", &request.follow.include)?,
-            PathPattern::list("follow.exclude", &request.follow.exclude)?,
+            request.follow.max_depth.unwrap_or(DEFAULT_DEPTH),
+            PathPattern::list("follow.include_paths", &request.follow.include_paths)?,
+            PathPattern::list("follow.exclude_paths", &request.follow.exclude_paths)?,
             request.follow.other_sites,
         )?;
         let next = request.follow.next.as_deref();

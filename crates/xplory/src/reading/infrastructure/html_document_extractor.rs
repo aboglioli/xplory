@@ -992,7 +992,7 @@ mod tests {
     }
 
     fn one(place: &str) -> FieldRule {
-        FieldRule::new(Some(place), FieldValue::Text).unwrap()
+        FieldRule::new(place, FieldValue::Text).unwrap()
     }
 
     fn every(place: &str) -> FieldRule {
@@ -1000,7 +1000,7 @@ mod tests {
     }
 
     fn a(value: FieldValue, place: &str) -> FieldRule {
-        FieldRule::new(Some(place), value).unwrap()
+        FieldRule::new(place, value).unwrap()
     }
 
     fn rules<const N: usize>(fields: [(&str, FieldRule); N]) -> FieldRules {
@@ -1015,7 +1015,7 @@ mod tests {
             .collect()
     }
 
-    const CATALOG: &str = r#"<html><head><base href="https://shop.example/catalog/"></head><body>
+    const CATALOG: &str = r#"<html lang="en"><head><base href="https://shop.example/catalog/"></head><body>
         <h1> Nova  X </h1><span class="price" data-cents="10050">$ 1.100,50</span>
         <aside><li class="offer"><a href="/ad">Ad</a><b>1</b></li></aside>
         <table><tr class="row"><td>Weight</td><td>300 g</td></tr><tr class="row"><td>Colour</td><td>red</td></tr></table>
@@ -1032,6 +1032,8 @@ mod tests {
             ("url", one("a@href")),
             ("kind", one("@class")),
             ("state", one("i")),
+            ("words", one(":scope")),
+            ("first", one(":scope > a")),
         ]);
         let fields = rules([
             ("title", one("h1")),
@@ -1039,6 +1041,7 @@ mod tests {
             ("cents", a(FieldValue::Number, ".price@data-cents")),
             ("missing", one(".nothing")),
             ("untitled", one("h1@title")),
+            ("language", one("@lang")),
             ("stores", every(".offers a")),
             ("markup", a(FieldValue::Html, "h1")),
             ("link", a(FieldValue::Markdown, ".offers li")),
@@ -1063,14 +1066,15 @@ mod tests {
         assert_eq!(found["cents"].to_string(), "10050");
         assert_eq!(found["missing"], Value::Null);
         assert_eq!(found["untitled"], Value::Null);
+        assert_eq!(found["language"], "en");
         assert_eq!(found["stores"], serde_json::json!(["Store A", "Store B"]));
         assert_eq!(found["markup"], "<h1> Nova  X </h1>");
         assert!(found["link"].as_str().unwrap().contains("[Store A]("));
         assert_eq!(
             found["offers"],
             serde_json::json!([
-                {"store": "Store A", "price": 90, "url": "https://shop.example/catalog/a?x=1", "kind": "offer", "state": "new"},
-                {"store": "Store B", "price": null, "url": "https://shop.example/b", "kind": "offer used", "state": null},
+                {"store": "Store A", "price": 90, "url": "https://shop.example/catalog/a?x=1", "kind": "offer", "state": "new", "words": "Store A90new", "first": "Store A"},
+                {"store": "Store B", "price": null, "url": "https://shop.example/b", "kind": "offer used", "state": null, "words": "Store Bsoon", "first": "Store B"},
             ])
         );
         assert_eq!(

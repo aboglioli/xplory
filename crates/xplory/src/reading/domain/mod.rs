@@ -44,6 +44,6 @@ pub use read_record::{
     RequestHash, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
 };
 pub use request_fingerprinter::RequestFingerprinter;
-pub use requested_parts::{ALL_PARTS, Part, RequestedParts};
+pub use requested_parts::{Part, RequestedParts};
 pub use site_metadata_resolver::SiteMetadataResolver;
 pub use site_rules::{SiteRule, SiteRules};

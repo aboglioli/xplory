@@ -24,9 +24,13 @@ interface Xplory {
 
 type Part =
   | 'metadata' | 'text' | 'markdown' | 'html' | 'links' | 'data' | 'assets'
-  | 'http' | 'matches' | 'fields' | 'screenshot' | 'network' | 'accessibility' | 'file';
+  | 'http' | 'screenshot' | 'network' | 'accessibility' | 'file';
 
 interface ReadOptions {
+  /**
+   * Besides what an option already names: `select.fields`, `select.query`, `page.capture`, `page.full_page` and
+   * `page.inline_screenshot`. Without it only those come back; without any of them, `metadata` and `markdown`.
+   */
   want?: Part[];
   /** `auto` uses the cheapest way that can do everything asked. A way that cannot is refused, never ignored. */
   via?: 'auto' | 'partial' | 'fetch' | 'browser' | `program:${string}`;
@@ -34,19 +38,19 @@ interface ReadOptions {
   request?: {
     headers?: Record<string, string>;
     cookies?: Record<string, string>;
-    timeout_ms?: number;
     ignore_robots?: boolean;
     /** A proxy of the server, by name. */
     proxy?: string;
   };
-  /** A live page. Its presence, even empty, means the read uses the browser. */
+  /** A live page. Any option of it means the read uses the browser. */
   page?: {
     wait_for?: string;
     actions?: Action[];
     viewport?: { width: number; height: number };
     profile?: string;
+    /** Return a screenshot of the whole page. */
     full_page?: boolean;
-    /** Also return the screenshot as `content.screenshot.base64`. */
+    /** Return the screenshot as `content.screenshot.base64`. */
     inline_screenshot?: boolean;
     /** Kinds of resources the page does not load. */
     block?: ('image' | 'font' | 'media' | 'stylesheet')[];
@@ -58,30 +62,30 @@ interface ReadOptions {
   /** Which content to keep. Works over http and the browser alike. */
   select?: {
     /** Work only on what matches. Applies to every part but `metadata` and `data`. */
-    include?: string | string[];
-    exclude?: string | string[];
+    include?: string;
+    exclude?: string;
     /** Keep the article, for `text`, `markdown` and `matches`. */
     main_content?: boolean;
     /** Free text; adds `matches`. */
     query?: string;
-    /** The values to take, by name; `content.fields` has the same shape. Without `want`, only they come back. */
+    /** The values to take, by name; `content.fields` has the same shape. */
     fields?: Record<string, Field>;
     max_chars?: number;
-    /** Characters of `text`, `markdown` and `html` to skip: read on after a truncated answer. */
+    /** Characters of `text`, `markdown` and `html` to skip: send the `next_offset` of the answer before to read on. */
     offset?: number;
   };
-  limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number };
+  limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number; timeout_ms?: number };
 }
 
 /**
  * Written in the shape the value comes back in: `'h1'` is a text, `'a@href'` an attribute, `['.tag']` a list of every
- * match, `{ selector, fields }` an object. Inside `fields`, `'@class'` reads the element itself.
+ * match, `{ selector, fields }` an object. Inside `fields`, `':scope'` is the element itself and `'@class'` one of its attributes.
  */
 type Field =
   | string
   | [Field]
-  | { selector?: string; fields: Record<string, Field> }
-  | { selector?: string; as: 'text' | 'number' | 'html' | 'markdown' };
+  | { selector: string; fields: Record<string, Field> }
+  | { selector: string; as: 'number' | 'html' | 'markdown' };
 
 /** `iframe#pay >> button` reaches inside a frame of the same site. */
 type Action =
@@ -154,8 +158,8 @@ interface Content {
   network?: Exchange[];
   captured?: Exchange[];
   accessibility?: unknown;
-  /** Parts cut short. Read on with `select.offset`. */
-  truncated?: { part: Part; total_chars: number; offset: number; returned_chars: number }[];
+  /** Parts that are not whole. While one has a `next_offset`, there is more of it. */
+  truncated?: { part: Part; total_chars: number; offset: number; returned_chars: number; next_offset?: number }[];
   /** What an option of `select` could not do, such as a selector that matched nothing. */
   notes?: { option: string; code: 'no_match' | 'not_a_number' | 'no_article' | 'cut' | 'not_markup' }[];
 }

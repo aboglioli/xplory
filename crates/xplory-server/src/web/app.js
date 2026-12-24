@@ -3,7 +3,6 @@ const PARTS = [
   'metadata', 'text', 'markdown', 'html', 'links', 'data', 'assets', 'http',
   'screenshot', 'network', 'accessibility', 'file',
 ];
-const NEEDS_SELECTION = { matches: 'query', fields: 'fields' };
 
 const view = document.querySelector('#view');
 const nav = document.querySelector('#nav');
@@ -203,7 +202,6 @@ function readView() {
   const body = () => {
     const extra = parsed(more.value, 'More options') ?? {};
     const want = boxes.filter((box) => box.checked).map((box) => box.value);
-    for (const [part, option] of Object.entries(NEEDS_SELECTION)) if (extra.select?.[option]) want.push(part);
     return { url: address.value.trim(), want, ...(via.value === 'auto' ? {} : { via: via.value }), ...extra };
   };
   const copy = async () => {
@@ -243,9 +241,10 @@ function crawlView() {
     h('form', {
       onsubmit: (event) => {
         event.preventDefault();
-        const follow = { max_pages: pages.valueAsNumber, max_depth: depth.valueAsNumber };
-        if (include.value.trim()) follow.include = include.value.trim().split(/\s+/);
+        const follow = { max_pages: pages.valueAsNumber };
+        if (include.value.trim()) follow.include_paths = include.value.trim().split(/\s+/);
         if (next.value.trim()) follow.next = next.value.trim();
+        else follow.max_depth = depth.valueAsNumber;
         showing(result, button, async () => {
           const crawl = await call('POST', '/v1/crawl', { url: address.value.trim(), follow });
           return [
@@ -260,7 +259,7 @@ function crawlView() {
       },
     },
     h('div', { className: 'field' }, h('label', { htmlFor: 'url' }, 'Start at'), h('div', { className: 'address' }, address, button)),
-    h('div', { className: 'row' }, field('Pages at most', pages), field('Links away at most', depth),
+    h('div', { className: 'row' }, field('Pages at most', pages), field('Links away at most', depth, 'Not used with a next page link.'),
       field('Only paths like', include), field('Next page link', next))),
     result);
 }

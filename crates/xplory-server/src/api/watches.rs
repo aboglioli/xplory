@@ -17,6 +17,14 @@ use xplory::watching::domain::WatchCondition;
 use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};
 use super::{ApiResult, ApiState, charged};
 
+const COMPARED: [WantedPart; 5] = [
+    WantedPart::Text,
+    WantedPart::Markdown,
+    WantedPart::Html,
+    WantedPart::Metadata,
+    WantedPart::Links,
+];
+
 /// An address to check on a schedule, and what makes a check worth telling you.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +54,7 @@ pub(crate) struct CreateWatchRequest {
 #[derive(Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct WatchedRead {
-    /// `text` without it, or `fields` when `select.fields` is given.
+    /// `text` without it, unless `select.fields`, `select.query` or a program says what to compare.
     want: Vec<WantedPart>,
     via: Option<String>,
     request: RequestOptions,
@@ -87,8 +95,25 @@ impl CreateWatchRequest {
             select,
             limits,
         } = self.read;
-        if want.is_empty() && select.fields.is_none() && select.query.is_none() {
-            want.push(WantedPart::Text);
+        if limits.max_age_seconds.is_some() {
+            return Err(DomainError::validation(
+                "read.limits.max_age_seconds",
+                "does not apply to a watch: every check asks the site again",
+            ));
+        }
+        let is_program = via
+            .as_deref()
+            .is_some_and(|via| via.starts_with("program:"));
+        if !is_program && select.fields.is_none() && select.query.is_none() {
+            if want.is_empty() {
+                want.push(WantedPart::Text);
+            }
+            if !want.iter().any(|part| COMPARED.contains(part)) {
+                return Err(DomainError::validation(
+                    "read.want",
+                    "holds nothing to compare; ask for text, markdown, html, metadata or links",
+                ));
+            }
         }
         let read = to_value(ReadPageRequest {
             url: self.url.clone(),

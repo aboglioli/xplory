@@ -153,7 +153,7 @@ impl ReadStep {
         match self {
             Self::Site => part == Part::Metadata,
             Self::Partial => matches!(part, Part::Metadata | Part::Http),
-            Self::Fetch => !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility),
+            Self::Fetch => !part.needs_browser(),
             Self::Browser => part != Part::File,
         }
     }
@@ -385,11 +385,14 @@ mod tests {
 
     #[test]
     fn every_part_has_a_way_and_only_the_file_is_beyond_the_browser() {
-        for part in crate::reading::domain::ALL_PARTS {
+        for part in super::super::requested_parts::ALL_PARTS {
             assert_eq!(ReadStep::Browser.answers(part), part != Part::File);
             assert_eq!(
                 ReadStep::Fetch.answers(part),
-                !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility)
+                !matches!(
+                    part,
+                    Part::Screenshot | Part::Network | Part::Captured | Part::Accessibility
+                )
             );
         }
         let both = wanting(&[Part::File, Part::Screenshot]);

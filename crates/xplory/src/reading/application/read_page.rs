@@ -37,7 +37,7 @@ use super::read_settings::ReadSettings;
 pub struct ReadPageCommand {
     pub caller: Caller,
     pub url: String,
-    pub want: Vec<String>,
+    pub want: Vec<WantedPart>,
     pub via: String,
     pub headers: Vec<(String, String)>,
     pub cookies: Vec<(String, String)>,
@@ -54,7 +54,6 @@ pub struct ReadPageCommand {
     pub offset: usize,
     pub fields: Option<BTreeMap<String, FieldSpec>>,
     pub trail: Option<PageTrail>,
-    pub needs_a_page: bool,
     pub wait_for: Option<String>,
     pub actions: Vec<PageAction>,
     pub viewport: Option<Viewport>,
@@ -79,8 +78,9 @@ pub struct ReadPageRequest {
     /// An absolute `http` or `https` address.
     #[cfg_attr(feature = "openapi", schema(example = "https://example.com/article"))]
     pub url: String,
-    /// The parts to return. Without it: `metadata` and `markdown`, or only `fields` when
-    /// `select.fields` is given.
+    /// The parts to return, besides those an option already names: `select.fields`, `select.query`, `page.capture`,
+    /// `page.full_page` and `page.inline_screenshot`. Without it, only those come back; without any of them,
+    /// `metadata` and `markdown`.
     #[serde(default)]
     pub want: Vec<WantedPart>,
     /// The way to read the page: `auto` (the default: the cheapest way that can answer
@@ -100,7 +100,7 @@ pub struct ReadPageRequest {
     /// How the site is asked. Applies to every way.
     #[serde(default)]
     pub request: RequestOptions,
-    /// A live page to drive. Its presence, even empty, means the read needs a browser.
+    /// A live page to drive. Any option of it means the read needs a browser.
     #[serde(default)]
     pub page: Option<PageOptions>,
     /// Which content of the page to keep. Applies to every way that reads the body.
@@ -118,7 +118,6 @@ pub struct RequestOptions {
     pub headers: BTreeMap<String, String>,
     /// Cookies by name, sent only to the site that was asked for.
     pub cookies: BTreeMap<String, String>,
-    pub timeout_ms: Option<u64>,
     /// Read the page even when the site's robots.txt forbids it. Needs the `ignore_robots`
     /// capability, and matters only on a server that obeys robots.txt.
     pub ignore_robots: bool,
@@ -139,9 +138,9 @@ pub struct PageOptions {
     /// A stored browser profile whose cookies the page starts with. Needs the `profile`
     /// capability.
     pub profile: Option<String>,
-    /// Capture the whole page in a screenshot, not only the viewport.
+    /// Return a screenshot of the whole page, not only the viewport.
     pub full_page: bool,
-    /// Also return the screenshot inside the answer, as `content.screenshot.base64`.
+    /// Return the screenshot inside the answer too, as `content.screenshot.base64`.
     pub inline_screenshot: bool,
     /// Kinds of resources the page does not load: `image`, `font`, `media`, `stylesheet`. Faster and lighter.
     pub block: Vec<BlockedResource>,
@@ -157,11 +156,11 @@ pub struct PageOptions {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SelectOptions {
-    /// Work only on what these CSS selectors match. Applies to `text`, `markdown`, `html`, `links`, `assets`,
+    /// Work only on what this CSS selector matches; `main, .comments` takes several. Applies to `text`, `markdown`, `html`, `links`, `assets`,
     /// `matches` and `fields`; `metadata` and `data` always describe the whole page.
-    pub include: Option<Selectors>,
-    /// Leave out what these CSS selectors match, from the same parts as `include`.
-    pub exclude: Option<Selectors>,
+    pub include: Option<String>,
+    /// Leave out what this CSS selector matches, from the same parts as `include`.
+    pub exclude: Option<String>,
     /// Keep the article and drop menus, sidebars and footers, as the reader view of a browser does. Applies to
     /// `text`, `markdown` and `matches`, after `include` and `exclude`.
     pub main_content: bool,
@@ -169,13 +168,12 @@ pub struct SelectOptions {
     pub query: Option<String>,
     /// The values to take, by the name you give each one; they come back as `content.fields`, in the same shape.
     /// `"h1"` is the text of the first match, `"a@href"` an attribute, `[".tag"]` every match as a list, and
-    /// `{"selector", "fields"}` or `{"selector", "as"}` an object or another kind of value. Without `want`, only
-    /// `fields` comes back.
+    /// `{"selector", "fields"}` or `{"selector", "as"}` an object or another kind of value.
     pub fields: Option<BTreeMap<String, FieldSpec>>,
     /// The most characters of `text`, `markdown` and `html` to return, each.
     pub max_chars: Option<usize>,
-    /// Characters of `text`, `markdown` and `html` to skip: the way to read on after a truncated
-    /// answer.
+    /// Characters of `text`, `markdown` and `html` to skip. To read on, send the `next_offset` of the answer
+    /// before.
     pub offset: usize,
 }
 
@@ -185,7 +183,7 @@ pub struct SelectOptions {
 #[serde(untagged)]
 pub enum FieldSpec {
     /// A CSS selector: the text of its first match. `selector@attribute` takes an attribute instead, and
-    /// `@attribute` one of the element the field is read in. Addresses in `href`, `src`, `action` and `poster`
+    /// `@attribute` one of the element the field is read in, which is also `:scope`. Addresses in `href`, `src`, `action` and `poster`
     /// come back absolute.
     #[cfg_attr(feature = "openapi", schema(example = "a@href"))]
     First(String),
@@ -195,21 +193,19 @@ pub enum FieldSpec {
     Rule(FieldRuleSpec),
 }
 
-/// A field that is an object, or a value that is not plain text. `fields` and `as` exclude each other.
+/// A field that is an object or a value that is not plain text: exactly one of `fields` and `as`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FieldRuleSpec {
-    /// A CSS selector, with `@attribute` when wanted. Inside `fields` it may be left out to mean the element
-    /// itself.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub selector: Option<String>,
+    /// A CSS selector, with `@attribute` when wanted. `:scope` is the element the field is read in.
+    pub selector: String,
     /// Fields read inside the match; the value becomes an object.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(no_recursion))]
     pub fields: Option<BTreeMap<String, FieldSpec>>,
-    /// The kind of value, `text` when left out.
-    #[serde(rename = "as", skip_serializing_if = "Option::is_none")]
+    /// The kind of value.
+    #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<FieldKind>,
 }
 
@@ -217,7 +213,6 @@ pub struct FieldRuleSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldKind {
-    Text,
     /// The first number written in it: `$ 1.234,56` is `1234.56`.
     Number,
     Html,
@@ -237,7 +232,7 @@ impl<'de> Visitor<'de> for FieldSpecVisitor {
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            "a CSS selector, a list with one field, or an object with `selector`, `fields` or `as`",
+            "a CSS selector, a list with one field, or an object with `selector` and `fields` or `as`",
         )
     }
 
@@ -264,46 +259,25 @@ pub struct LimitOptions {
     pub max_cost: Option<u64>,
     /// The most bytes of the page to read.
     pub max_bytes: Option<u64>,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-/// One CSS selector, or several.
-pub enum Selectors {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl Selectors {
-    pub(super) fn into_selector(self) -> String {
-        match self {
-            Self::One(selector) => selector,
-            Self::Many(selectors) => selectors.join(", "),
-        }
-    }
+    /// How long each way tried may take.
+    pub timeout_ms: Option<u64>,
 }
 
 impl ReadPageRequest {
     pub fn into_command(self, caller: Caller) -> ReadPageCommand {
-        let needs_a_page = self.page.is_some();
         let page = self.page.unwrap_or_default();
         ReadPageCommand {
             caller,
             url: self.url,
-            want: self
-                .want
-                .iter()
-                .map(|part| part.as_str().to_owned())
-                .collect(),
+            want: self.want,
             via: self.via.unwrap_or_else(|| "auto".to_owned()),
             headers: self.request.headers.into_iter().collect(),
             cookies: self.request.cookies.into_iter().collect(),
-            timeout_ms: self.request.timeout_ms,
+            timeout_ms: self.limits.timeout_ms,
             max_bytes: self.limits.max_bytes,
             should_ignore_robots: self.request.ignore_robots,
-            include: self.select.include.map(Selectors::into_selector),
-            exclude: self.select.exclude.map(Selectors::into_selector),
+            include: self.select.include,
+            exclude: self.select.exclude,
             should_keep_main_content_only: self.select.main_content,
             query: self.select.query,
             fields: self.select.fields,
@@ -312,7 +286,6 @@ impl ReadPageRequest {
             max_cost: self.limits.max_cost,
             max_chars: self.select.max_chars,
             offset: self.select.offset,
-            needs_a_page,
             wait_for: page.wait_for,
             actions: page.actions,
             viewport: page.viewport,
@@ -328,53 +301,21 @@ impl ReadPageRequest {
 }
 
 pub(super) fn requested_parts(
-    want: &[String],
-    has_query: bool,
-    has_fields: bool,
+    want: &[WantedPart],
+    named: &[(bool, Part)],
 ) -> Result<RequestedParts> {
-    let parts = if want.is_empty() && has_fields {
-        RequestedParts::only(Part::Fields)
-    } else if want.is_empty() {
-        RequestedParts::default_parts()
-    } else {
-        RequestedParts::new(
-            want.iter()
-                .map(|part| Part::from_str(part))
-                .collect::<Result<Vec<_>>>()?,
-        )?
-    };
-    let parts = if has_query {
-        parts.with(Part::Matches)
-    } else {
-        parts
-    };
-    if parts.contains(Part::Matches) && !has_query {
-        return Err(DomainError::validation(
-            "select.query",
-            "is needed to answer matches",
-        ));
+    let named = named
+        .iter()
+        .filter_map(|(is_named, part)| is_named.then_some(*part));
+    let parts: Vec<Part> = want.iter().copied().map(Part::from).chain(named).collect();
+    if parts.is_empty() {
+        return Ok(RequestedParts::default_parts());
     }
-    if has_fields {
-        return Ok(parts.with(Part::Fields));
-    }
-    if parts.contains(Part::Fields) {
-        return Err(DomainError::validation(
-            "select.fields",
-            "is needed to answer fields",
-        ));
-    }
-    Ok(parts)
+    RequestedParts::new(parts)
 }
 
 pub(super) fn field_rules(specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
-    let rules = nested_rules("select.fields", specs)?;
-    if let Some((name, _)) = rules.iter().find(|(_, rule)| rule.selector().is_none()) {
-        return Err(DomainError::validation(
-            format!("select.fields.{name}"),
-            "needs a selector: only a field inside another may leave it out",
-        ));
-    }
-    Ok(rules)
+    nested_rules("select.fields", specs)
 }
 
 fn nested_rules(path: &str, specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
@@ -388,7 +329,7 @@ fn nested_rules(path: &str, specs: &BTreeMap<String, FieldSpec>) -> Result<Field
 fn field_rule(path: &str, spec: &FieldSpec) -> Result<FieldRule> {
     let refuse = |message: &str| DomainError::validation(path, message);
     let rule = match spec {
-        FieldSpec::First(place) => FieldRule::new(Some(place), FieldValue::Text),
+        FieldSpec::First(place) => FieldRule::new(place, FieldValue::Text),
         FieldSpec::Every(specs) => {
             let [spec] = specs.as_slice() else {
                 return Err(refuse(
@@ -402,13 +343,17 @@ fn field_rule(path: &str, spec: &FieldSpec) -> Result<FieldRule> {
                 (Some(_), Some(_)) => {
                     return Err(refuse("takes `fields` or `as`, not both"));
                 }
+                (None, None) => {
+                    return Err(refuse(
+                        "needs `fields` or `as`; for its text, write the selector alone",
+                    ));
+                }
                 (Some(fields), None) => FieldValue::Object(nested_rules(path, fields)?),
-                (None, None | Some(FieldKind::Text)) => FieldValue::Text,
                 (None, Some(FieldKind::Number)) => FieldValue::Number,
                 (None, Some(FieldKind::Html)) => FieldValue::Html,
                 (None, Some(FieldKind::Markdown)) => FieldValue::Markdown,
             };
-            FieldRule::new(rule.selector.as_deref(), value)
+            FieldRule::new(&rule.selector, value)
         }
     };
     rule.map_err(|error| error.at(path))
@@ -418,23 +363,46 @@ pub(super) fn check_selection(
     parts: &RequestedParts,
     selection: &ContentSelection,
     query: Option<&str>,
+    max_chars: Option<usize>,
+    offset: usize,
 ) -> Result<()> {
-    let wants = |wanted: &[Part]| wanted.iter().any(|part| parts.contains(*part));
     let readable = [Part::Text, Part::Markdown, Part::Matches];
-    if selection.should_keep_main_content_only && !wants(&readable) {
+    let measured = [Part::Text, Part::Markdown, Part::Html];
+    if selection.should_keep_main_content_only && !parts.contains_any(&readable) {
         return Err(DomainError::validation(
             "select.main_content",
             "applies to text, markdown and matches, and none of them was asked for",
         ));
     }
     if !selection.is_whole_page()
-        && !wants(&readable)
-        && !wants(&[Part::Html, Part::Links, Part::Assets, Part::Fields])
+        && !parts.contains_any(&readable)
+        && !parts.contains_any(&[Part::Html, Part::Links, Part::Assets, Part::Fields])
     {
+        let option = if selection.include.is_some() {
+            "select.include"
+        } else {
+            "select.exclude"
+        };
         return Err(DomainError::validation(
-            "select",
-            "include and exclude apply to text, markdown, html, links, assets, matches and fields, and none of \
-             them was asked for",
+            option,
+            "applies to text, markdown, html, links, assets, matches and fields, and none of them was asked for",
+        ));
+    }
+    for (option, is_given) in [
+        ("select.max_chars", max_chars.is_some()),
+        ("select.offset", offset > 0),
+    ] {
+        if is_given && !parts.contains_any(&measured) {
+            return Err(DomainError::validation(
+                option,
+                "applies to text, markdown and html, and none of them was asked for",
+            ));
+        }
+    }
+    if max_chars == Some(0) {
+        return Err(DomainError::validation(
+            "select.max_chars",
+            "must be at least 1",
         ));
     }
     if query.is_some_and(|query| query.trim().is_empty() || query.chars().count() > MAX_QUERY_CHARS)
@@ -445,6 +413,57 @@ pub(super) fn check_selection(
         ));
     }
     Ok(())
+}
+
+impl ReadPageCommand {
+    fn check_program(&self) -> Result<()> {
+        let page_options = [
+            self.wait_for.is_some(),
+            !self.actions.is_empty(),
+            self.viewport.is_some(),
+            self.profile.is_some(),
+            self.should_capture_full_page,
+            self.should_inline_screenshot,
+            !self.blocked.is_empty(),
+            !self.captures.is_empty(),
+            self.should_include_frames,
+        ];
+        let select_options = [
+            self.include.is_some(),
+            self.exclude.is_some(),
+            self.should_keep_main_content_only,
+            self.query.is_some(),
+            self.fields.is_some(),
+            self.max_chars.is_some(),
+            self.offset > 0,
+        ];
+        let request_options = [
+            !self.headers.is_empty(),
+            !self.cookies.is_empty(),
+            self.should_ignore_robots,
+            self.proxy.is_some(),
+        ];
+        let given = [
+            ("via", self.trail.is_some()),
+            ("want", !self.want.is_empty()),
+            ("request", request_options.contains(&true)),
+            ("page", page_options.contains(&true)),
+            ("select", select_options.contains(&true)),
+            ("limits.max_bytes", self.max_bytes.is_some()),
+            ("limits.timeout_ms", self.timeout_ms.is_some()),
+        ];
+        match given.into_iter().find(|(_, is_given)| *is_given) {
+            Some(("via", _)) => Err(DomainError::validation(
+                "via",
+                "a crawl cannot read through a program: it needs the links of each page",
+            )),
+            Some((option, _)) => Err(DomainError::validation(
+                option,
+                "does not reach a program: it decides what to read and answers what it returns",
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 pub struct ReadPageDeps {
@@ -666,22 +685,41 @@ impl ReadPage {
     }
 
     fn parse(&self, command: ReadPageCommand) -> Result<ParsedRead> {
-        let caller = command.caller;
+        let caller = command.caller.clone();
         caller.require(Capability::Read)?;
         let address = WebAddress::new(&command.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?
             .without_fragment();
         let fields = command.fields.as_ref().map(field_rules).transpose()?;
-        let parts = requested_parts(&command.want, command.query.is_some(), fields.is_some())?;
         let via = ReadVia::from_str(&command.via)?;
-        let needs_a_page = command.needs_a_page
-            || command.wait_for.is_some()
+        if via.program().is_some() {
+            command.check_program()?;
+        }
+        for (option, limit) in [
+            ("limits.max_bytes", command.max_bytes),
+            ("limits.timeout_ms", command.timeout_ms),
+        ] {
+            if limit == Some(0) {
+                return Err(DomainError::validation(option, "must be at least 1"));
+            }
+        }
+        let parts = requested_parts(
+            &command.want,
+            &[
+                (fields.is_some(), Part::Fields),
+                (command.query.is_some(), Part::Matches),
+                (!command.captures.is_empty(), Part::Captured),
+                (
+                    command.should_capture_full_page || command.should_inline_screenshot,
+                    Part::Screenshot,
+                ),
+            ],
+        )?;
+        let needs_a_page = command.wait_for.is_some()
             || !command.actions.is_empty()
             || command.viewport.is_some()
             || command.profile.is_some()
-            || command.should_capture_full_page
             || !command.blocked.is_empty()
-            || !command.captures.is_empty()
             || command.should_include_frames;
         if command.captures.len() > MAX_CAPTURES
             || command
@@ -703,15 +741,13 @@ impl ReadPage {
             exclude: command.exclude,
             should_keep_main_content_only: command.should_keep_main_content_only,
         };
-        if via.program().is_some()
-            && (selects_content || command.query.is_some() || fields.is_some())
-        {
-            return Err(DomainError::validation(
-                "select",
-                "a program answers what it returns; select inside the program",
-            ));
-        }
-        check_selection(&parts, &selection, command.query.as_deref())?;
+        check_selection(
+            &parts,
+            &selection,
+            command.query.as_deref(),
+            command.max_chars,
+            command.offset,
+        )?;
         let extraction = ExtractionRequest {
             parts: parts.clone(),
             selection,

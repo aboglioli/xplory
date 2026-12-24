@@ -250,7 +250,10 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
     ReadPageCommand {
         caller: caller(&[Capability::Read, Capability::Render]),
         url: "https://example.com/article#section".to_owned(),
-        want: want.iter().map(|part| (*part).to_owned()).collect(),
+        want: want
+            .iter()
+            .map(|part| serde_json::from_value(serde_json::json!(part)).unwrap())
+            .collect(),
         via: via.to_owned(),
         headers: Vec::new(),
         cookies: Vec::new(),
@@ -267,7 +270,6 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         offset: 0,
         fields: None,
         trail: None,
-        needs_a_page: false,
         wait_for: None,
         actions: Vec::new(),
         viewport: None,
@@ -570,7 +572,6 @@ async fn invalid_input_names_its_field() {
     bad_header.headers = vec![("Host".to_owned(), "evil".to_owned())];
     for (invalid, field) in [
         (bad_url, "url"),
-        (command(&["everything"], "auto"), "want"),
         (command(&["text"], "teleport"), "via"),
         (command(&["text"], "partial"), "want"),
         (bad_header, "header"),
@@ -621,6 +622,7 @@ async fn long_parts_are_cut_and_named_as_truncated() {
         .unwrap();
     assert_ne!(next.text.unwrap(), text);
     assert_eq!(next.truncated[0].offset, 40);
+    assert_eq!(content.truncated[0].next_offset, Some(40));
     assert_eq!(next.truncated[0].total_chars, total_chars);
 }
 
@@ -1039,36 +1041,15 @@ async fn a_site_that_does_not_know_the_address_or_fails_changes_nothing() {
 }
 
 #[test]
-fn selectors_are_one_string_or_a_list() {
-    let one: ReadPageRequest =
-        serde_json::from_str(r#"{"url":"https://example.com/","select":{"include":"main"}}"#)
-            .unwrap();
-    let many: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/","select":{"include":["main","article"],"exclude":["nav"]}}"#,
-    )
-    .unwrap();
-    let key = caller(&[Capability::Read]);
-    assert_eq!(
-        one.into_command(key.clone()).include.as_deref(),
-        Some("main")
-    );
-    let many = many.into_command(key);
-    assert_eq!(many.include.as_deref(), Some("main, article"));
-    assert_eq!(many.exclude.as_deref(), Some("nav"));
-}
-
-#[test]
 fn a_request_is_grouped_and_an_option_outside_its_group_is_refused() {
     let request: ReadPageRequest = serde_json::from_str(
         r#"{"url":"https://example.com/","want":["text"],
-            "request":{"headers":{"accept-language":"es"},"timeout_ms":2000,"ignore_robots":true},
-            "page":{},
+            "request":{"headers":{"accept-language":"es"},"ignore_robots":true},
             "select":{"main_content":true,"query":"price","max_chars":50},
-            "limits":{"max_age_seconds":0,"max_cost":9,"max_bytes":1000}}"#,
+            "limits":{"max_age_seconds":0,"max_cost":9,"max_bytes":1000,"timeout_ms":2000}}"#,
     )
     .unwrap();
     let command = request.into_command(caller(&[Capability::Read]));
-    assert!(command.needs_a_page);
     assert_eq!(
         command.headers,
         [("accept-language".to_owned(), "es".to_owned())]
@@ -1083,6 +1064,10 @@ fn a_request_is_grouped_and_an_option_outside_its_group_is_refused() {
         r#"{"url":"https://example.com/","wait_for":"main"}"#,
         r#"{"url":"https://example.com/","include":"main"}"#,
         r#"{"url":"https://example.com/","page":{"headers":{}}}"#,
+        r#"{"url":"https://example.com/","request":{"timeout_ms":5}}"#,
+        r#"{"url":"https://example.com/","want":["fields"]}"#,
+        r#"{"url":"https://example.com/","want":["matches"]}"#,
+        r#"{"url":"https://example.com/","select":{"include":["main"]}}"#,
     ] {
         assert!(
             serde_json::from_str::<ReadPageRequest>(flat).is_err(),
@@ -1096,7 +1081,7 @@ async fn anything_that_needs_a_live_page_goes_straight_to_the_browser() {
     for prepare in [
         (|command: &mut ReadPageCommand| command.wait_for = Some("main".to_owned()))
             as fn(&mut ReadPageCommand),
-        |command| command.needs_a_page = true,
+        |command| command.should_include_frames = true,
         |command| {
             command.viewport = Some(Viewport {
                 width: 390,
@@ -1178,15 +1163,6 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
     assert!(content["fields"]["title"].is_string());
     assert!(content["fields"]["links"].is_array());
 
-    let mut unnamed = command(&["fields"], "auto");
-    unnamed.fields = None;
-    let refused = fixture
-        .application
-        .read_page
-        .execute(unnamed)
-        .await
-        .unwrap_err();
-    assert!(refused.to_string().contains("select.fields"), "{refused}");
     let headless: ReadPageRequest = serde_json::from_str(
         r#"{"url":"https://example.com/","via":"partial","select":{"fields":{"title":"title"}}}"#,
     )
@@ -1198,18 +1174,6 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("want"), "{refused}");
-    let rootless: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/","select":{"fields":{"self":"@class"}}}"#,
-    )
-    .unwrap();
-    assert!(
-        fixture
-            .application
-            .read_page
-            .execute(rootless.into_command(caller(&[Capability::Read])))
-            .await
-            .is_err()
-    );
 }
 
 #[tokio::test]
@@ -1399,7 +1363,7 @@ async fn a_selection_that_cannot_work_is_refused_by_name_before_anything_is_read
             "select.include",
         ),
         (
-            serde_json::json!({ "select": { "exclude": [] } }),
+            serde_json::json!({ "select": { "exclude": "" } }),
             "select.exclude",
         ),
         (
@@ -1415,11 +1379,11 @@ async fn a_selection_that_cannot_work_is_refused_by_name_before_anything_is_read
             "select.fields.items",
         ),
         (
-            serde_json::json!({ "select": { "fields": { "class": "@class" } } }),
-            "select.fields.class",
+            serde_json::json!({ "select": { "fields": { "title": { "selector": "h1" } } } }),
+            "select.fields.title",
         ),
         (
-            serde_json::json!({ "select": { "fields": { "both": { "selector": "li", "as": "text", "fields": { "a": "a" } } } } }),
+            serde_json::json!({ "select": { "fields": { "both": { "selector": "li", "as": "html", "fields": { "a": "a" } } } } }),
             "select.fields.both",
         ),
         (
@@ -1428,14 +1392,60 @@ async fn a_selection_that_cannot_work_is_refused_by_name_before_anything_is_read
         ),
         (
             serde_json::json!({ "want": ["metadata"], "select": { "include": "main" } }),
-            "select",
+            "select.include",
         ),
         (
             serde_json::json!({ "select": { "query": "  " } }),
             "select.query",
         ),
-        (serde_json::json!({ "want": ["matches"] }), "select.query"),
-        (serde_json::json!({ "want": ["fields"] }), "select.fields"),
+        (
+            serde_json::json!({ "want": ["links"], "select": { "max_chars": 10 } }),
+            "select.max_chars",
+        ),
+        (
+            serde_json::json!({ "select": { "offset": 10, "fields": { "title": "h1" } } }),
+            "select.offset",
+        ),
+        (
+            serde_json::json!({ "want": ["text"], "select": { "max_chars": 0 } }),
+            "select.max_chars",
+        ),
+        (
+            serde_json::json!({ "limits": { "timeout_ms": 0 } }),
+            "limits.timeout_ms",
+        ),
+        (
+            serde_json::json!({ "limits": { "max_bytes": 0 } }),
+            "limits.max_bytes",
+        ),
+        (
+            serde_json::json!({ "via": "fetch", "page": { "full_page": true } }),
+            "want",
+        ),
+        (
+            serde_json::json!({ "want": ["file"], "page": { "capture": ["/api/"] } }),
+            "want",
+        ),
+        (
+            serde_json::json!({ "via": "program:prices", "want": ["text"] }),
+            "want",
+        ),
+        (
+            serde_json::json!({ "via": "program:prices", "request": { "headers": { "a": "b" } } }),
+            "request",
+        ),
+        (
+            serde_json::json!({ "via": "program:prices", "page": { "wait_for": "h1" } }),
+            "page",
+        ),
+        (
+            serde_json::json!({ "via": "program:prices", "select": { "query": "a" } }),
+            "select",
+        ),
+        (
+            serde_json::json!({ "via": "program:prices", "limits": { "timeout_ms": 5 } }),
+            "limits.timeout_ms",
+        ),
     ] {
         let error = fixture
             .application
@@ -1476,4 +1486,84 @@ async fn what_a_selector_did_not_find_is_told_beside_the_content() {
             { "option": "select.fields.tags", "code": "no_match" },
         ])
     );
+}
+
+#[tokio::test]
+async fn an_option_that_names_a_part_asks_for_it() {
+    for (body, parts) in [
+        (serde_json::json!({}), vec!["markdown", "metadata"]),
+        (
+            serde_json::json!({ "page": {} }),
+            vec!["markdown", "metadata"],
+        ),
+        (
+            serde_json::json!({ "select": { "query": "readable" } }),
+            vec!["matches"],
+        ),
+        (
+            serde_json::json!({ "want": ["text"], "select": { "query": "readable" } }),
+            vec!["matches", "text"],
+        ),
+        (
+            serde_json::json!({ "page": { "full_page": true } }),
+            vec!["screenshot"],
+        ),
+        (
+            serde_json::json!({ "page": { "inline_screenshot": true } }),
+            vec!["screenshot"],
+        ),
+        (
+            serde_json::json!({ "page": { "capture": ["/api/"] } }),
+            vec!["captured"],
+        ),
+        (
+            serde_json::json!({
+                "want": ["links"],
+                "page": { "capture": ["/api/"], "full_page": true },
+                "select": { "query": "browser", "fields": { "title": "h1" } }
+            }),
+            vec!["captured", "fields", "links", "matches", "screenshot"],
+        ),
+    ] {
+        let fixture = fixture(Ok((200, ARTICLE)), true);
+        let content = fixture
+            .application
+            .read_page
+            .execute(asking(body.clone()))
+            .await
+            .unwrap()
+            .content
+            .unwrap();
+        let content = serde_json::to_value(content).unwrap();
+        let mut given: Vec<&String> = content.as_object().unwrap().keys().collect();
+        given.sort();
+        assert_eq!(given, parts, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_long_part_is_read_to_its_end_following_the_next_offset() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    let read = async |select: serde_json::Value| {
+        let body = serde_json::json!({ "want": ["text"], "select": select });
+        fixture
+            .application
+            .read_page
+            .execute(asking(body))
+            .await
+            .unwrap()
+            .content
+            .unwrap()
+    };
+    let whole = read(serde_json::json!({})).await;
+    assert!(whole.truncated.is_empty());
+    let mut pieces = String::new();
+    let mut offset = Some(0);
+    while let Some(from) = offset {
+        let piece = read(serde_json::json!({ "max_chars": 100, "offset": from })).await;
+        pieces.push_str(piece.text.as_deref().unwrap());
+        offset = piece.truncated[0].next_offset;
+        assert!(offset.is_none_or(|next| next > from));
+    }
+    assert_eq!(Some(pieces), whole.text);
 }

@@ -33,7 +33,7 @@ pub use read_dto::{
 pub use read_open_page::{OpenPageDto, ReadOpenPage, ReadOpenPageCommand, ReadOpenPageRequest};
 pub use read_page::{
     FieldKind, FieldRuleSpec, FieldSpec, LimitOptions, PageOptions, ReadPage, ReadPageCommand,
-    ReadPageDeps, ReadPageRequest, RequestOptions, SelectOptions, Selectors,
+    ReadPageDeps, ReadPageRequest, RequestOptions, SelectOptions,
 };
 pub use read_pages::{
     BatchLimits, BatchReadDto, BatchReadRequest, ReadBatchDto, ReadDefaults, ReadPages,

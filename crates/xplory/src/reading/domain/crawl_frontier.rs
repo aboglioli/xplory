@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn a_pattern_matches_the_whole_path_with_stars_for_anything() {
         let matches = |pattern: &str, path: &str| {
-            PathPattern::new("follow.include", pattern)
+            PathPattern::new("follow.include_paths", pattern)
                 .unwrap()
                 .matches(path)
         };
@@ -226,7 +226,7 @@ mod tests {
         assert!(!matches("/docs/*", "/blog/docs/a"));
         assert!(!matches("/a*b*c", "/axxc"));
         assert!(matches("/a*b*c", "/a1b2c"));
-        assert!(PathPattern::new("follow.include", "docs").is_err());
+        assert!(PathPattern::new("follow.include_paths", "docs").is_err());
     }
 
     #[test]

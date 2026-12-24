@@ -6,6 +6,7 @@ const MAX_FIELDS: usize = 40;
 const MAX_DEPTH: usize = 3;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_SELECTOR_CHARS: usize = 500;
+const ELEMENT_ITSELF: &str = ":scope";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldRules(BTreeMap<String, FieldRule>);
@@ -75,15 +76,16 @@ impl FieldRules {
 }
 
 impl FieldRule {
-    pub fn new(place: Option<&str>, value: FieldValue) -> Result<Self> {
-        let (selector, attribute) = place.map_or((None, None), split_attribute);
-        if place.is_some() && selector.is_none() && attribute.is_none()
+    pub fn new(place: &str, value: FieldValue) -> Result<Self> {
+        let (selector, attribute) = split_attribute(place);
+        if selector.is_none() && attribute.is_none()
             || selector
                 .as_ref()
                 .is_some_and(|selector| selector.len() > MAX_SELECTOR_CHARS)
         {
             return Err(invalid("has an empty or oversized selector"));
         }
+        let selector = selector.filter(|selector| selector != ELEMENT_ITSELF);
         if attribute.is_some() && !matches!(value, FieldValue::Text | FieldValue::Number) {
             return Err(invalid(
                 "an attribute is text or a number; it has no html, markdown or fields inside",
@@ -102,7 +104,9 @@ impl FieldRule {
             return Err(invalid("a list cannot hold another list"));
         }
         if self.selector.is_none() {
-            return Err(invalid("a list needs a selector"));
+            return Err(invalid(
+                "a list needs a selector that can match more than the element itself",
+            ));
         }
         Ok(Self {
             takes_all: true,
@@ -164,7 +168,7 @@ mod tests {
     use super::*;
 
     fn text(place: &str) -> FieldRule {
-        FieldRule::new(Some(place), FieldValue::Text).unwrap()
+        FieldRule::new(place, FieldValue::Text).unwrap()
     }
 
     fn holding(name: &str, rule: FieldRule) -> FieldRules {
@@ -188,6 +192,8 @@ mod tests {
             ("img.photo@data-Src", Some("img.photo"), Some("data-src")),
             ("@class", None, Some("class")),
             ("h1", Some("h1"), None),
+            (":scope", None, None),
+            (":scope > a@href", Some(":scope > a"), Some("href")),
             (
                 "a[href='mailto:a@example.com']",
                 Some("a[href='mailto:a@example.com']"),
@@ -202,14 +208,14 @@ mod tests {
 
     #[test]
     fn a_rule_refuses_an_empty_place_and_anything_inside_an_attribute() {
-        assert!(FieldRule::new(Some("  "), FieldValue::Text).is_err());
-        assert!(FieldRule::new(Some("b@data-price"), FieldValue::Number).is_ok());
+        assert!(FieldRule::new("  ", FieldValue::Text).is_err());
+        assert!(FieldRule::new("b@data-price", FieldValue::Number).is_ok());
         for value in [
             FieldValue::Html,
             FieldValue::Markdown,
             FieldValue::Object(holding("name", text("h3"))),
         ] {
-            assert!(FieldRule::new(Some("a@href"), value).is_err());
+            assert!(FieldRule::new("a@href", value).is_err());
         }
     }
 
@@ -217,12 +223,13 @@ mod tests {
     fn a_list_is_of_what_one_selector_matches() {
         assert!(text("li").every_match().unwrap().takes_all());
         assert!(text("@class").every_match().is_err());
+        assert!(text(":scope").every_match().is_err());
         assert!(text("li").every_match().unwrap().every_match().is_err());
     }
 
     #[test]
     fn nesting_is_bounded() {
-        let inside = |rules| FieldRule::new(Some("div"), FieldValue::Object(rules)).unwrap();
+        let inside = |rules| FieldRule::new("div", FieldValue::Object(rules)).unwrap();
         let mut rules = holding("leaf", text("b"));
         for _ in 1..MAX_DEPTH {
             rules = holding("inner", inside(rules));
@@ -233,7 +240,7 @@ mod tests {
     #[test]
     fn the_same_rules_have_the_same_canonical_text() {
         let every = |place: &str| text(place).every_match().unwrap();
-        let number = FieldRule::new(Some("h1"), FieldValue::Number).unwrap();
+        let number = FieldRule::new("h1", FieldValue::Number).unwrap();
         assert_eq!(text("h1").canonical(), text("h1").canonical());
         for other in [text("h2"), text("h1@id"), every("h1"), number] {
             assert_ne!(text("h1").canonical(), other.canonical());

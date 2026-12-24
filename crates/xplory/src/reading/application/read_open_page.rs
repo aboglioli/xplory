@@ -22,11 +22,11 @@ use super::read_settings::ReadSettings;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReadOpenPageRequest {
-    /// The parts to return. Without it: `metadata` and `markdown`. `http`, `network` and
+    /// The parts to return, besides those an option already names, as in a read. `http`, `network` and
     /// `accessibility` belong to a read, not to a session.
     pub want: Vec<WantedPart>,
     pub select: SelectOptions,
-    /// With `screenshot` in `want`: capture the whole page instead of what the viewport shows.
+    /// Return a screenshot of the whole page, instead of what the viewport shows.
     pub full_page: bool,
 }
 
@@ -34,7 +34,7 @@ pub struct ReadOpenPageRequest {
 pub struct ReadOpenPageCommand {
     pub caller: Caller,
     pub session_id: String,
-    pub want: Vec<String>,
+    pub want: Vec<WantedPart>,
     pub include: Option<String>,
     pub exclude: Option<String>,
     pub should_keep_main_content_only: bool,
@@ -66,13 +66,9 @@ impl ReadOpenPageRequest {
         ReadOpenPageCommand {
             caller,
             session_id,
-            want: self
-                .want
-                .iter()
-                .map(|part| part.as_str().to_owned())
-                .collect(),
-            include: select.include.map(|selectors| selectors.into_selector()),
-            exclude: select.exclude.map(|selectors| selectors.into_selector()),
+            want: self.want,
+            include: select.include,
+            exclude: select.exclude,
             should_keep_main_content_only: select.main_content,
             query: select.query,
             fields: select.fields,
@@ -99,7 +95,14 @@ impl ReadOpenPage {
     pub async fn execute(&self, command: ReadOpenPageCommand) -> Result<OpenPageDto> {
         command.caller.require(Capability::Render)?;
         let fields = command.fields.as_ref().map(field_rules).transpose()?;
-        let parts = requested_parts(&command.want, command.query.is_some(), fields.is_some())?;
+        let parts = requested_parts(
+            &command.want,
+            &[
+                (fields.is_some(), Part::Fields),
+                (command.query.is_some(), Part::Matches),
+                (command.should_capture_full_page, Part::Screenshot),
+            ],
+        )?;
         if let Some(part) = [Part::Http, Part::Network, Part::Accessibility, Part::File]
             .into_iter()
             .find(|part| parts.contains(*part))
@@ -117,7 +120,13 @@ impl ReadOpenPage {
             exclude: command.exclude,
             should_keep_main_content_only: command.should_keep_main_content_only,
         };
-        check_selection(&parts, &selection, command.query.as_deref())?;
+        check_selection(
+            &parts,
+            &selection,
+            command.query.as_deref(),
+            command.max_chars,
+            command.offset,
+        )?;
         let extraction = ExtractionRequest {
             parts,
             selection,

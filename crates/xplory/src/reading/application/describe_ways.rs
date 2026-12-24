@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::reading::domain::{ALL_PARTS, PageRenderer, ReadStep, ReadWay, SiteMetadataResolver};
+use crate::reading::domain::{PageRenderer, Part, ReadStep, ReadWay, SiteMetadataResolver};
 
 use super::ReadSettings;
 use super::read_dto::WantedPart;
@@ -73,10 +73,9 @@ impl DescribeWays {
             via: step.can_be_forced().then(|| step.as_str().to_owned()),
             available,
             cost: self.settings.cost_of(step).units(),
-            answers: ALL_PARTS
+            answers: WantedPart::ALL
                 .into_iter()
-                .filter(|part| step.answers(*part))
-                .map(WantedPart::from)
+                .filter(|part| step.answers(Part::from(*part)))
                 .collect(),
             sends_request_options: step.can_be_forced(),
             drives_a_page: step.drives_a_page(),

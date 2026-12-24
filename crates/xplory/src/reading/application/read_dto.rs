@@ -10,7 +10,9 @@ use crate::reading::domain::{
     StructuredData, TraceOutcome, TraceStep,
 };
 
-/// One part of a page. `screenshot`, `network` and `accessibility` need a browser.
+/// One part of a page. `screenshot`, `network` and `accessibility` need a browser. The parts an option names are
+/// asked for with that option alone: `fields` with `select.fields`, `matches` with `select.query`, `captured` with
+/// `page.capture`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,10 +33,6 @@ pub enum WantedPart {
     Assets,
     /// The HTTP facts of the answer: status, final address, headers, redirects.
     Http,
-    /// The passages of the text that match `select.query`.
-    Matches,
-    /// The named values of `select.fields`.
-    Fields,
     /// A PNG of the page.
     Screenshot,
     /// The requests the page made.
@@ -201,7 +199,7 @@ pub struct ReadContentDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
     pub program: Option<Value>,
-    /// The parts that are not whole. Ask for the rest with `select.offset`.
+    /// The parts that are not whole. While one has a `next_offset`, there is more of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncated: Vec<TruncatedPartDto>,
     /// What an option of `select` could not do: a selector that matched nothing, an article that was not found.
@@ -388,27 +386,26 @@ pub struct TruncatedPartDto {
     /// Where the returned piece starts.
     pub offset: usize,
     pub returned_chars: usize,
+    /// Repeat the request with this as `select.offset` to read on. Absent when the end was reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
 }
 
 impl WantedPart {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Metadata => "metadata",
-            Self::Text => "text",
-            Self::Markdown => "markdown",
-            Self::Html => "html",
-            Self::Links => "links",
-            Self::Data => "data",
-            Self::Assets => "assets",
-            Self::Http => "http",
-            Self::Matches => "matches",
-            Self::Fields => "fields",
-            Self::Screenshot => "screenshot",
-            Self::Network => "network",
-            Self::Accessibility => "accessibility",
-            Self::File => "file",
-        }
-    }
+    pub const ALL: [Self; 12] = [
+        Self::Metadata,
+        Self::Text,
+        Self::Markdown,
+        Self::Html,
+        Self::Links,
+        Self::Data,
+        Self::Assets,
+        Self::Http,
+        Self::Screenshot,
+        Self::Network,
+        Self::Accessibility,
+        Self::File,
+    ];
 }
 
 impl ReadDto {
@@ -653,23 +650,21 @@ impl From<NetworkExchange> for ExchangeDto {
     }
 }
 
-impl From<Part> for WantedPart {
-    fn from(part: Part) -> Self {
+impl From<WantedPart> for Part {
+    fn from(part: WantedPart) -> Self {
         match part {
-            Part::Metadata => Self::Metadata,
-            Part::Text => Self::Text,
-            Part::Markdown => Self::Markdown,
-            Part::Html => Self::Html,
-            Part::Links => Self::Links,
-            Part::Data => Self::Data,
-            Part::Assets => Self::Assets,
-            Part::Http => Self::Http,
-            Part::Matches => Self::Matches,
-            Part::Fields => Self::Fields,
-            Part::Screenshot => Self::Screenshot,
-            Part::Network => Self::Network,
-            Part::Accessibility => Self::Accessibility,
-            Part::File => Self::File,
+            WantedPart::Metadata => Self::Metadata,
+            WantedPart::Text => Self::Text,
+            WantedPart::Markdown => Self::Markdown,
+            WantedPart::Html => Self::Html,
+            WantedPart::Links => Self::Links,
+            WantedPart::Data => Self::Data,
+            WantedPart::Assets => Self::Assets,
+            WantedPart::Http => Self::Http,
+            WantedPart::Screenshot => Self::Screenshot,
+            WantedPart::Network => Self::Network,
+            WantedPart::Accessibility => Self::Accessibility,
+            WantedPart::File => Self::File,
         }
     }
 }
@@ -698,12 +693,16 @@ impl ReadContentDto {
                 if offset == 0 && total_chars <= max_chars {
                     return text;
                 }
-                let piece: String = text.chars().skip(offset).take(max_chars).collect();
+                let offset = offset.min(total_chars);
+                let returned_chars = max_chars.min(total_chars - offset);
+                let end = offset + returned_chars;
+                let piece: String = text.chars().skip(offset).take(returned_chars).collect();
                 truncated.push(TruncatedPartDto {
                     part,
                     total_chars,
-                    offset: offset.min(total_chars),
-                    returned_chars: piece.chars().count(),
+                    offset,
+                    returned_chars,
+                    next_offset: (end < total_chars).then_some(end),
                 });
                 piece
             })

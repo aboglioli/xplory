@@ -595,7 +595,7 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
     let browser = ways.iter().find(|way| way["via"] == "browser").unwrap();
     assert_eq!(browser["available"], false);
     assert_eq!(browser["drives_a_page"], true);
-    assert_eq!(browser["answers"].as_array().unwrap().len(), 13);
+    assert_eq!(browser["answers"].as_array().unwrap().len(), 11);
     assert_eq!(
         capabilities["capabilities"],
         json!(["read", "search", "render", "admin"])
@@ -1122,7 +1122,7 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         .post(
             "/v1/crawl",
             &key,
-            json!({ "url": start, "follow": { "include": ["/docs/*"] }, "read": { "want": ["metadata"] } }),
+            json!({ "url": start, "follow": { "include_paths": ["/docs/*"] }, "read": { "want": ["metadata"] } }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{crawl}");
@@ -1202,6 +1202,32 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(refused["errors"][0]["field"], "follow.max_pages");
+    for (path, body, field) in [
+        (
+            "/v1/crawl",
+            json!({ "url": start, "follow": { "next": "a", "max_depth": 3 } }),
+            "follow.max_depth",
+        ),
+        (
+            "/v1/crawl",
+            json!({ "url": start, "read": { "via": "program:prices" } }),
+            "via",
+        ),
+        (
+            "/v1/watches",
+            json!({ "url": start, "condition": { "when": "changes" }, "read": { "want": ["screenshot"] } }),
+            "read.want",
+        ),
+        (
+            "/v1/watches",
+            json!({ "url": start, "condition": { "when": "changes" }, "read": { "limits": { "max_age_seconds": 60 } } }),
+            "read.limits.max_age_seconds",
+        ),
+    ] {
+        let (status, refused) = server.post(path, &key, body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["errors"][0]["field"], field, "{refused}");
+    }
 }
 
 #[tokio::test]
