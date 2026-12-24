@@ -922,9 +922,9 @@ async fn a_query_brings_the_passages_that_match_it() {
     asking.query = Some("sufficiency rule".to_owned());
     let read = fixture.application.read_page.execute(asking).await.unwrap();
     let content = read.content.unwrap();
-    let excerpts = content.matches.unwrap();
-    assert!(!excerpts.is_empty());
-    assert!(excerpts[0].contains("sufficiency rule"));
+    let matches = content.matches.unwrap();
+    assert!(!matches.is_empty());
+    assert!(matches[0].contains("sufficiency rule"));
     assert!(content.text.is_none());
     assert_eq!(read.via.as_deref(), Some("fetch"));
 }

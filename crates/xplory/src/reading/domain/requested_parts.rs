@@ -67,10 +67,6 @@ impl Part {
     pub fn needs_browser(&self) -> bool {
         matches!(self, Self::Screenshot | Self::Network | Self::Accessibility)
     }
-
-    pub fn is_answered_by_the_head(&self) -> bool {
-        matches!(self, Self::Metadata | Self::Http)
-    }
 }
 
 impl FromStr for Part {
@@ -128,10 +124,6 @@ impl RequestedParts {
             .iter()
             .all(|part| matches!(part, Part::File | Part::Http))
     }
-
-    pub fn is_answered_by_the_head(&self) -> bool {
-        self.0.iter().all(Part::is_answered_by_the_head)
-    }
 }
 
 #[cfg(test)]
@@ -149,20 +141,6 @@ mod tests {
     #[test]
     fn an_empty_request_is_refused() {
         assert!(RequestedParts::new([]).is_err());
-    }
-
-    #[test]
-    fn only_metadata_and_response_are_answered_by_the_head() {
-        assert!(
-            RequestedParts::new([Part::Metadata, Part::Http])
-                .unwrap()
-                .is_answered_by_the_head()
-        );
-        assert!(
-            !RequestedParts::new([Part::Metadata, Part::Text])
-                .unwrap()
-                .is_answered_by_the_head()
-        );
     }
 
     #[test]

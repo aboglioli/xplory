@@ -138,7 +138,7 @@ fn extract_parts(
             parts.markdown = Some(markdown(&content));
         }
         if wants(Part::Matches) {
-            parts.matches = Some(excerpts(&text, request.query.as_deref()));
+            parts.matches = Some(matching_passages(&text, request.query.as_deref()));
         }
         if wants(Part::Text) {
             parts.text = Some(text);
@@ -159,7 +159,7 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
         },
         markdown: wants(Part::Markdown).then(|| text.clone()),
         html: wants(Part::Html).then(|| document.content.clone()),
-        matches: wants(Part::Matches).then(|| excerpts(&text, request.query.as_deref())),
+        matches: wants(Part::Matches).then(|| matching_passages(&text, request.query.as_deref())),
         metadata: wants(Part::Metadata).then(PageMetadata::default),
         links: wants(Part::Links).then(Vec::new),
         assets: wants(Part::Assets).then(Vec::new),
@@ -600,7 +600,7 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn excerpts(text: &str, query: Option<&str>) -> Vec<String> {
+fn matching_passages(text: &str, query: Option<&str>) -> Vec<String> {
     let passages: Vec<&str> = text
         .lines()
         .filter(|line| line.chars().count() >= MIN_PASSAGE_LENGTH)
@@ -963,8 +963,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn excerpts_are_the_passages_that_match_the_query_in_page_order() {
-        let excerpts = extract(
+    async fn matches_are_the_passages_that_match_the_query_in_page_order() {
+        let matches = extract(
             PAGE,
             &[Part::Matches],
             ContentSelection::default(),
@@ -973,9 +973,9 @@ mod tests {
         .await
         .matches
         .unwrap();
-        assert_eq!(excerpts.len(), 2);
-        assert!(excerpts[0].contains("micrófono"));
-        assert!(excerpts[1].contains("tienda"));
+        assert_eq!(matches.len(), 2);
+        assert!(matches[0].contains("micrófono"));
+        assert!(matches[1].contains("tienda"));
     }
 
     #[tokio::test]

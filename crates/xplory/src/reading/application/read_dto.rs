@@ -306,7 +306,6 @@ pub struct HeaderDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotDto {
     pub media_type: String,
-    #[serde(default)]
     pub bytes: u64,
     /// A path on this server that answers the image to the key that made the read. Absent in a
     /// session read, whose image comes only as `base64`.
@@ -345,7 +344,6 @@ pub struct ExchangeDto {
     /// Only on captured responses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    #[serde(default)]
     pub truncated: bool,
 }
 
