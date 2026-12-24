@@ -21,12 +21,13 @@ pub enum Part {
     Screenshot,
     Network,
     Accessibility,
+    File,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestedParts(BTreeSet<Part>);
 
-pub const ALL_PARTS: [Part; 13] = [
+pub const ALL_PARTS: [Part; 14] = [
     Part::Metadata,
     Part::Text,
     Part::Markdown,
@@ -40,6 +41,7 @@ pub const ALL_PARTS: [Part; 13] = [
     Part::Screenshot,
     Part::Network,
     Part::Accessibility,
+    Part::File,
 ];
 
 impl Part {
@@ -58,6 +60,7 @@ impl Part {
             Self::Screenshot => "screenshot",
             Self::Network => "network",
             Self::Accessibility => "accessibility",
+            Self::File => "file",
         }
     }
 
@@ -118,6 +121,12 @@ impl RequestedParts {
 
     pub fn needs_browser(&self) -> bool {
         self.0.iter().any(Part::needs_browser)
+    }
+
+    pub fn is_answered_without_reading_the_page(&self) -> bool {
+        self.0
+            .iter()
+            .all(|part| matches!(part, Part::File | Part::Http))
     }
 
     pub fn is_answered_by_the_head(&self) -> bool {

@@ -1,15 +1,17 @@
 use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{
+    CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use utoipa::IntoParams;
 use xplory::access::contract::Caller;
 use xplory::kernel::Listed;
 use xplory::reading::application::{
-    GetReadQuery, GetScreenshotQuery, ListReadsQuery, ReadBatchDto, ReadDto, ReadPageRequest,
-    ReadPagesRequest,
+    AttachmentKind, GetAttachmentQuery, GetReadQuery, ListReadsQuery, ReadBatchDto, ReadDto,
+    ReadPageRequest, ReadPagesRequest,
 };
 
 use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};
@@ -150,8 +152,58 @@ pub(crate) async fn get_screenshot(
     let image = state
         .xplory
         .reading
-        .get_screenshot
-        .execute(GetScreenshotQuery { caller, read_id })
+        .get_attachment
+        .execute(GetAttachmentQuery {
+            caller,
+            read_id,
+            kind: AttachmentKind::Screenshot,
+        })
         .await?;
     Ok(([(CONTENT_TYPE, image.media_type)], image.bytes).into_response())
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/reads/{id}/file",
+    tag = "read",
+    params(("id" = String, Path, description = "The id of a read that asked for `file`")),
+    responses(
+        (status = 200, description = "The file as the site sent it, always as a download", content_type = "application/octet-stream", body = Vec<u8>),
+        (status = 404, description = "No such read, or it has no file", body = ProblemBody),
+    ),
+    security(("key" = []))
+)]
+pub(crate) async fn get_file(
+    State(state): State<ApiState>,
+    Extension(caller): Extension<Caller>,
+    ApiPath(read_id): ApiPath<String>,
+) -> ApiResult<Response> {
+    let file = state
+        .xplory
+        .reading
+        .get_attachment
+        .execute(GetAttachmentQuery {
+            caller,
+            read_id,
+            kind: AttachmentKind::File,
+        })
+        .await?;
+    let ascii_name: String = file
+        .name
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { '_' })
+        .collect();
+    Ok((
+        [
+            (CONTENT_TYPE, file.media_type),
+            (
+                CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{ascii_name}\""),
+            ),
+            (X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (CONTENT_SECURITY_POLICY, "sandbox".to_owned()),
+        ],
+        file.bytes,
+    )
+        .into_response())
 }

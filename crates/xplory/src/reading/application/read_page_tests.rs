@@ -644,8 +644,9 @@ async fn a_screenshot_comes_from_the_browser_with_the_requested_options() {
     );
     let image = fixture
         .application
-        .get_screenshot
-        .execute(GetScreenshotQuery {
+        .get_attachment
+        .execute(GetAttachmentQuery {
+            kind: AttachmentKind::Screenshot,
             caller: shot.caller.clone(),
             read_id: read.id.clone(),
         })

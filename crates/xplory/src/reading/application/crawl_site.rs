@@ -11,9 +11,10 @@ use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
 
 use super::read_dto::{FailureDto, WantedPart};
-use super::read_page::{ReadPage, ReadPageRequest};
+use super::read_page::{FieldRuleSpec, FieldSpec, ReadPage, ReadPageRequest};
 use super::read_pages::{BatchReadDto, ReadDefaults};
 
+const NEXT_FIELD: &str = "xplory_next_page";
 const PAGES_AT_ONCE: usize = 4;
 const DEFAULT_SECONDS: u64 = 120;
 const MAX_SECONDS: u64 = 600;
@@ -51,6 +52,9 @@ pub struct FollowOptions {
     pub include: Vec<String>,
     /// Never follow links whose path matches one of these.
     pub exclude: Vec<String>,
+    /// Read a list page by page: a CSS selector of the link to the next page, such as `a[rel=next]`. Only the
+    /// first link it matches is followed, up to `max_pages`; `max_depth` does not apply.
+    pub next: Option<String>,
     /// Also follow links to other sites. Subdomains of the first page's site are the same site.
     pub other_sites: bool,
 }
@@ -113,6 +117,7 @@ impl Default for FollowOptions {
             max_depth: 2,
             include: Vec::new(),
             exclude: Vec::new(),
+            next: None,
             other_sites: false,
         }
     }
@@ -133,6 +138,11 @@ impl CrawlSite {
             PathPattern::list("follow.exclude", &request.follow.exclude)?,
             request.follow.other_sites,
         )?;
+        let next = request.follow.next.as_deref();
+        let scope = match next {
+            Some(_) => scope.one_after_another(),
+            None => scope,
+        };
         let seconds = request.limits.max_seconds.unwrap_or(DEFAULT_SECONDS);
         if !(1..=MAX_SECONDS).contains(&seconds) {
             return Err(DomainError::validation(
@@ -171,7 +181,7 @@ impl CrawlSite {
             let targets = frontier.take(PAGES_AT_ONCE);
             let reads = targets
                 .iter()
-                .map(|target| self.visit(&caller, target, &request.read));
+                .map(|target| self.visit(&caller, target, &request.read, next));
             for (target, outcome) in targets.iter().zip(join_all(reads).await) {
                 let (read, landed_on, links) = match outcome {
                     Ok(visit) => visit,
@@ -200,6 +210,7 @@ impl CrawlSite {
         caller: &Caller,
         target: &CrawlTarget,
         options: &ReadDefaults,
+        next: Option<&str>,
     ) -> Result<(BatchReadDto, WebAddress, Vec<WebAddress>)> {
         let mut want = options.want.clone().unwrap_or_default();
         let has_fields = options
@@ -211,7 +222,22 @@ impl CrawlSite {
         } else if want.is_empty() {
             want.extend([WantedPart::Metadata, WantedPart::Markdown]);
         }
-        let should_return_links = want.contains(&WantedPart::Links);
+        let mut select = options.select.clone().unwrap_or_default();
+        if let Some(selector) = next {
+            let rule = FieldRuleSpec {
+                selector: Some(selector.to_owned()),
+                attribute: Some("href".to_owned()),
+                ..FieldRuleSpec::default()
+            };
+            select
+                .extract
+                .get_or_insert_default()
+                .insert(NEXT_FIELD.to_owned(), FieldSpec::Rule(rule));
+        }
+        if next.is_some() && !want.contains(&WantedPart::Fields) {
+            want.push(WantedPart::Fields);
+        }
+        let should_return_links = next.is_some() || want.contains(&WantedPart::Links);
         if !should_return_links {
             want.push(WantedPart::Links);
         }
@@ -221,7 +247,7 @@ impl CrawlSite {
             via: options.via.clone(),
             request: options.request.clone().unwrap_or_default(),
             page: options.page.clone(),
-            select: options.select.clone().unwrap_or_default(),
+            select,
             limits: options.limits.clone().unwrap_or_default(),
         };
         let mut read = self
@@ -233,6 +259,18 @@ impl CrawlSite {
             .as_deref()
             .and_then(|url| WebAddress::new(url).ok())
             .unwrap_or_else(|| target.address.clone());
+        let next_page = next.and_then(|_| {
+            let content = read.content.as_mut()?;
+            let found = content.fields.as_mut()?.as_object_mut()?.remove(NEXT_FIELD);
+            if !has_fields {
+                content.fields = None;
+            }
+            landed_on.join(found?.as_str()?).ok()
+        });
+        if next.is_some() {
+            let links = next_page.into_iter().collect();
+            return Ok((BatchReadDto::read(None, read), landed_on, links));
+        }
         let links = read
             .content
             .as_mut()

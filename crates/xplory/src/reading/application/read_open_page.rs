@@ -100,7 +100,7 @@ impl ReadOpenPage {
         command.caller.require(Capability::Render)?;
         let fields = command.extract.as_ref().map(field_rules).transpose()?;
         let parts = requested_parts(&command.want, command.query.is_some(), fields.is_some())?;
-        if let Some(part) = [Part::Http, Part::Network, Part::Accessibility]
+        if let Some(part) = [Part::Http, Part::Network, Part::Accessibility, Part::File]
             .into_iter()
             .find(|part| parts.contains(*part))
         {

@@ -24,7 +24,7 @@ interface Xplory {
 
 type Part =
   | 'metadata' | 'text' | 'markdown' | 'html' | 'links' | 'data' | 'assets'
-  | 'http' | 'matches' | 'fields' | 'screenshot' | 'network' | 'accessibility';
+  | 'http' | 'matches' | 'fields' | 'screenshot' | 'network' | 'accessibility' | 'file';
 
 interface ReadOptions {
   want?: Part[];
@@ -141,6 +141,8 @@ interface Content {
   fields?: Record<string, unknown>;
   /** `base64` is present only when the read asked for `page.inline_screenshot`. */
   screenshot?: { media_type: string; bytes: number; url?: string; base64?: string };
+  /** The bytes the site sent, kept on the server at `url`. */
+  file?: { name: string; media_type: string; bytes: number; url: string };
   network?: Exchange[];
   captured?: Exchange[];
   accessibility?: unknown;

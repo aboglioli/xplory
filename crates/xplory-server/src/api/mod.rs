@@ -120,6 +120,7 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize) -> Router {
         .merge(retried_safely)
         .route("/reads/{id}", get(reads::get_read))
         .route("/reads/{id}/screenshot", get(reads::get_screenshot))
+        .route("/reads/{id}/file", get(reads::get_file))
         .route("/search", post(search::search_web))
         .route("/run/api", get(scripts::script_api))
         .route("/programs", get(scripts::list_programs))

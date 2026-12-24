@@ -11,33 +11,47 @@ use crate::reading::domain::{BodyStore, ReadRecordRepository};
 
 use super::read_dto::ReadContentDto;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentKind {
+    Screenshot,
+    File,
+}
+
 #[derive(Debug, Clone)]
-pub struct GetScreenshotQuery {
+pub struct GetAttachmentQuery {
     pub caller: Caller,
     pub read_id: String,
+    pub kind: AttachmentKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScreenshotImage {
+pub struct AttachmentDto {
+    pub name: String,
     pub media_type: String,
     pub bytes: Vec<u8>,
 }
 
-pub struct GetScreenshot {
+pub struct GetAttachment {
     records: Arc<dyn ReadRecordRepository>,
     bodies: Arc<dyn BodyStore>,
 }
 
-impl GetScreenshot {
+impl GetAttachment {
     pub fn new(records: Arc<dyn ReadRecordRepository>, bodies: Arc<dyn BodyStore>) -> Self {
         Self { records, bodies }
     }
 
-    pub async fn execute(&self, query: GetScreenshotQuery) -> Result<ScreenshotImage> {
+    pub async fn execute(&self, query: GetAttachmentQuery) -> Result<AttachmentDto> {
         query.caller.require(Capability::Read)?;
         let id = ReadId::from_str(&query.read_id)
             .map_err(|_| DomainError::validation("id", "is not a read id"))?;
-        let missing = || DomainError::not_found("screenshot", id);
+        let missing = || {
+            let named = match query.kind {
+                AttachmentKind::Screenshot => "screenshot",
+                AttachmentKind::File => "file",
+            };
+            DomainError::not_found(named, id)
+        };
         let record = self
             .records
             .find(&id)
@@ -48,16 +62,22 @@ impl GetScreenshot {
             .ok_or_else(missing)?;
         let stored = record.content().ok_or_else(missing)?;
         let body = self.bodies.get(&stored.digest).await?.ok_or_else(missing)?;
-        let screenshot = serde_json::from_slice::<ReadContentDto>(&body)
-            .ok()
-            .and_then(|content| content.screenshot)
-            .ok_or_else(missing)?;
-        let bytes = screenshot
-            .base64
+        let content = serde_json::from_slice::<ReadContentDto>(&body).map_err(|_| missing())?;
+        let (name, media_type, encoded) = match query.kind {
+            AttachmentKind::Screenshot => content
+                .screenshot
+                .map(|image| ("screenshot.png".to_owned(), image.media_type, image.base64)),
+            AttachmentKind::File => content
+                .file
+                .map(|file| (file.name, file.media_type, file.base64)),
+        }
+        .ok_or_else(missing)?;
+        let bytes = encoded
             .and_then(|encoded| STANDARD.decode(encoded).ok())
             .ok_or_else(missing)?;
-        Ok(ScreenshotImage {
-            media_type: screenshot.media_type,
+        Ok(AttachmentDto {
+            name,
+            media_type,
             bytes,
         })
     }

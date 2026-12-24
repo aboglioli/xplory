@@ -117,6 +117,13 @@ impl CrawlScope {
         })
     }
 
+    pub fn one_after_another(self) -> Self {
+        Self {
+            max_depth: self.max_pages,
+            ..self
+        }
+    }
+
     fn admits(&self, start: &WebAddress, address: &WebAddress) -> bool {
         let path = address.path();
         let lowered = path.to_ascii_lowercase();

@@ -40,6 +40,8 @@ pub enum WantedPart {
     Network,
     /// The accessibility tree of the page.
     Accessibility,
+    /// The answer of the site as it was sent, whatever it is: an image, a PDF, an archive.
+    File,
 }
 
 /// A read of one page. `ok` says whether the page was read; when it was not, `failure` says why
@@ -191,6 +193,8 @@ pub struct ReadContentDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
     pub accessibility: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileDto>,
     /// What a program returned, when the read went through one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
@@ -312,6 +316,22 @@ pub struct ScreenshotDto {
     pub base64: Option<String>,
 }
 
+/// The bytes the site sent, kept on this server for as long as the read.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDto {
+    /// The name the site gave it, or the end of its address.
+    pub name: String,
+    pub media_type: String,
+    pub bytes: u64,
+    /// A path on this server that answers the file to the key that made the read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(ignore))]
+    pub(super) base64: Option<String>,
+}
+
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExchangeDto {
@@ -356,6 +376,7 @@ impl WantedPart {
             Self::Screenshot => "screenshot",
             Self::Network => "network",
             Self::Accessibility => "accessibility",
+            Self::File => "file",
         }
     }
 }
@@ -392,7 +413,7 @@ impl ReadDto {
             elapsed_ms: record.effort().elapsed_ms,
             recorded_at: record.recorded_at().to_rfc3339(),
             failure,
-            content: content.map(|content| content.linking_the_screenshot_of(&id)),
+            content: content.map(|content| content.linking_what_is_stored_with(&id)),
             trace: record
                 .effort()
                 .trace
@@ -430,7 +451,11 @@ impl ReadContentDto {
             .and_then(|screenshot| screenshot.base64.clone())
     }
 
-    fn linking_the_screenshot_of(mut self, read_id: &str) -> Self {
+    fn linking_what_is_stored_with(mut self, read_id: &str) -> Self {
+        if let Some(file) = self.file.as_mut() {
+            file.base64 = None;
+            file.url = Some(format!("/v1/reads/{read_id}/file"));
+        }
         if let Some(screenshot) = self.screenshot.as_mut() {
             if let Some(encoded) = screenshot.base64.take() {
                 let padding = encoded
@@ -614,6 +639,7 @@ impl From<Part> for WantedPart {
             Part::Screenshot => Self::Screenshot,
             Part::Network => Self::Network,
             Part::Accessibility => Self::Accessibility,
+            Part::File => Self::File,
         }
     }
 }

@@ -154,7 +154,7 @@ impl ReadStep {
             Self::Site => part == Part::Metadata,
             Self::Partial => matches!(part, Part::Metadata | Part::Http),
             Self::Fetch => !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility),
-            Self::Browser => true,
+            Self::Browser => part != Part::File,
         }
     }
 
@@ -244,7 +244,7 @@ impl ReadPlan {
                     .filter(|step| can_render || *step != ReadStep::Browser)
                     .collect();
                 if able.is_empty() {
-                    vec![ReadStep::Browser]
+                    forced(ReadStep::Browser)?
                 } else {
                     able
                 }
@@ -372,14 +372,16 @@ mod tests {
     }
 
     #[test]
-    fn every_part_has_a_way_and_the_browser_answers_them_all() {
+    fn every_part_has_a_way_and_only_the_file_is_beyond_the_browser() {
         for part in crate::reading::domain::ALL_PARTS {
-            assert!(ReadStep::Browser.answers(part), "{part:?}");
+            assert_eq!(ReadStep::Browser.answers(part), part != Part::File);
             assert_eq!(
                 ReadStep::Fetch.answers(part),
                 !matches!(part, Part::Screenshot | Part::Network | Part::Accessibility)
             );
         }
+        let both = wanting(&[Part::File, Part::Screenshot]);
+        assert!(ReadPlan::new(&ReadVia::Auto, &both, true).is_err());
         assert!(ReadStep::Site.answers(Part::Metadata));
         assert!(!ReadStep::Site.answers(Part::Http));
         assert!(ReadStep::Partial.answers(Part::Http));

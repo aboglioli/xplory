@@ -16,15 +16,15 @@ use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 use crate::reading::domain::{
     BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
-    FieldRule, FieldRules, OpenPageReader, PageDocument, PageMetadata, PageRenderer, Part,
-    ProgramReader, ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
-    ReadRecordRepository, ReadStep, ReadVia, ReadWay, RenderRequest, RequestCookie,
+    FetchedDocument, FieldRule, FieldRules, OpenPageReader, PageDocument, PageMetadata,
+    PageRenderer, Part, ProgramReader, ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan,
+    ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay, RenderRequest, RequestCookie,
     RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule, SiteMetadataResolver,
     StoredContent, TraceOutcome, TraceStep, is_sufficient,
 };
 
 use super::read_dto::{
-    ExchangeDto, HeaderDto, HttpDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto,
+    ExchangeDto, FileDto, HeaderDto, HttpDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto,
     WantedPart,
 };
 use super::read_settings::ReadSettings;
@@ -951,15 +951,22 @@ impl ReadPage {
             elapsed_ms: u64::try_from(fetched.elapsed.as_millis()).unwrap_or(u64::MAX),
             truncated: fetched.is_truncated,
         };
-        let document = self.deps.decoder.decode(&fetched).await?;
-        let extracted = self.extract(read, &document).await?;
-        Ok(self.answer(
+        let file = read.parts.contains(Part::File).then(|| file_of(&fetched));
+        let extracted = if read.parts.is_answered_without_reading_the_page() {
+            ExtractedParts::default()
+        } else {
+            let document = self.deps.decoder.decode(&fetched).await?;
+            self.extract(read, &document).await?
+        };
+        let mut answer = self.answer(
             read,
             fetched.final_address,
             fetched.status,
             extracted,
             Some(response),
-        ))
+        );
+        answer.content.file = file;
+        Ok(answer)
     }
 
     async fn render(&self, read: &ParsedRead) -> std::result::Result<StepAnswer, ReadFailure> {
@@ -1067,5 +1074,52 @@ impl ReadPage {
             },
             is_sufficient: is_enough,
         }
+    }
+}
+
+fn file_of(fetched: &FetchedDocument) -> FileDto {
+    let header = |wanted: &str| {
+        fetched
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.as_str())
+    };
+    let given = header("content-disposition")
+        .and_then(|value| {
+            value
+                .split(';')
+                .find_map(|part| part.trim().strip_prefix("filename="))
+        })
+        .map(|name| name.trim_matches('"').to_owned());
+    let ending = || {
+        fetched
+            .final_address
+            .path()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let name: String = given
+        .unwrap_or_else(ending)
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '"'))
+        .take(120)
+        .collect();
+    FileDto {
+        name: if name.is_empty() {
+            "file".to_owned()
+        } else {
+            name
+        },
+        media_type: header("content-type")
+            .and_then(|value| value.split(';').next())
+            .map(|kind| kind.trim().to_ascii_lowercase())
+            .filter(|kind| kind.contains('/'))
+            .unwrap_or_else(|| "application/octet-stream".to_owned()),
+        bytes: fetched.body.len() as u64,
+        url: None,
+        base64: Some(STANDARD.encode(&fetched.body)),
     }
 }

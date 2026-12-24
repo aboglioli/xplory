@@ -2,8 +2,8 @@ mod admit_destination;
 mod crawl_site;
 mod describe_ways;
 mod expire_reads;
+mod get_attachment;
 mod get_read;
-mod get_screenshot;
 mod read_dto;
 mod read_open_page;
 mod read_page;
@@ -22,11 +22,11 @@ pub use crawl_site::{
 };
 pub use describe_ways::{DescribeWays, ReadWayDto};
 pub use expire_reads::ExpireReads;
+pub use get_attachment::{AttachmentDto, AttachmentKind, GetAttachment, GetAttachmentQuery};
 pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
-pub use get_screenshot::{GetScreenshot, GetScreenshotQuery, ScreenshotImage};
 pub use read_dto::{
-    AssetDto, AssetKindDto, DataDto, ExchangeDto, FailureCodeDto, FailureDto, HeaderDto, HttpDto,
-    LinkDto, LinkKindDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto, SourcedDto,
+    AssetDto, AssetKindDto, DataDto, ExchangeDto, FailureCodeDto, FailureDto, FileDto, HeaderDto,
+    HttpDto, LinkDto, LinkKindDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto, SourcedDto,
     StepOutcomeDto, TraceStepDto, TruncatedPartDto, WantedPart,
 };
 pub use read_open_page::{OpenPageDto, ReadOpenPage, ReadOpenPageCommand, ReadOpenPageRequest};
@@ -46,7 +46,7 @@ pub struct ReadingApplication {
     pub crawl_site: CrawlSite,
     pub read_open_page: ReadOpenPage,
     pub get_read: GetRead,
-    pub get_screenshot: GetScreenshot,
+    pub get_attachment: GetAttachment,
     pub list_reads: ListReads,
     pub expire_reads: ExpireReads,
     pub describe_ways: DescribeWays,
@@ -71,7 +71,7 @@ impl ReadingApplication {
         let read_page = Arc::new(ReadPage::new(deps));
         Self {
             get_read: GetRead::new(Arc::clone(&records), Arc::clone(&bodies)),
-            get_screenshot: GetScreenshot::new(Arc::clone(&records), Arc::clone(&bodies)),
+            get_attachment: GetAttachment::new(Arc::clone(&records), Arc::clone(&bodies)),
             list_reads: ListReads::new(Arc::clone(&records), history_page_size),
             expire_reads: ExpireReads::new(records, bodies, clock, retention),
             describe_ways,

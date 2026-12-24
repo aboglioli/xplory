@@ -65,6 +65,7 @@ pub(crate) struct CapabilitiesDto {
         reads::list_reads,
         reads::get_read,
         reads::get_screenshot,
+        reads::get_file,
         search::search_web,
         scripts::run_script,
         scripts::script_api,
