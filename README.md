@@ -68,7 +68,8 @@ one article per entry, so the same parts and selectors work on them.
 
 A text is a CSS selector, with `@attribute` for an attribute; a list takes every match; an object has `fields`, or `as`
 for a `number`, `html` or `markdown`. `select.include` and `select.exclude` bound the area for every part except
-`metadata` and `data`, and `select.main_content` keeps the article. `content.notes` tells what found nothing, was cut or
+`metadata` and `data`, and `select.main_content` keeps the article. An option that names a part (`select.fields`, `select.query`,
+`page.capture`, `page.full_page`) needs no `want`. `content.notes` tells what found nothing, was cut or
 could not be done.
 
 ## The web interface

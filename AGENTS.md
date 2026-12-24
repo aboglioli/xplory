@@ -82,7 +82,8 @@ is the one place that chooses implementations and builds every context from sett
 - A watch keeps its due notice in its own row and delivers it after the save, so a notice is sent at least once.
   Two servers on one database may both read a watched page; the version check keeps one of the two results.
 - `select.fields` has one form per shape: text, list of one, object. Do not add a second way to write the same thing.
-- An option of `select` is never ignored in silence: one that cannot apply is a `422`, and one that found nothing is a
+- An option that names a part asks for it: that part is not a value of `want`. Give a part one way to be asked for.
+- No option of a request is ignored in silence: one that cannot apply is a `422`, and a selection that found nothing is a
   note in `content.notes`. `include` and `exclude` prune the page, so nested selectors still see its ancestors.
 - The links a crawl follows (`trail`) are taken from the whole page, whatever `select` keeps, and never leave the crawl.
 - A crawl is not an aggregate: it is a use case over reads, and the history holds its pages, not the crawl.

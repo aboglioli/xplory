@@ -84,7 +84,11 @@ curl -s "$XPLORY_URL/v1/read" -H "Authorization: Bearer $XPLORY_KEY" -H 'content
 `want` names the parts you need: `metadata`, `text`, `markdown`, `html`, `links`, `data` (JSON-LD and
 similar), `assets`, `http` (status, headers, redirects), and with a browser `screenshot`, `network`, `accessibility`; `file` keeps the bytes the site sent (an image, a PDF, an archive) and answers
 `{name, media_type, bytes, url}`: download `url` with your key. Ask only for
-what you will use; without `want` you get `metadata` and `markdown`.
+what you will use.
+
+Some options already say which part you want, so they need no `want`: `select.fields` gives `fields`, `select.query`
+gives `matches`, `page.capture` gives `captured`, `page.full_page` and `page.inline_screenshot` give `screenshot`.
+Only those come back, plus whatever `want` adds. With neither, you get `metadata` and `markdown`.
 
 xplory picks the cheapest way that can do everything you asked: one plain request when that is enough, a
 browser when the page or your request needs one. Options come in four groups:
@@ -93,17 +97,17 @@ browser when the page or your request needs one. Options come in four groups:
 {
   "url": "https://shop.example/p/1",
   "want": ["metadata", "text"],
-  "request": { "headers": {"accept-language": "es"}, "cookies": {}, "timeout_ms": 10000, "ignore_robots": false },
+  "request": { "headers": {"accept-language": "es"}, "cookies": {}, "ignore_robots": false },
   "page":    { "wait_for": "div.price", "actions": [], "viewport": {"width": 1280, "height": 800}, "profile": null, "full_page": false, "block": ["image"], "capture": [] },
-  "select":  { "include": ["main"], "exclude": ["nav"], "main_content": false, "query": "price", "fields": {"price": ".price"}, "max_chars": 20000 },
-  "limits":  { "max_age_seconds": 300, "max_cost": 10, "max_bytes": 5000000 }
+  "select":  { "include": "main, .specs", "exclude": "nav", "main_content": false, "query": "price", "fields": {"price": ".price"}, "max_chars": 20000 },
+  "limits":  { "max_age_seconds": 300, "max_cost": 10, "max_bytes": 5000000, "timeout_ms": 10000 }
 }
 ```
 
 - `request` is how the site is asked. It works on every way. Headers go only to the site you asked for,
   never to the other sites its page loads.
-- `page` is a live page: wait for an element, act on it, pick a viewport or a profile. Sending it, even empty
-  (`"page": {}`), makes the read use the browser directly.
+- `page` is a live page: wait for an element, act on it, pick a viewport or a profile. Any option of it makes the read
+  use the browser directly; to only force the browser send `"via": "browser"`.
 - `page.block` (`image`, `font`, `media`, `stylesheet`) stops the page from loading those: faster reads when
   you want text. `page.capture` takes parts of addresses (`["/api/products"]`) and returns the responses the
   page received from them, with their body, in `content.captured`: often the cleanest data a page has.
@@ -113,8 +117,7 @@ browser when the page or your request needs one. Options come in four groups:
 
 ### Select and parse
 
-Name the values you want in `select.fields`: they come back in `content.fields` **in the shape you wrote them**, and
-nothing else comes back unless you also send `want`. Prefer this to reading a whole page.
+Name the values you want in `select.fields`: they come back in `content.fields` **in the shape you wrote them**. Prefer this to reading a whole page.
 
 ```json
 {"url": "https://shop.example/search?q=nova",
@@ -135,19 +138,20 @@ nothing else comes back unless you also send `want`. Prefer this to reading a wh
 |---|---|
 | `"h1"` | the text of the first match |
 | `"a@href"` | an attribute of the first match; `href`, `src`, `action` and `poster` come back as full addresses |
-| `"@data-id"` | inside `fields`: an attribute of the element itself |
+| `":scope"`, `"@data-id"` | inside `fields`: the text of the element itself, one of its attributes |
 | `[".tag"]` | a list with every match; the one thing inside can be any other row of this table |
 | `{"selector": "...", "fields": {...}}` | an object, its fields looked for inside the match |
-| `{"selector": "...", "as": "number"}` | the first number in it (`$ 1.234,56` is `1234.56`); also `html`, `markdown`, `text` |
+| `{"selector": "...", "as": "number"}` | the first number in it (`$ 1.234,56` is `1234.56`); also `html`, `markdown` |
 
 The names are yours. `selector`, `fields` and `as` are the only keywords. Selectors are standard CSS (`text=` and
 `role=` work only in `page.actions`). Fields nest up to 3 levels.
 
-- `include` and `exclude` (a CSS selector or a list) bound the area for every part except `metadata` and `data`.
+- `include` and `exclude` (one CSS selector each; commas join several) bound the area for every part except `metadata` and `data`.
 - `main_content: true` keeps the article, like the reader view of a browser: for news, posts and documentation, with
   `text`, `markdown` and `matches`. On lists and product pages use `include` or `fields`.
 - `query` is free text: `content.matches` has the passages where its words appear most.
-- `max_chars` and `offset` page through `text`, `markdown` and `html`.
+- `max_chars` and `offset` page through `text`, `markdown` and `html`: repeat the request with `offset` set to the
+  `next_offset` in `content.truncated`, until there is none. Every piece is a new read, so take large pieces.
 
 **Read `content.notes`.** It lists what `select` could not do, as `{option, code}`: `no_match` (the selector found
 nothing: the value is `null` or `[]`), `not_a_number`, `no_article` (you got the whole page), `cut` (too many or too
@@ -155,7 +159,9 @@ long) and `not_markup` (a PDF or a text file has no elements). With `via: auto`,
 with scripts, xplory has already tried the browser. A selector that is not valid CSS is refused with `422`.
 
 `"via"` forces a way: `partial` (only the start of the page, enough for metadata), `fetch` (one plain request), `browser` or `program:<name>`. A way that cannot do what you asked is
-refused with `422` naming the group (`page`, `select` or `want`); nothing is silently ignored.
+refused with `422` naming the option. So is any option that could have no effect on what you asked, such as
+`max_chars` without a text part: nothing is silently ignored. A program takes only `url`, `max_age_seconds` and
+`max_cost`.
 `GET /v1/capabilities` lists every way of this server in `ways`: its cost, the parts it answers and the groups
 it honours.
 
@@ -169,8 +175,8 @@ Answers name the implementation that produced them, as `kind:name`: `via` and ea
 
 The answer is always HTTP 200 when the request was valid. Look at `ok`:
 
-- `ok: true`: `content` holds the parts; `via` says how it was read. `truncated` lists each part cut short
-  as `{part, total_chars, offset, returned_chars}`: read on with `"select": {"offset": N}`.
+- `ok: true`: `content` holds the parts; `via` says how it was read. `truncated` lists each part that is
+  not whole as `{part, total_chars, offset, returned_chars, next_offset}`; no `next_offset` means that was the end.
 - `ok: false`: `failure.code` says why: `blocked_address`, `robots_disallowed`, `timeout`, `too_large`,
   `http_error` (the detail carries the status), `unreachable`, `unsupported_content`, `render_unavailable`,
   `budget_exceeded`. `failure.retry` says what to do: `never` (do not repeat it), `later` (wait, for
@@ -194,16 +200,17 @@ with the page send `"page": {"include_frames": true}`; read a frame of another s
 
 ```json
 {"url": "https://example.com/docs/",
- "follow": {"max_pages": 30, "max_depth": 2, "include": ["/docs/*"], "exclude": ["/*/print/*"]},
+ "follow": {"max_pages": 30, "max_depth": 2, "include_paths": ["/docs/*"], "exclude_paths": ["/*/print/*"]},
  "read": {"want": ["markdown"], "select": {"main_content": true}},
  "limits": {"max_cost": 50, "max_seconds": 120}}
 ```
 
 `POST /v1/crawl` answers `pages`, each with its `depth`, the page it was `found_on` and the shape of a read.
-For a list split in pages, `"follow": {"next": "a[rel=next]", "max_pages": 10}` follows only that link.
+For a list split in pages, `"follow": {"next": "a[rel=next]", "max_pages": 10}` follows only that link; `max_depth` does not go
+with it.
 
 `read.select` never hides the links to follow. `stopped` says why it ended (`finished`, `max_pages`, `max_cost`, `max_seconds`) and `unread_links` how many
-links were left. To map a site first, ask only for `"want": ["links"]`. Always give `include` paths when you know them.
+links were left. To map a site first, ask only for `"want": ["links"]`. Always give `include_paths` when you know them.
 
 ## Watch a page
 
