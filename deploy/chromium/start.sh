@@ -26,7 +26,7 @@ exec chromium \
     --disable-dev-shm-usage \
     --disable-background-networking \
     --disable-sync \
-    --disable-features=Translate,MediaRouter \
+    --disable-features=Translate,MediaRouter,AutofillServerCommunication \
     --password-store=basic \
     --no-sandbox \
     --user-data-dir=/home/browser/profile \
