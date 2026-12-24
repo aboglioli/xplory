@@ -17,6 +17,7 @@ Status: first version in development. The API under `/v1` may still change befor
 | `POST /v1/crawl` | reads a page, then the pages it links to, within the pages, depth, paths and cost you give |
 | `GET /v1/reads`, `GET /v1/reads/{id}` | the history of your reads and their stored content |
 | `GET /v1/reads/{id}/screenshot` | the image of a read that asked for a screenshot |
+| `GET /v1/reads/{id}/file` | the file of a read that asked for one, exactly as the site sent it |
 | `POST /v1/search` | searches the web through a SearXNG instance |
 | `POST /v1/run` | runs a JavaScript or TypeScript function in a sandbox next to the browser |
 | `PUT /v1/programs/{name}` | stores a script to run by name or to read pages through |
@@ -45,6 +46,14 @@ Answers have one shape each, described field by field in `/openapi.json`:
 
 A page is not the only thing it reads. A PDF comes back as text, and an RSS, Atom or JSON feed as a page with
 one article per entry, so the same parts and selectors work on them.
+
+`POST /v1/crawl` can also read a list page by page: `"follow": {"next": "a[rel=next]"}` follows that one link.
+
+## The web interface
+
+`http://127.0.0.1:8787/` serves a page to try the API from a browser: read, crawl, search, run a script, manage
+watches and look at the history. It asks for a key, keeps it in the tab until the tab closes, and calls the same
+`/v1` endpoints as any other client. Turn it off with `server.web_interface = false`.
 
 ## Watches
 
@@ -102,6 +111,13 @@ xplory serve
 ```
 
 Every setting can also come from the environment as `XPLORY_<SECTION>__<NAME>`.
+
+Sites can have rules of their own (`[[sites]]`: pause, concurrency, way and proxy), and a read can go through a
+named HTTP proxy (`[[proxies]]`, then `"request": {"proxy": "name"}`). The address rules above still apply: a
+destination is checked before the proxy is asked for it, although the proxy resolves the name itself.
+
+Set `server.otlp_endpoint` to send traces and metrics to an OpenTelemetry collector; `/metrics` serves the same
+counters to Prometheus.
 
 ```bash
 curl -s http://127.0.0.1:8787/v1/read -H "Authorization: Bearer $XPLORY_KEY" \

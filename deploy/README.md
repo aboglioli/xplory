@@ -14,7 +14,7 @@ cp deploy/quadlets/* ~/.config/containers/systemd/
 systemctl --user daemon-reload
 systemctl --user start xplory-pod.service
 
-podman exec xplory-server xplory key create --name me --capability read,search,run,render,programs
+podman exec xplory-server xplory key create --name me --capability read,search,run,render,programs,saved
 ```
 
 - `xplory-migrate` applies the migrations before the server starts, each time.

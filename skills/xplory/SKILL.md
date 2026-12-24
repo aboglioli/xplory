@@ -35,7 +35,8 @@ curl -s "$XPLORY_URL/v1/read" -H "Authorization: Bearer $XPLORY_KEY" -H 'content
 ```
 
 `want` names the parts you need: `metadata`, `text`, `markdown`, `html`, `links`, `data` (JSON-LD and
-similar), `assets`, `http` (status, headers, redirects), and with a browser `screenshot`, `network`, `accessibility`. Ask only for
+similar), `assets`, `http` (status, headers, redirects), and with a browser `screenshot`, `network`, `accessibility`; `file` keeps the bytes the site sent (an image, a PDF, an archive) and answers
+`{name, media_type, bytes, url}`: download `url` with your key. Ask only for
 what you will use; without `want` you get `metadata` and `markdown`.
 
 xplory picks the cheapest way that can do everything you asked: one plain request when that is enough, a
@@ -123,6 +124,8 @@ with the page send `"page": {"include_frames": true}`; read a frame of another s
 ```
 
 `POST /v1/crawl` answers `pages`, each with its `depth`, the page it was `found_on` and the shape of a read.
+For a list split in pages, `"follow": {"next": "a[rel=next]", "max_pages": 10}` follows only that link.
+
 `stopped` says why it ended (`finished`, `max_pages`, `max_cost`, `max_seconds`) and `unread_links` how many
 links were left. To map a site first, ask only for `"want": ["links"]`. Always give `include` paths when you know them.
 

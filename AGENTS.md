@@ -84,6 +84,13 @@ is the one place that chooses implementations and builds every context from sett
 - A crawl is not an aggregate: it is a use case over reads, and the history holds its pages, not the crawl.
 - A frame of another site cannot be read or driven: the browser isolates it in another process. The error says so.
 - A document that is not a page (PDF, JSON, text) never goes to the browser (`PageSignals::is_plain_text`).
+- `file` is answered by `fetch` alone: what a browser renders is not what the site sent. It is served only as an
+  attachment, never shown, because it is untrusted content on the origin of the web interface.
+- A named proxy gets one policy proxy of its own, on the port after `browser.proxy_listen`, so a page rendered through it still
+  passes the destination policy. The proxy resolves the name again, so the pinned address does not hold beyond it.
+- The web interface is plain files in `crates/xplory-server/src/web`, embedded in the executable, with no build
+  step and no dependency. It is a client of `/v1` like any other. Everything from a page is written as text, never
+  as markup, and its content policy allows nothing from another origin.
 - A read through a program costs the fixed program cost, whatever the program reads.
 
 ## Naming

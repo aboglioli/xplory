@@ -48,6 +48,13 @@
 - PDF documents are read as text, and RSS, Atom, RDF and JSON feeds as pages.
 - Page actions `wait_for_response` and `upload`; selectors that reach inside a frame of the same site
   (`iframe#pay >> button`); and `page.include_frames`, which reads those frames with the page.
+- The `file` part: the bytes a site sent, served at `GET /v1/reads/{id}/file` as a download.
+- `follow.next` in a crawl: a CSS selector of the link to the next page.
+- Rules per site (`[[sites]]`: pause, concurrency, way, proxy) and named proxies (`[[proxies]]`,
+  `request.proxy`), for plain reads and the browser alike.
+- Metadata from Spotify, SoundCloud, Reddit, Flickr, TED and Speaker Deck through oEmbed.
+- Traces and metrics over OTLP/HTTP (`server.otlp_endpoint`), joining the trace of a caller's `traceparent`.
+- A web interface at `/`, off with `server.web_interface = false`.
 - The tools `crawl`, `watch`, `list_watches` and `remove_watch` at `POST /mcp`.
 - `usage` on every JSON answer under `/v1`: the cost of the request, what the key may still spend today and
   the requests left in the rate window.
