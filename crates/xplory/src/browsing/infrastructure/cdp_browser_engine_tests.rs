@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage};
-use tokio::net::TcpListener;
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 use xplory_address::WebAddress;
 
 use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
@@ -86,6 +89,7 @@ type Seen = Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>;
 
 struct Stage {
     engine: CdpBrowserEngine,
+    settings: CdpSettings,
     seen: Seen,
     origin_port: u16,
     _proxy: PolicyForwardProxy,
@@ -181,7 +185,7 @@ async fn stage() -> Stage {
         .await
         .expect("the Chromium test container starts");
     let port = container.get_host_port_ipv4(9222).await.unwrap();
-    let engine = CdpBrowserEngine::new(CdpSettings {
+    let settings = CdpSettings {
         endpoint: format!("http://127.0.0.1:{port}"),
         proxy: Some(format!(
             "http://host.containers.internal:{}",
@@ -191,7 +195,8 @@ async fn stage() -> Stage {
         user_agent: Some("xplory-test/1.0".to_owned()),
         connect_timeout: Duration::from_secs(20),
         command_timeout: Duration::from_secs(20),
-    });
+    };
+    let engine = CdpBrowserEngine::new(settings.clone());
     for _ in 0..40 {
         if engine.is_reachable().await {
             break;
@@ -200,11 +205,51 @@ async fn stage() -> Stage {
     }
     Stage {
         engine,
+        settings,
         seen,
         origin_port,
         _proxy: proxy,
         _container: container,
     }
+}
+
+#[tokio::test]
+async fn a_browser_that_went_away_is_reached_again_by_the_next_page() {
+    let stage = stage().await;
+    let browser = stage.settings.endpoint.replace("http://", "");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let relays = Arc::new(Mutex::new(JoinSet::new()));
+    let opened = Arc::clone(&relays);
+    tokio::spawn(async move {
+        while let Ok((mut near, _)) = listener.accept().await {
+            let mut far = TcpStream::connect(&browser).await.unwrap();
+            opened.lock().unwrap().spawn(async move {
+                let _ = copy_bidirectional(&mut near, &mut far).await;
+            });
+        }
+    });
+    let engine = CdpBrowserEngine::new(CdpSettings {
+        endpoint,
+        ..stage.settings.clone()
+    });
+    let home = WebAddress::new(&format!("http://site.test:{}/", stage.origin_port)).unwrap();
+    let wanted = options(&home, Vec::new(), false);
+    let first = engine.open(&wanted).await.unwrap();
+    relays.lock().unwrap().abort_all();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        timeout(Duration::from_secs(5), first.content())
+            .await
+            .expect("a page of the lost browser fails instead of waiting")
+            .is_err()
+    );
+    let second = timeout(Duration::from_secs(30), engine.open(&wanted))
+        .await
+        .expect("the browser is connected again")
+        .unwrap();
+    second.goto(&home).await.unwrap();
+    second.close().await.unwrap();
 }
 
 fn options(

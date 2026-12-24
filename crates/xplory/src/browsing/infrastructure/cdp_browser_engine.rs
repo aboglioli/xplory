@@ -275,7 +275,12 @@ impl CdpBrowserEngine {
         let is_alive = Arc::new(AtomicBool::new(true));
         let alive = Arc::clone(&is_alive);
         let handler = tokio::spawn(async move {
-            while handler.next().await.is_some() {}
+            while let Some(received) = handler.next().await {
+                if matches!(received, Err(CdpError::Ws(_) | CdpError::Io(_))) {
+                    break;
+                }
+            }
+            drop(handler);
             alive.store(false, Ordering::SeqCst);
         });
         let connection = Arc::new(CdpConnection {
