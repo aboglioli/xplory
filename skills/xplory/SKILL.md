@@ -5,15 +5,62 @@ description: Read web pages, search the web, drive a real browser and run script
 
 # xplory
 
-xplory reads the web for you over HTTP. Two values are needed:
+xplory reads the web for you over plain HTTP: every call is a `curl` with a JSON body.
 
-- `XPLORY_URL`: where the server listens, for example `http://127.0.0.1:8787`.
-- `XPLORY_KEY`: your key, sent as `Authorization: Bearer $XPLORY_KEY`.
+## Before the first call
 
-If either is missing, or a call answers 401, tell the person; do not fall back to fetching pages yourself.
+Two environment variables hold everything you need:
 
-`GET /v1/capabilities` says what this server and your key can do (`search`, `render`, `run`). The complete
-contract is at `GET /openapi.json`.
+| Variable | Holds |
+|---|---|
+| `XPLORY_URL` | the address of the server, without a final `/`, such as `http://127.0.0.1:8787` |
+| `XPLORY_KEY` | the key, needed on every call under `/v1` |
+
+Check that both are set. This never prints the key:
+
+```bash
+for name in XPLORY_URL XPLORY_KEY; do [ -n "$(printenv "$name")" ] && echo "$name is set" || echo "$name is missing"; done
+```
+
+When one is missing, stop and ask the person to set that environment variable where you run, then start again from the
+check. Do not ask them to paste the key in the conversation, do not look for it in files or other places, and do not
+write it anywhere. A key is made on the server with
+`xplory key create --name NAME --capability read,search,run,render,programs,saved`.
+
+## Call the service
+
+Every call has the same form: the path, the key as a bearer token and a JSON body.
+
+```bash
+curl -sS --max-time 180 "$XPLORY_URL/v1/read" \
+  -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' \
+  -d '{"url": "https://example.com/", "want": ["markdown"]}' |
+  jq 'if has("ok") then {ok, via, failure, markdown: .content.markdown} else . end'
+```
+
+- Keep only the fields you need with `jq` before the answer reaches your context.
+- A refused request has no `ok`: it is `{status, code, detail, retry}`, with `status` the HTTP status. Keep the
+  `if has("ok")` test, or a filter turns the error into nulls.
+- Always write the key as `$XPLORY_KEY`, never its value. Do not use `curl -v`, which prints it.
+- For a body with quotes or several lines use `-d @- <<'JSON'`, as in the script example below.
+- One call can do the work of many: `/v1/batch` for several addresses, `/v1/run` for a job with steps.
+- Send `Idempotency-Key: <any unique text>` on `/v1/batch`, `/v1/crawl` and `/v1/run` when you may repeat the call:
+  the repeat gets the first answer and costs nothing.
+
+| Answer | Do |
+|---|---|
+| `200` with `ok: true` | use `content` |
+| `200` with `ok: false` | the page or script failed: follow `failure.retry` |
+| `401` | `XPLORY_KEY` is wrong, expired or revoked: ask the person to set a valid one |
+| `403` | the key lacks a capability: tell the person which one `detail` names |
+| `422` | the request is wrong: `errors` names each field |
+| `429` | over the rate or the daily budget: wait for `Retry-After` |
+| no connection | the server at `XPLORY_URL` is not running or not reachable: tell the person |
+
+Do not fall back to fetching pages yourself when xplory cannot be reached.
+
+`GET /v1/capabilities` says what this server and your key can do (`search`, `render`, `run`). The complete contract is
+at `GET /openapi.json`, which needs no key.
 
 ## Pick the smallest tool
 
