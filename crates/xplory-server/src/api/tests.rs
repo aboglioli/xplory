@@ -259,7 +259,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     let batch = json!({
         "defaults": {
             "want": ["text"],
-            "select": { "extract": { "name": "h1", "links": { "selector": "a", "attribute": "href", "all": true } } },
+            "select": { "fields": { "name": "h1", "links": ["a@href"] } },
         },
         "reads": [
             { "key": "nova", "url": url },
@@ -935,7 +935,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
         .post(
             &reading,
             &key,
-            json!({ "want": ["metadata", "text", "screenshot"], "select": { "extract": { "heading": "h1" } } }),
+            json!({ "want": ["metadata", "text", "screenshot"], "select": { "fields": { "heading": "h1" } } }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{page}");
@@ -1176,7 +1176,7 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
             json!({
                 "url": format!("{}/list/1", server.site),
                 "follow": { "next": "a[rel=next]" },
-                "read": { "select": { "extract": { "items": { "selector": ".item", "all": true } } } }
+                "read": { "select": { "include": ".item", "fields": { "items": [".item"] } } }
             }),
         )
         .await;
@@ -1212,7 +1212,7 @@ async fn a_watched_price_is_checked_told_once_and_forgotten_when_removed() {
     let watch = json!({
         "url": format!("{}/price", server.site),
         "name": "Nova",
-        "read": { "select": { "extract": { "price": ".price" } } },
+        "read": { "select": { "fields": { "price": ".price" } } },
         "condition": { "when": "falls_below", "value": 100 },
         "every_minutes": 5,
         "notify": ["hook"],
@@ -1259,7 +1259,7 @@ async fn a_watched_price_is_checked_told_once_and_forgotten_when_removed() {
     let (status, _) = server.post("/v1/watches", &key, unknown).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let mut wordless = watch;
-    wordless["read"] = json!({ "select": { "extract": { "price": "title" } } });
+    wordless["read"] = json!({ "select": { "fields": { "price": "title" } } });
     let (status, refused) = server.post("/v1/watches", &key, wordless).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(refused["errors"][0]["field"], "condition");

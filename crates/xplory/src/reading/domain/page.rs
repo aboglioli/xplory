@@ -132,7 +132,44 @@ pub struct ExtractedParts {
     pub assets: Option<Vec<PageResource>>,
     pub matches: Option<Vec<String>>,
     pub fields: Option<serde_json::Value>,
+    pub trail: Option<Vec<WebAddress>>,
+    pub notes: Vec<SelectionNote>,
     pub signals: PageSignals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionNote {
+    pub option: String,
+    pub gap: SelectionGap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SelectionGap {
+    NoMatch,
+    NotANumber,
+    NoArticle,
+    Cut,
+    NotMarkup,
+}
+
+impl ExtractedParts {
+    pub fn found_nothing_selected(&self) -> bool {
+        let is_missing = |option: &str| {
+            self.notes
+                .iter()
+                .any(|note| note.option == option && note.gap == SelectionGap::NoMatch)
+        };
+        let has_no_field = self
+            .fields
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|name| is_missing(&format!("select.fields.{name}")))
+            });
+        has_no_field || is_missing("select.include")
+    }
 }
 
 impl PageMetadata {

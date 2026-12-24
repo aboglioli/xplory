@@ -11,7 +11,7 @@ use xplory_address::WebAddress;
 use crate::access::contract::{Caller, Capability, KeyId};
 use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
 use crate::event_log::MemoryEventLog;
-use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
+use crate::kernel::{DomainError, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::domain::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode, FetchedDocument, MetadataSource,
     NetworkExchange, OpenPageSnapshot, PageMetadata, PageRenderer, ReadFailure, RenderRequest,
@@ -265,7 +265,8 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         max_cost: None,
         max_chars: None,
         offset: 0,
-        extract: None,
+        fields: None,
+        trail: None,
         needs_a_page: false,
         wait_for: None,
         actions: Vec::new(),
@@ -1155,25 +1156,11 @@ async fn a_page_is_needed_and_nothing_can_render_fails_without_a_partial_answer(
 }
 
 #[tokio::test]
-async fn selecting_content_reads_the_body_even_when_only_metadata_is_wanted() {
-    let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut selecting = command(&["metadata"], "auto");
-    selecting.include = Some("article".to_owned());
-    let read = fixture
-        .application
-        .read_page
-        .execute(selecting)
-        .await
-        .unwrap();
-    assert_eq!(read.via.as_deref(), Some("fetch"));
-}
-
-#[tokio::test]
 async fn named_fields_come_back_alone_and_never_from_the_head() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
     let request: ReadPageRequest = serde_json::from_str(
         r#"{"url":"https://example.com/article",
-            "select":{"extract":{"title":"title","links":{"selector":"a","attribute":"href","all":true}}}}"#,
+            "select":{"fields":{"title":"title","links":["a@href"]}}}"#,
     )
     .unwrap();
     let read = fixture
@@ -1186,22 +1173,22 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
     let content = serde_json::to_value(read.content.unwrap()).unwrap();
     assert_eq!(
         content.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["fields"]
+        ["fields", "notes"]
     );
     assert!(content["fields"]["title"].is_string());
     assert!(content["fields"]["links"].is_array());
 
     let mut unnamed = command(&["fields"], "auto");
-    unnamed.extract = None;
+    unnamed.fields = None;
     let refused = fixture
         .application
         .read_page
         .execute(unnamed)
         .await
         .unwrap_err();
-    assert!(refused.to_string().contains("select.extract"), "{refused}");
+    assert!(refused.to_string().contains("select.fields"), "{refused}");
     let headless: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/","via":"partial","select":{"extract":{"title":"title"}}}"#,
+        r#"{"url":"https://example.com/","via":"partial","select":{"fields":{"title":"title"}}}"#,
     )
     .unwrap();
     let refused = fixture
@@ -1212,7 +1199,7 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
         .unwrap_err();
     assert!(refused.to_string().contains("want"), "{refused}");
     let rootless: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/","select":{"extract":{"self":{"attribute":"class"}}}}"#,
+        r#"{"url":"https://example.com/","select":{"fields":{"self":"@class"}}}"#,
     )
     .unwrap();
     assert!(
@@ -1306,9 +1293,9 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
             ],
             SelectOptions {
                 max_chars: Some(20),
-                extract: Some(BTreeMap::from([(
+                fields: Some(BTreeMap::from([(
                     "heading".to_owned(),
-                    FieldSpec::Selector("h1".to_owned()),
+                    FieldSpec::First("h1".to_owned()),
                 )])),
                 ..SelectOptions::default()
             },
@@ -1364,5 +1351,129 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
             .unwrap_err()
             .code(),
         ErrorCode::Forbidden
+    );
+}
+
+fn asking(body: serde_json::Value) -> ReadPageCommand {
+    let mut request = serde_json::json!({ "url": "https://example.com/article" });
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(body.as_object().unwrap().clone());
+    serde_json::from_value::<ReadPageRequest>(request)
+        .unwrap()
+        .into_command(caller(&[Capability::Read, Capability::Render]))
+}
+
+#[test]
+fn a_field_that_is_not_written_right_says_what_it_takes() {
+    for (field, reason) in [
+        (
+            serde_json::json!(5),
+            "a CSS selector, a list with one field",
+        ),
+        (
+            serde_json::json!({ "selector": "a", "attribute": "href" }),
+            "unknown field `attribute`",
+        ),
+        (
+            serde_json::json!({ "selector": "a", "as": "date" }),
+            "unknown variant `date`",
+        ),
+    ] {
+        let error = serde_json::from_value::<ReadPageRequest>(serde_json::json!({
+            "url": "https://example.com/",
+            "select": { "fields": { "value": field } }
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_selection_that_cannot_work_is_refused_by_name_before_anything_is_read() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    for (body, field) in [
+        (
+            serde_json::json!({ "select": { "include": "main[" } }),
+            "select.include",
+        ),
+        (
+            serde_json::json!({ "select": { "exclude": [] } }),
+            "select.exclude",
+        ),
+        (
+            serde_json::json!({ "select": { "fields": { "items": [{ "selector": "li", "fields": { "name": "b[[" } }] } } }),
+            "select.fields.items.name",
+        ),
+        (
+            serde_json::json!({ "select": { "fields": { "items": ["li", "a"] } } }),
+            "select.fields.items",
+        ),
+        (
+            serde_json::json!({ "select": { "fields": { "items": [["li"]] } } }),
+            "select.fields.items",
+        ),
+        (
+            serde_json::json!({ "select": { "fields": { "class": "@class" } } }),
+            "select.fields.class",
+        ),
+        (
+            serde_json::json!({ "select": { "fields": { "both": { "selector": "li", "as": "text", "fields": { "a": "a" } } } } }),
+            "select.fields.both",
+        ),
+        (
+            serde_json::json!({ "want": ["links"], "select": { "main_content": true } }),
+            "select.main_content",
+        ),
+        (
+            serde_json::json!({ "want": ["metadata"], "select": { "include": "main" } }),
+            "select",
+        ),
+        (
+            serde_json::json!({ "select": { "query": "  " } }),
+            "select.query",
+        ),
+        (serde_json::json!({ "want": ["matches"] }), "select.query"),
+        (serde_json::json!({ "want": ["fields"] }), "select.fields"),
+    ] {
+        let error = fixture
+            .application
+            .read_page
+            .execute(asking(body.clone()))
+            .await
+            .unwrap_err();
+        let DomainError::Validation { field: named, .. } = &error else {
+            panic!("{error}");
+        };
+        assert_eq!(named, field, "{body}");
+    }
+    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn what_a_selector_did_not_find_is_told_beside_the_content() {
+    let fixture = fixture(Ok((200, ARTICLE)), false);
+    let content = fixture
+        .application
+        .read_page
+        .execute(asking(serde_json::json!({
+            "select": { "fields": { "title": "h1", "price": ".price", "tags": [".tag"] } }
+        })))
+        .await
+        .unwrap()
+        .content
+        .unwrap();
+    let content = serde_json::to_value(content).unwrap();
+    assert_eq!(
+        content["fields"],
+        serde_json::json!({ "title": "An article", "price": null, "tags": [] })
+    );
+    assert_eq!(
+        content["notes"],
+        serde_json::json!([
+            { "option": "select.fields.price", "code": "no_match" },
+            { "option": "select.fields.tags", "code": "no_match" },
+        ])
     );
 }

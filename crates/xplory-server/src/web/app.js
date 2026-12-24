@@ -3,7 +3,7 @@ const PARTS = [
   'metadata', 'text', 'markdown', 'html', 'links', 'data', 'assets', 'http',
   'screenshot', 'network', 'accessibility', 'file',
 ];
-const NEEDS_SELECTION = { matches: 'query', fields: 'extract' };
+const NEEDS_SELECTION = { matches: 'query', fields: 'fields' };
 
 const view = document.querySelector('#view');
 const nav = document.querySelector('#nav');
@@ -197,7 +197,7 @@ function readView() {
   const boxes = PARTS.map((part) => h('input', { type: 'checkbox', value: part, checked: part === 'metadata' || part === 'markdown' }));
   const ways = ['auto', ...server.ways.filter((way) => way.via && way.available).map((way) => way.via)];
   const via = h('select', { id: 'via' }, ways.map((way) => h('option', {}, way)));
-  const more = h('textarea', { id: 'more', spellcheck: false, placeholder: '{"page": {"wait_for": "h1"}, "select": {"extract": {"price": ".price"}}}' });
+  const more = h('textarea', { id: 'more', spellcheck: false, placeholder: '{"page": {"wait_for": "h1"}, "select": {"fields": {"price": ".price"}}}' });
   const button = h('button', {}, 'Read');
   const copied = h('span', { className: 'quiet', role: 'status' });
   const body = () => {
@@ -408,7 +408,7 @@ function watchesView(id) {
       onsubmit: (event) => {
         event.preventDefault();
         showing(note, button, async () => {
-          const read = selector.value.trim() ? { select: { extract: { value: selector.value.trim() } } } : {};
+          const read = selector.value.trim() ? { select: { fields: { value: selector.value.trim() } } } : {};
           const watch = await call('POST', '/v1/watches', {
             url: address.value.trim(), read, condition: condition(), every_minutes: every.valueAsNumber,
             notify: notify.filter((box) => box.checked).map((box) => box.value),

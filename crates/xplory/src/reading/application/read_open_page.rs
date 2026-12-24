@@ -13,7 +13,7 @@ use crate::reading::domain::{
 };
 
 use super::read_dto::{ReadContentDto, ScreenshotDto, WantedPart};
-use super::read_page::{FieldSpec, SelectOptions, field_rules, requested_parts};
+use super::read_page::{FieldSpec, SelectOptions, check_selection, field_rules, requested_parts};
 use super::read_settings::ReadSettings;
 
 /// What to take from the page a session has open. The same `want` and `select` as a read, without
@@ -39,7 +39,7 @@ pub struct ReadOpenPageCommand {
     pub exclude: Option<String>,
     pub should_keep_main_content_only: bool,
     pub query: Option<String>,
-    pub extract: Option<BTreeMap<String, FieldSpec>>,
+    pub fields: Option<BTreeMap<String, FieldSpec>>,
     pub max_chars: Option<usize>,
     pub offset: usize,
     pub should_capture_full_page: bool,
@@ -75,7 +75,7 @@ impl ReadOpenPageRequest {
             exclude: select.exclude.map(|selectors| selectors.into_selector()),
             should_keep_main_content_only: select.main_content,
             query: select.query,
-            extract: select.extract,
+            fields: select.fields,
             max_chars: select.max_chars,
             offset: select.offset,
             should_capture_full_page: self.full_page,
@@ -98,7 +98,7 @@ impl ReadOpenPage {
 
     pub async fn execute(&self, command: ReadOpenPageCommand) -> Result<OpenPageDto> {
         command.caller.require(Capability::Render)?;
-        let fields = command.extract.as_ref().map(field_rules).transpose()?;
+        let fields = command.fields.as_ref().map(field_rules).transpose()?;
         let parts = requested_parts(&command.want, command.query.is_some(), fields.is_some())?;
         if let Some(part) = [Part::Http, Part::Network, Part::Accessibility, Part::File]
             .into_iter()
@@ -112,14 +112,27 @@ impl ReadOpenPage {
                 ),
             ));
         }
-        let picture =
-            parts
-                .contains(Part::Screenshot)
-                .then_some(if command.should_capture_full_page {
-                    PagePicture::Whole
-                } else {
-                    PagePicture::Visible
-                });
+        let selection = ContentSelection {
+            include: command.include,
+            exclude: command.exclude,
+            should_keep_main_content_only: command.should_keep_main_content_only,
+        };
+        check_selection(&parts, &selection, command.query.as_deref())?;
+        let extraction = ExtractionRequest {
+            parts,
+            selection,
+            query: command.query,
+            fields,
+            trail: None,
+        };
+        self.extractor.check(&extraction)?;
+        let picture = extraction.parts.contains(Part::Screenshot).then_some(
+            if command.should_capture_full_page {
+                PagePicture::Whole
+            } else {
+                PagePicture::Visible
+            },
+        );
         let snapshot = self
             .pages
             .snapshot(&command.caller, &command.session_id, picture)
@@ -131,19 +144,7 @@ impl ReadOpenPage {
         };
         let extracted = self
             .extractor
-            .extract(
-                &document,
-                &ExtractionRequest {
-                    parts,
-                    selection: ContentSelection {
-                        include: command.include,
-                        exclude: command.exclude,
-                        should_keep_main_content_only: command.should_keep_main_content_only,
-                    },
-                    query: command.query,
-                    fields,
-                },
-            )
+            .extract(&document, &extraction)
             .await
             .map_err(|failure| DomainError::validation("select", failure.detail()))?;
         let max_chars = command

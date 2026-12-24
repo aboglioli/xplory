@@ -22,18 +22,18 @@ pub use crawl_frontier::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
 pub use destination_policy::{DestinationPolicy, PrivateAllowance};
 pub use document_extractor::{
     ContentSelection, DocumentDecoder, DocumentExtractor, DocumentKind, ExtractionRequest,
-    PageDocument,
+    PageDocument, PageTrail,
 };
 pub use document_fetcher::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FetchedDocument, RequestCookie,
     RequestHeader, RobotsRule,
 };
-pub use field_rules::{FieldRule, FieldRules};
+pub use field_rules::{FieldRule, FieldRules, FieldValue};
 pub use host_resolver::HostResolver;
 pub use open_page_reader::{OpenPageReader, OpenPageSnapshot, PagePicture};
 pub use page::{
     ExtractedParts, LinkKind, MetadataSource, PageLink, PageMetadata, PageResource, PageSignals,
-    ResourceKind, Sourced, StructuredData,
+    ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
 };
 pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPage};
 pub use program_reader::ProgramReader;

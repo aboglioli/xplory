@@ -14,15 +14,26 @@ pub struct FieldRules(BTreeMap<String, FieldRule>);
 pub struct FieldRule {
     selector: Option<String>,
     attribute: Option<String>,
+    value: FieldValue,
     takes_all: bool,
-    fields: Option<FieldRules>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FieldValue {
+    Text,
+    Number,
+    Html,
+    Markdown,
+    Object(FieldRules),
 }
 
 impl FieldRules {
     pub fn new(rules: impl IntoIterator<Item = (String, FieldRule)>) -> Result<Self> {
         let rules: BTreeMap<String, FieldRule> = rules.into_iter().collect();
         if rules.is_empty() || rules.len() > MAX_FIELDS {
-            return Err(invalid(format!("names between 1 and {MAX_FIELDS} fields")));
+            return Err(invalid(format!(
+                "must name between 1 and {MAX_FIELDS} fields"
+            )));
         }
         if let Some(name) = rules
             .keys()
@@ -54,46 +65,48 @@ impl FieldRules {
         1 + self
             .0
             .values()
-            .filter_map(|rule| rule.fields.as_ref())
-            .map(Self::depth)
+            .filter_map(|rule| match &rule.value {
+                FieldValue::Object(fields) => Some(fields.depth()),
+                _ => None,
+            })
             .max()
             .unwrap_or(0)
     }
 }
 
 impl FieldRule {
-    pub fn new(
-        selector: Option<String>,
-        attribute: Option<String>,
-        takes_all: bool,
-        fields: Option<FieldRules>,
-    ) -> Result<Self> {
-        let selector = selector.map(|selector| selector.trim().to_owned());
-        if selector
-            .as_ref()
-            .is_some_and(|selector| selector.is_empty() || selector.len() > MAX_SELECTOR_CHARS)
+    pub fn new(place: Option<&str>, value: FieldValue) -> Result<Self> {
+        let (selector, attribute) = place.map_or((None, None), split_attribute);
+        if place.is_some() && selector.is_none() && attribute.is_none()
+            || selector
+                .as_ref()
+                .is_some_and(|selector| selector.len() > MAX_SELECTOR_CHARS)
         {
             return Err(invalid("has an empty or oversized selector"));
         }
-        let attribute = attribute.map(|attribute| attribute.trim().to_ascii_lowercase());
-        if attribute.as_ref().is_some_and(|attribute| {
-            attribute.is_empty()
-                || !attribute
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
-        }) {
-            return Err(invalid("has an invalid attribute name"));
-        }
-        if attribute.is_some() && fields.is_some() {
+        if attribute.is_some() && !matches!(value, FieldValue::Text | FieldValue::Number) {
             return Err(invalid(
-                "a field takes an attribute or nested fields, not both",
+                "an attribute is text or a number; it has no html, markdown or fields inside",
             ));
         }
         Ok(Self {
             selector,
             attribute,
-            takes_all,
-            fields,
+            value,
+            takes_all: false,
+        })
+    }
+
+    pub fn every_match(self) -> Result<Self> {
+        if self.takes_all {
+            return Err(invalid("a list cannot hold another list"));
+        }
+        if self.selector.is_none() {
+            return Err(invalid("a list needs a selector"));
+        }
+        Ok(Self {
+            takes_all: true,
+            ..self
         })
     }
 
@@ -105,38 +118,57 @@ impl FieldRule {
         self.attribute.as_deref()
     }
 
+    pub fn value(&self) -> &FieldValue {
+        &self.value
+    }
+
     pub fn takes_all(&self) -> bool {
         self.takes_all
     }
 
-    pub fn fields(&self) -> Option<&FieldRules> {
-        self.fields.as_ref()
-    }
-
     fn canonical(&self) -> String {
+        let value = match &self.value {
+            FieldValue::Text => "text".to_owned(),
+            FieldValue::Number => "number".to_owned(),
+            FieldValue::Html => "html".to_owned(),
+            FieldValue::Markdown => "markdown".to_owned(),
+            FieldValue::Object(fields) => fields.canonical(),
+        };
         format!(
-            "[{:?},{:?},{},{}]",
-            self.selector,
-            self.attribute,
-            self.takes_all,
-            self.fields
-                .as_ref()
-                .map(FieldRules::canonical)
-                .unwrap_or_default()
+            "[{:?},{:?},{},{value}]",
+            self.selector, self.attribute, self.takes_all
         )
     }
 }
 
+fn split_attribute(place: &str) -> (Option<String>, Option<String>) {
+    let place = place.trim();
+    let kept = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+    let Some((selector, attribute)) = place.rsplit_once('@').filter(|(_, attribute)| {
+        !attribute.is_empty()
+            && attribute
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+    }) else {
+        return (kept(place), None);
+    };
+    (kept(selector), Some(attribute.to_ascii_lowercase()))
+}
+
 fn invalid(message: impl Into<String>) -> DomainError {
-    DomainError::validation("select.extract", message)
+    DomainError::validation("select.fields", message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn text(selector: &str) -> FieldRule {
-        FieldRule::new(Some(selector.to_owned()), None, false, None).unwrap()
+    fn text(place: &str) -> FieldRule {
+        FieldRule::new(Some(place), FieldValue::Text).unwrap()
+    }
+
+    fn holding(name: &str, rule: FieldRule) -> FieldRules {
+        FieldRules::new([(name.to_owned(), rule)]).unwrap()
     }
 
     #[test]
@@ -149,49 +181,62 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_refuses_an_empty_selector_a_bad_attribute_and_both_kinds_at_once() {
-        assert!(FieldRule::new(Some("  ".to_owned()), None, false, None).is_err());
-        assert!(
-            FieldRule::new(
-                Some("a".to_owned()),
-                Some("on click".to_owned()),
-                false,
-                None
-            )
-            .is_err()
-        );
-        let nested = FieldRules::new([("name".to_owned(), text("h3"))]).unwrap();
-        assert!(
-            FieldRule::new(
-                Some("li".to_owned()),
-                Some("href".to_owned()),
-                true,
-                Some(nested.clone())
-            )
-            .is_err()
-        );
-        let items = FieldRule::new(Some("li".to_owned()), None, true, Some(nested)).unwrap();
-        assert!(items.takes_all() && items.fields().is_some());
-        let link = FieldRule::new(None, Some("HREF".to_owned()), false, None).unwrap();
-        assert_eq!((link.selector(), link.attribute()), (None, Some("href")));
+    fn an_attribute_is_written_after_the_selector() {
+        for (place, selector, attribute) in [
+            ("a@href", Some("a"), Some("href")),
+            ("li a @ HREF", Some("li a @ HREF"), None),
+            ("img.photo@data-Src", Some("img.photo"), Some("data-src")),
+            ("@class", None, Some("class")),
+            ("h1", Some("h1"), None),
+            (
+                "a[href='mailto:a@example.com']",
+                Some("a[href='mailto:a@example.com']"),
+                None,
+            ),
+            ("a[href*='@x']@title", Some("a[href*='@x']"), Some("title")),
+        ] {
+            let rule = text(place);
+            assert_eq!((rule.selector(), rule.attribute()), (selector, attribute));
+        }
+    }
+
+    #[test]
+    fn a_rule_refuses_an_empty_place_and_anything_inside_an_attribute() {
+        assert!(FieldRule::new(Some("  "), FieldValue::Text).is_err());
+        assert!(FieldRule::new(Some("b@data-price"), FieldValue::Number).is_ok());
+        for value in [
+            FieldValue::Html,
+            FieldValue::Markdown,
+            FieldValue::Object(holding("name", text("h3"))),
+        ] {
+            assert!(FieldRule::new(Some("a@href"), value).is_err());
+        }
+    }
+
+    #[test]
+    fn a_list_is_of_what_one_selector_matches() {
+        assert!(text("li").every_match().unwrap().takes_all());
+        assert!(text("@class").every_match().is_err());
+        assert!(text("li").every_match().unwrap().every_match().is_err());
     }
 
     #[test]
     fn nesting_is_bounded() {
-        let mut rules = FieldRules::new([("leaf".to_owned(), text("b"))]).unwrap();
+        let inside = |rules| FieldRule::new(Some("div"), FieldValue::Object(rules)).unwrap();
+        let mut rules = holding("leaf", text("b"));
         for _ in 1..MAX_DEPTH {
-            let inner = FieldRule::new(Some("div".to_owned()), None, true, Some(rules)).unwrap();
-            rules = FieldRules::new([("inner".to_owned(), inner)]).unwrap();
+            rules = holding("inner", inside(rules));
         }
-        let too_deep = FieldRule::new(Some("div".to_owned()), None, true, Some(rules)).unwrap();
-        assert!(FieldRules::new([("outer".to_owned(), too_deep)]).is_err());
+        assert!(FieldRules::new([("outer".to_owned(), inside(rules))]).is_err());
     }
 
     #[test]
     fn the_same_rules_have_the_same_canonical_text() {
-        let build =
-            |selector: &str| FieldRules::new([("title".to_owned(), text(selector))]).unwrap();
-        assert_eq!(build("h1").canonical(), build("h1").canonical());
-        assert_ne!(build("h1").canonical(), build("h2").canonical());
+        let every = |place: &str| text(place).every_match().unwrap();
+        let number = FieldRule::new(Some("h1"), FieldValue::Number).unwrap();
+        assert_eq!(text("h1").canonical(), text("h1").canonical());
+        for other in [text("h2"), text("h1@id"), every("h1"), number] {
+            assert_ne!(text("h1").canonical(), other.canonical());
+        }
     }
 }

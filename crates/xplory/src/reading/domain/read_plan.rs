@@ -263,9 +263,19 @@ pub fn is_sufficient(parts: &RequestedParts, extracted: &ExtractedParts) -> bool
     if signals.is_plain_text {
         return true;
     }
-    let wants_content = [Part::Text, Part::Markdown, Part::Matches, Part::Links]
+    let wants_content = extracted.trail.is_some()
+        || [
+            Part::Text,
+            Part::Markdown,
+            Part::Matches,
+            Part::Links,
+            Part::Fields,
+        ]
         .into_iter()
         .any(|part| parts.contains(part));
+    if signals.script_count > 0 && extracted.found_nothing_selected() {
+        return false;
+    }
     if wants_content
         && (signals.asks_for_scripting
             || (signals.script_count > 0
@@ -287,7 +297,9 @@ pub fn is_sufficient(parts: &RequestedParts, extracted: &ExtractedParts) -> bool
 
 #[cfg(test)]
 mod tests {
-    use crate::reading::domain::{MetadataSource, PageMetadata, PageSignals, Sourced};
+    use crate::reading::domain::{
+        MetadataSource, PageMetadata, PageSignals, SelectionGap, SelectionNote, Sourced,
+    };
 
     use super::*;
 
@@ -444,6 +456,30 @@ mod tests {
         };
         assert!(is_sufficient(&parts(&[Part::Markdown]), &short(false)));
         assert!(!is_sufficient(&parts(&[Part::Markdown]), &short(true)));
+    }
+
+    #[test]
+    fn a_page_with_scripts_where_no_selector_matched_is_not_enough() {
+        let page = |script_count, missing: &[&str]| ExtractedParts {
+            fields: Some(serde_json::json!({ "name": null, "price": null })),
+            notes: missing
+                .iter()
+                .map(|name| SelectionNote {
+                    option: format!("select.fields.{name}"),
+                    gap: SelectionGap::NoMatch,
+                })
+                .collect(),
+            signals: PageSignals {
+                text_length: 5000,
+                script_count,
+                ..PageSignals::default()
+            },
+            ..ExtractedParts::default()
+        };
+        let fields = RequestedParts::only(Part::Fields);
+        assert!(!is_sufficient(&fields, &page(1, &["name", "price"])));
+        assert!(is_sufficient(&fields, &page(1, &["price"])));
+        assert!(is_sufficient(&fields, &page(0, &["name", "price"])));
     }
 
     #[test]

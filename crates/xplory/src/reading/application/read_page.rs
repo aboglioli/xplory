@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::fmt;
+use std::result::Result as StdResult;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,6 +8,8 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use xplory_address::WebAddress;
@@ -16,11 +20,11 @@ use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 use crate::reading::domain::{
     BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
-    FetchedDocument, FieldRule, FieldRules, OpenPageReader, PageDocument, PageMetadata,
-    PageRenderer, Part, ProgramReader, ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan,
-    ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay, RenderRequest, RequestCookie,
-    RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule, SiteMetadataResolver,
-    StoredContent, TraceOutcome, TraceStep, is_sufficient,
+    FetchedDocument, FieldRule, FieldRules, FieldValue, OpenPageReader, PageDocument, PageMetadata,
+    PageRenderer, PageTrail, Part, ProgramReader, ReadEffort, ReadFailure, ReadIntent, ReadNeeds,
+    ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay, RenderRequest,
+    RequestCookie, RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule,
+    SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
 };
 
 use super::read_dto::{
@@ -48,7 +52,8 @@ pub struct ReadPageCommand {
     pub max_cost: Option<u64>,
     pub max_chars: Option<usize>,
     pub offset: usize,
-    pub extract: Option<BTreeMap<String, FieldSpec>>,
+    pub fields: Option<BTreeMap<String, FieldSpec>>,
+    pub trail: Option<PageTrail>,
     pub needs_a_page: bool,
     pub wait_for: Option<String>,
     pub actions: Vec<PageAction>,
@@ -62,6 +67,7 @@ pub struct ReadPageCommand {
     pub proxy: Option<String>,
 }
 
+const MAX_QUERY_CHARS: usize = 500;
 const MAX_CAPTURES: usize = 10;
 const MAX_CAPTURE_CHARS: usize = 200;
 
@@ -74,7 +80,7 @@ pub struct ReadPageRequest {
     #[cfg_attr(feature = "openapi", schema(example = "https://example.com/article"))]
     pub url: String,
     /// The parts to return. Without it: `metadata` and `markdown`, or only `fields` when
-    /// `select.extract` is given.
+    /// `select.fields` is given.
     #[serde(default)]
     pub want: Vec<WantedPart>,
     /// The way to read the page: `auto` (the default: the cheapest way that can answer
@@ -151,18 +157,21 @@ pub struct PageOptions {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SelectOptions {
-    /// Keep only what these CSS selectors match.
+    /// Work only on what these CSS selectors match. Applies to `text`, `markdown`, `html`, `links`, `assets`,
+    /// `matches` and `fields`; `metadata` and `data` always describe the whole page.
     pub include: Option<Selectors>,
-    /// Drop what these CSS selectors match.
+    /// Leave out what these CSS selectors match, from the same parts as `include`.
     pub exclude: Option<Selectors>,
-    /// Keep the article of the page and drop navigation, sidebars and footers.
+    /// Keep the article and drop menus, sidebars and footers, as the reader view of a browser does. Applies to
+    /// `text`, `markdown` and `matches`, after `include` and `exclude`.
     pub main_content: bool,
-    /// Words to look for. Adds `matches`: the passages that contain them.
+    /// Free text to look for. Adds `matches`: the passages where its words appear most, five at most.
     pub query: Option<String>,
-    /// Named fields to take from the page, returned as `fields`. A field is a CSS selector (its text), or
-    /// `{selector, attribute, all, fields}`: an attribute instead of text, every match instead of the first,
-    /// or nested fields read inside each match. Without `want`, only `fields` comes back.
-    pub extract: Option<BTreeMap<String, FieldSpec>>,
+    /// The values to take, by the name you give each one; they come back as `content.fields`, in the same shape.
+    /// `"h1"` is the text of the first match, `"a@href"` an attribute, `[".tag"]` every match as a list, and
+    /// `{"selector", "fields"}` or `{"selector", "as"}` an object or another kind of value. Without `want`, only
+    /// `fields` comes back.
+    pub fields: Option<BTreeMap<String, FieldSpec>>,
     /// The most characters of `text`, `markdown` and `html` to return, each.
     pub max_chars: Option<usize>,
     /// Characters of `text`, `markdown` and `html` to skip: the way to read on after a truncated
@@ -170,30 +179,79 @@ pub struct SelectOptions {
     pub offset: usize,
 }
 
-/// A CSS selector whose text is the value, or a rule.
+/// Where one value is, written in the shape the value comes back in: a text, a list or an object.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum FieldSpec {
-    Selector(String),
+    /// A CSS selector: the text of its first match. `selector@attribute` takes an attribute instead, and
+    /// `@attribute` one of the element the field is read in. Addresses in `href`, `src`, `action` and `poster`
+    /// come back absolute.
+    #[cfg_attr(feature = "openapi", schema(example = "a@href"))]
+    First(String),
+    /// Exactly one field: what it describes is taken from every match, as a list.
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
+    Every(Vec<FieldSpec>),
     Rule(FieldRuleSpec),
 }
 
+/// A field that is an object, or a value that is not plain text. `fields` and `as` exclude each other.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FieldRuleSpec {
-    /// A CSS selector. Required at the top; inside `fields` it may be left out to read the
-    /// matched element itself.
+    /// A CSS selector, with `@attribute` when wanted. Inside `fields` it may be left out to mean the element
+    /// itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
-    /// Take this attribute instead of the text. Addresses in `href`, `src`, `action` and
-    /// `poster` come back absolute.
-    pub attribute: Option<String>,
-    /// Take every match as a list, instead of the first.
-    pub all: bool,
-    /// Fields read inside each match; the value becomes an object.
+    /// Fields read inside the match; the value becomes an object.
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(no_recursion))]
     pub fields: Option<BTreeMap<String, FieldSpec>>,
+    /// The kind of value, `text` when left out.
+    #[serde(rename = "as", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<FieldKind>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldKind {
+    Text,
+    /// The first number written in it: `$ 1.234,56` is `1234.56`.
+    Number,
+    Html,
+    Markdown,
+}
+
+struct FieldSpecVisitor;
+
+impl<'de> Deserialize<'de> for FieldSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> StdResult<Self, D::Error> {
+        deserializer.deserialize_any(FieldSpecVisitor)
+    }
+}
+
+impl<'de> Visitor<'de> for FieldSpecVisitor {
+    type Value = FieldSpec;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            "a CSS selector, a list with one field, or an object with `selector`, `fields` or `as`",
+        )
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> StdResult<FieldSpec, E> {
+        Ok(FieldSpec::First(text.to_owned()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, items: A) -> StdResult<FieldSpec, A::Error> {
+        Vec::deserialize(SeqAccessDeserializer::new(items)).map(FieldSpec::Every)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, entries: A) -> StdResult<FieldSpec, A::Error> {
+        FieldRuleSpec::deserialize(MapAccessDeserializer::new(entries)).map(FieldSpec::Rule)
+    }
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -248,7 +306,8 @@ impl ReadPageRequest {
             exclude: self.select.exclude.map(Selectors::into_selector),
             should_keep_main_content_only: self.select.main_content,
             query: self.select.query,
-            extract: self.select.extract,
+            fields: self.select.fields,
+            trail: None,
             max_age_seconds: self.limits.max_age_seconds,
             max_cost: self.limits.max_cost,
             max_chars: self.select.max_chars,
@@ -289,47 +348,103 @@ pub(super) fn requested_parts(
     } else {
         parts
     };
+    if parts.contains(Part::Matches) && !has_query {
+        return Err(DomainError::validation(
+            "select.query",
+            "is needed to answer matches",
+        ));
+    }
     if has_fields {
         return Ok(parts.with(Part::Fields));
     }
     if parts.contains(Part::Fields) {
         return Err(DomainError::validation(
-            "select.extract",
-            "names the fields the extracted part is made of; it is missing",
+            "select.fields",
+            "is needed to answer fields",
         ));
     }
     Ok(parts)
 }
 
 pub(super) fn field_rules(specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
-    let rules = specs
-        .iter()
-        .map(|(name, spec)| {
-            let rule = match spec {
-                FieldSpec::Selector(selector) => {
-                    FieldRule::new(Some(selector.clone()), None, false, None)
-                }
-                FieldSpec::Rule(rule) => FieldRule::new(
-                    rule.selector.clone(),
-                    rule.attribute.clone(),
-                    rule.all,
-                    rule.fields.as_ref().map(field_rules).transpose()?,
-                ),
-            }?;
-            Ok((name.clone(), rule))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let rules = FieldRules::new(rules)?;
-    if specs
-        .values()
-        .any(|spec| matches!(spec, FieldSpec::Rule(rule) if rule.selector.is_none()))
-    {
+    let rules = nested_rules("select.fields", specs)?;
+    if let Some((name, _)) = rules.iter().find(|(_, rule)| rule.selector().is_none()) {
         return Err(DomainError::validation(
-            "select.extract",
-            "a field at the top needs a selector",
+            format!("select.fields.{name}"),
+            "needs a selector: only a field inside another may leave it out",
         ));
     }
     Ok(rules)
+}
+
+fn nested_rules(path: &str, specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
+    let rules = specs
+        .iter()
+        .map(|(name, spec)| Ok((name.clone(), field_rule(&format!("{path}.{name}"), spec)?)))
+        .collect::<Result<Vec<_>>>()?;
+    FieldRules::new(rules).map_err(|error| error.at(path))
+}
+
+fn field_rule(path: &str, spec: &FieldSpec) -> Result<FieldRule> {
+    let refuse = |message: &str| DomainError::validation(path, message);
+    let rule = match spec {
+        FieldSpec::First(place) => FieldRule::new(Some(place), FieldValue::Text),
+        FieldSpec::Every(specs) => {
+            let [spec] = specs.as_slice() else {
+                return Err(refuse(
+                    "a list holds exactly one field, taken from every match",
+                ));
+            };
+            field_rule(path, spec)?.every_match()
+        }
+        FieldSpec::Rule(rule) => {
+            let value = match (&rule.fields, rule.kind) {
+                (Some(_), Some(_)) => {
+                    return Err(refuse("takes `fields` or `as`, not both"));
+                }
+                (Some(fields), None) => FieldValue::Object(nested_rules(path, fields)?),
+                (None, None | Some(FieldKind::Text)) => FieldValue::Text,
+                (None, Some(FieldKind::Number)) => FieldValue::Number,
+                (None, Some(FieldKind::Html)) => FieldValue::Html,
+                (None, Some(FieldKind::Markdown)) => FieldValue::Markdown,
+            };
+            FieldRule::new(rule.selector.as_deref(), value)
+        }
+    };
+    rule.map_err(|error| error.at(path))
+}
+
+pub(super) fn check_selection(
+    parts: &RequestedParts,
+    selection: &ContentSelection,
+    query: Option<&str>,
+) -> Result<()> {
+    let wants = |wanted: &[Part]| wanted.iter().any(|part| parts.contains(*part));
+    let readable = [Part::Text, Part::Markdown, Part::Matches];
+    if selection.should_keep_main_content_only && !wants(&readable) {
+        return Err(DomainError::validation(
+            "select.main_content",
+            "applies to text, markdown and matches, and none of them was asked for",
+        ));
+    }
+    if !selection.is_whole_page()
+        && !wants(&readable)
+        && !wants(&[Part::Html, Part::Links, Part::Assets, Part::Fields])
+    {
+        return Err(DomainError::validation(
+            "select",
+            "include and exclude apply to text, markdown, html, links, assets, matches and fields, and none of \
+             them was asked for",
+        ));
+    }
+    if query.is_some_and(|query| query.trim().is_empty() || query.chars().count() > MAX_QUERY_CHARS)
+    {
+        return Err(DomainError::validation(
+            "select.query",
+            format!("must have between 1 and {MAX_QUERY_CHARS} characters"),
+        ));
+    }
+    Ok(())
 }
 
 pub struct ReadPageDeps {
@@ -437,10 +552,14 @@ impl ParsedRead {
             "exclude": self.extraction.selection.exclude,
             "main": self.extraction.selection.should_keep_main_content_only,
             "query": self.extraction.query,
-            "extract": self.extraction.fields.as_ref().map(FieldRules::canonical),
+            "fields": self.extraction.fields.as_ref().map(FieldRules::canonical),
             "robots": self.robots == RobotsRule::Obey,
             "max_chars": self.max_chars,
             "offset": self.offset,
+            "trail": self.extraction.trail.as_ref().map(|trail| match trail {
+                PageTrail::Links => "",
+                PageTrail::Next(selector) => selector,
+            }),
             "page": self.needs.needs_a_page(),
             "wait_for": self.wait_for,
             "viewport": [self.viewport.width, self.viewport.height],
@@ -552,7 +671,7 @@ impl ReadPage {
         let address = WebAddress::new(&command.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?
             .without_fragment();
-        let fields = command.extract.as_ref().map(field_rules).transpose()?;
+        let fields = command.fields.as_ref().map(field_rules).transpose()?;
         let parts = requested_parts(&command.want, command.query.is_some(), fields.is_some())?;
         let via = ReadVia::from_str(&command.via)?;
         let needs_a_page = command.needs_a_page
@@ -577,7 +696,30 @@ impl ReadPage {
         }
         let selects_content = command.include.is_some()
             || command.exclude.is_some()
-            || command.should_keep_main_content_only;
+            || command.should_keep_main_content_only
+            || command.trail.is_some();
+        let selection = ContentSelection {
+            include: command.include,
+            exclude: command.exclude,
+            should_keep_main_content_only: command.should_keep_main_content_only,
+        };
+        if via.program().is_some()
+            && (selects_content || command.query.is_some() || fields.is_some())
+        {
+            return Err(DomainError::validation(
+                "select",
+                "a program answers what it returns; select inside the program",
+            ));
+        }
+        check_selection(&parts, &selection, command.query.as_deref())?;
+        let extraction = ExtractionRequest {
+            parts: parts.clone(),
+            selection,
+            query: command.query,
+            fields,
+            trail: command.trail,
+        };
+        self.deps.extractor.check(&extraction)?;
         let needs = ReadNeeds::new(parts.clone(), needs_a_page, selects_content);
         let site = self.deps.settings.sites.for_host(address.host());
         let proxy = command
@@ -614,19 +756,9 @@ impl ReadPage {
         if let Some(profile) = &command.profile {
             caller.require_profile(profile)?;
         }
-        if command
-            .query
-            .as_ref()
-            .is_some_and(|query| query.chars().count() > 500)
-        {
-            return Err(DomainError::validation(
-                "query",
-                "must be at most 500 characters",
-            ));
-        }
         if command.actions.len() > 50 {
             return Err(DomainError::validation(
-                "render.actions",
+                "page.actions",
                 "must be at most 50 actions",
             ));
         }
@@ -652,16 +784,7 @@ impl ReadPage {
             } else {
                 RobotsRule::Obey
             },
-            extraction: ExtractionRequest {
-                parts,
-                selection: ContentSelection {
-                    include: command.include,
-                    exclude: command.exclude,
-                    should_keep_main_content_only: command.should_keep_main_content_only,
-                },
-                query: command.query,
-                fields,
-            },
+            extraction,
             max_age: command
                 .max_age_seconds
                 .map_or(self.deps.settings.default_max_age, Duration::from_secs),
@@ -917,11 +1040,7 @@ impl ReadPage {
         }
     }
 
-    async fn fetch(
-        &self,
-        read: &ParsedRead,
-        step: ReadStep,
-    ) -> std::result::Result<StepAnswer, ReadFailure> {
+    async fn fetch(&self, read: &ParsedRead, step: ReadStep) -> StdResult<StepAnswer, ReadFailure> {
         let fetched = self
             .deps
             .fetcher
@@ -969,7 +1088,7 @@ impl ReadPage {
         Ok(answer)
     }
 
-    async fn render(&self, read: &ParsedRead) -> std::result::Result<StepAnswer, ReadFailure> {
+    async fn render(&self, read: &ParsedRead) -> StdResult<StepAnswer, ReadFailure> {
         let rendered = self
             .deps
             .renderer
@@ -1046,7 +1165,7 @@ impl ReadPage {
         &self,
         read: &ParsedRead,
         document: &PageDocument,
-    ) -> std::result::Result<ExtractedParts, ReadFailure> {
+    ) -> StdResult<ExtractedParts, ReadFailure> {
         self.deps
             .extractor
             .extract(document, &read.extraction)

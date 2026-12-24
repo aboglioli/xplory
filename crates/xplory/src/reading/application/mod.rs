@@ -26,13 +26,14 @@ pub use get_attachment::{AttachmentDto, AttachmentKind, GetAttachment, GetAttach
 pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
 pub use read_dto::{
     AssetDto, AssetKindDto, DataDto, ExchangeDto, FailureCodeDto, FailureDto, FileDto, HeaderDto,
-    HttpDto, LinkDto, LinkKindDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto, SourcedDto,
-    StepOutcomeDto, TraceStepDto, TruncatedPartDto, WantedPart,
+    HttpDto, LinkDto, LinkKindDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto,
+    SelectionGapDto, SelectionNoteDto, SourcedDto, StepOutcomeDto, TraceStepDto, TruncatedPartDto,
+    WantedPart,
 };
 pub use read_open_page::{OpenPageDto, ReadOpenPage, ReadOpenPageCommand, ReadOpenPageRequest};
 pub use read_page::{
-    FieldRuleSpec, FieldSpec, LimitOptions, PageOptions, ReadPage, ReadPageCommand, ReadPageDeps,
-    ReadPageRequest, RequestOptions, SelectOptions, Selectors,
+    FieldKind, FieldRuleSpec, FieldSpec, LimitOptions, PageOptions, ReadPage, ReadPageCommand,
+    ReadPageDeps, ReadPageRequest, RequestOptions, SelectOptions, Selectors,
 };
 pub use read_pages::{
     BatchLimits, BatchReadDto, BatchReadRequest, ReadBatchDto, ReadDefaults, ReadPages,

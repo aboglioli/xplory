@@ -3,6 +3,7 @@ mod disk_body_store;
 mod encoding_document_decoder;
 mod feed_document_decoder;
 mod fetch_settings;
+mod field_extraction;
 mod host_pacer;
 mod html_document_extractor;
 mod local_open_page_reader;

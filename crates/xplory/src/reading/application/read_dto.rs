@@ -6,7 +6,8 @@ use serde_json::Value;
 use crate::kernel::{DomainError, ErrorCode, RetryAdvice};
 use crate::reading::domain::{
     ExtractedParts, FailureCode, LinkKind, NetworkExchange, PageLink, PageMetadata, PageResource,
-    Part, ReadOutcome, ReadRecord, ResourceKind, Sourced, StructuredData, TraceOutcome, TraceStep,
+    Part, ReadOutcome, ReadRecord, ResourceKind, SelectionGap, SelectionNote, Sourced,
+    StructuredData, TraceOutcome, TraceStep,
 };
 
 /// One part of a page. `screenshot`, `network` and `accessibility` need a browser.
@@ -32,7 +33,7 @@ pub enum WantedPart {
     Http,
     /// The passages of the text that match `select.query`.
     Matches,
-    /// The named fields of `select.extract`.
+    /// The named values of `select.fields`.
     Fields,
     /// A PNG of the page.
     Screenshot,
@@ -177,7 +178,8 @@ pub struct ReadContentDto {
     pub assets: Option<Vec<AssetDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matches: Option<Vec<String>>,
-    /// The fields named in `select.extract`: text, a list of texts, or nested objects, as asked.
+    /// The values named in `select.fields`, in the shape they were asked for. What was not found is `null`, or an
+    /// empty list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
     pub fields: Option<Value>,
@@ -202,6 +204,36 @@ pub struct ReadContentDto {
     /// The parts that are not whole. Ask for the rest with `select.offset`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncated: Vec<TruncatedPartDto>,
+    /// What an option of `select` could not do: a selector that matched nothing, an article that was not found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<SelectionNoteDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(ignore))]
+    pub(super) trail: Option<Vec<String>>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionNoteDto {
+    /// The option, with dots for nesting: `select.fields.offers.price`.
+    pub option: String,
+    pub code: SelectionGapDto,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionGapDto {
+    /// Nothing on the page matches it.
+    NoMatch,
+    /// It matched, but at least one match has no number in it.
+    NotANumber,
+    /// No article was found, so the content is that of the whole page.
+    NoArticle,
+    /// Too many or too long: the rest was left out.
+    Cut,
+    /// The document is not a web page: a PDF, a text or a JSON has no elements to select.
+    NotMarkup,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -642,6 +674,21 @@ impl From<Part> for WantedPart {
     }
 }
 
+impl From<SelectionNote> for SelectionNoteDto {
+    fn from(note: SelectionNote) -> Self {
+        Self {
+            option: note.option,
+            code: match note.gap {
+                SelectionGap::NoMatch => SelectionGapDto::NoMatch,
+                SelectionGap::NotANumber => SelectionGapDto::NotANumber,
+                SelectionGap::NoArticle => SelectionGapDto::NoArticle,
+                SelectionGap::Cut => SelectionGapDto::Cut,
+                SelectionGap::NotMarkup => SelectionGapDto::NotMarkup,
+            },
+        }
+    }
+}
+
 impl ReadContentDto {
     pub(super) fn of(extracted: ExtractedParts, offset: usize, max_chars: usize) -> Self {
         let mut truncated = Vec::new();
@@ -679,6 +726,14 @@ impl ReadContentDto {
             matches: extracted.matches,
             fields: extracted.fields,
             truncated,
+            notes: extracted
+                .notes
+                .into_iter()
+                .map(SelectionNoteDto::from)
+                .collect(),
+            trail: extracted
+                .trail
+                .map(|trail| trail.iter().map(ToString::to_string).collect()),
             ..Self::default()
         }
     }

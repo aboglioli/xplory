@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
+use std::result::Result as StdResult;
 
 use async_trait::async_trait;
 use dom_smoothie::Readability;
+use ego_tree::NodeId;
 use ego_tree::iter::Edge;
 use htmd::HtmlToMarkdown;
 use scraper::node::Node;
@@ -10,12 +12,15 @@ use serde_json::Value;
 use tokio::task::spawn_blocking;
 use xplory_address::WebAddress;
 
+use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{
     ContentSelection, DocumentExtractor, DocumentKind, ExtractedParts, ExtractionRequest,
-    FailureCode, FieldRule, FieldRules, LinkKind, MetadataSource, PageDocument, PageLink,
-    PageMetadata, PageResource, PageSignals, Part, ReadFailure, ResourceKind, Sourced,
-    StructuredData,
+    FailureCode, FieldRule, FieldRules, FieldValue, LinkKind, MetadataSource, PageDocument,
+    PageLink, PageMetadata, PageResource, PageSignals, PageTrail, Part, ReadFailure, ResourceKind,
+    SelectionGap, SelectionNote, Sourced, StructuredData,
 };
+
+use super::field_extraction::FieldExtraction;
 
 const SKIPPED_ELEMENTS: [&str; 8] = [
     "script", "style", "noscript", "template", "svg", "head", "iframe", "canvas",
@@ -63,10 +68,6 @@ const MAX_LINKED_DATA_BLOCKS: usize = 100;
 const MAX_LINK_TEXT: usize = 200;
 const MAX_EXCERPTS: usize = 5;
 const MAX_EXCERPT_LENGTH: usize = 600;
-const MIN_PASSAGE_LENGTH: usize = 40;
-const MAX_FIELD_ITEMS: usize = 1000;
-const MAX_FIELD_CHARS: usize = 5000;
-const ADDRESS_ATTRIBUTES: [&str; 4] = ["href", "src", "action", "poster"];
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct HtmlDocumentExtractor;
@@ -79,11 +80,30 @@ struct HeadValues {
 
 #[async_trait]
 impl DocumentExtractor for HtmlDocumentExtractor {
+    fn check(&self, request: &ExtractionRequest) -> Result<()> {
+        let selection = &request.selection;
+        for (option, selector) in [
+            ("select.include", &selection.include),
+            ("select.exclude", &selection.exclude),
+        ] {
+            if let Some(selector) = selector {
+                check_selector(option, selector)?;
+            }
+        }
+        if let Some(PageTrail::Next(selector)) = &request.trail {
+            check_selector("follow.next", selector)?;
+        }
+        request
+            .fields
+            .as_ref()
+            .map_or(Ok(()), |rules| check_fields("select.fields", rules))
+    }
+
     async fn extract(
         &self,
         document: &PageDocument,
         request: &ExtractionRequest,
-    ) -> Result<ExtractedParts, ReadFailure> {
+    ) -> StdResult<ExtractedParts, ReadFailure> {
         let document = document.clone();
         let request = request.clone();
         spawn_blocking(move || extract_parts(&document, &request))
@@ -97,52 +117,90 @@ impl DocumentExtractor for HtmlDocumentExtractor {
     }
 }
 
+struct Selected {
+    html: Html,
+    markup: String,
+    notes: Vec<SelectionNote>,
+}
+
 fn extract_parts(
     document: &PageDocument,
     request: &ExtractionRequest,
-) -> Result<ExtractedParts, ReadFailure> {
+) -> StdResult<ExtractedParts, ReadFailure> {
     if document.kind == DocumentKind::PlainText {
         return Ok(plain_text_parts(document, request));
     }
-    let html = Html::parse_document(&document.content);
-    let base = base_address(&html, &document.address);
+    let page = Html::parse_document(&document.content);
+    let base = base_address(&page, &document.address);
     let wants = |part| request.parts.contains(part);
     let mut parts = ExtractedParts {
-        signals: signals(&html),
+        signals: signals(&page),
         ..ExtractedParts::default()
     };
     if wants(Part::Metadata) {
-        parts.metadata = Some(metadata(&html, &base, &document.address));
+        parts.metadata = Some(metadata(&page, &base, &document.address));
     }
     if wants(Part::Data) {
-        parts.data = Some(structured(&html));
+        parts.data = Some(structured(&page));
     }
+    parts.trail = request
+        .trail
+        .as_ref()
+        .map(|trail| followed(trail, &page, &base, &document.address))
+        .transpose()?;
+    let selected = selected(page, document, &request.selection)?;
+    parts.notes = selected.notes;
     if wants(Part::Links) {
-        parts.links = Some(links(&html, &base, &document.address));
+        parts.links = Some(links(&selected.html, &base, &document.address));
     }
     if wants(Part::Assets) {
-        parts.assets = Some(resources(&html, &base));
-    }
-    if wants(Part::Html) {
-        parts.html = Some(document.content.clone());
+        parts.assets = Some(resources(&selected.html, &base));
     }
     if wants(Part::Fields)
         && let Some(rules) = &request.fields
     {
-        parts.fields = Some(fields(html.root_element(), rules, &base)?);
+        let (fields, notes) = FieldExtraction::of(selected.html.root_element(), rules, &base);
+        parts.fields = Some(fields);
+        parts.notes.extend(notes);
     }
     if wants(Part::Text) || wants(Part::Markdown) || wants(Part::Matches) {
-        let content = selected_content(document, &request.selection)?;
-        let text = visible_text(Html::parse_document(&content).root_element());
+        let whole = if request.selection.is_whole_page() {
+            document.content.clone()
+        } else {
+            selected.html.html()
+        };
+        let article = request
+            .selection
+            .should_keep_main_content_only
+            .then(|| main_content(&whole, &document.address));
+        if article == Some(None) {
+            parts
+                .notes
+                .push(note("select.main_content", SelectionGap::NoArticle));
+        }
+        let article = article.flatten();
+        let text = match &article {
+            Some(article) => visible_text(Html::parse_document(article).root_element()),
+            None => visible_text(selected.html.root_element()),
+        };
         if wants(Part::Markdown) {
-            parts.markdown = Some(markdown(&content));
+            parts.markdown = Some(markdown(article.as_deref().unwrap_or(&whole)));
         }
         if wants(Part::Matches) {
-            parts.matches = Some(matching_passages(&text, request.query.as_deref()));
+            let matches = matching_passages(&text, request.query.as_deref());
+            if matches.is_empty() {
+                parts
+                    .notes
+                    .push(note("select.query", SelectionGap::NoMatch));
+            }
+            parts.matches = Some(matches);
         }
         if wants(Part::Text) {
             parts.text = Some(text);
         }
+    }
+    if wants(Part::Html) {
+        parts.html = Some(selected.markup);
     }
     Ok(parts)
 }
@@ -150,8 +208,33 @@ fn extract_parts(
 fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> ExtractedParts {
     let text = clean_text(&document.content);
     let wants = |part| request.parts.contains(part);
+    let matches = wants(Part::Matches).then(|| matching_passages(&text, request.query.as_deref()));
+    let needs_markup = request.fields.is_some()
+        || !request.selection.is_whole_page()
+        || request.selection.should_keep_main_content_only;
+    let mut notes = Vec::new();
+    if needs_markup {
+        notes.push(note("select", SelectionGap::NotMarkup));
+    }
+    if matches.as_ref().is_some_and(Vec::is_empty) {
+        notes.push(note("select.query", SelectionGap::NoMatch));
+    }
     ExtractedParts {
-        fields: None,
+        fields: request.fields.as_ref().map(|rules| {
+            let nothing = |rule: &FieldRule| {
+                if rule.takes_all() {
+                    Value::Array(Vec::new())
+                } else {
+                    Value::Null
+                }
+            };
+            rules
+                .iter()
+                .map(|(name, rule)| (name.to_owned(), nothing(rule)))
+                .collect()
+        }),
+        trail: request.trail.as_ref().map(|_| Vec::new()),
+        notes,
         signals: PageSignals {
             text_length: text.chars().count(),
             is_plain_text: true,
@@ -159,13 +242,59 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
         },
         markdown: wants(Part::Markdown).then(|| text.clone()),
         html: wants(Part::Html).then(|| document.content.clone()),
-        matches: wants(Part::Matches).then(|| matching_passages(&text, request.query.as_deref())),
+        matches,
         metadata: wants(Part::Metadata).then(PageMetadata::default),
         links: wants(Part::Links).then(Vec::new),
         assets: wants(Part::Assets).then(Vec::new),
         data: wants(Part::Data).then(|| structured_from_text(&document.content)),
         text: wants(Part::Text).then_some(text),
     }
+}
+
+fn note(option: &str, gap: SelectionGap) -> SelectionNote {
+    SelectionNote {
+        option: option.to_owned(),
+        gap,
+    }
+}
+
+fn check_selector(option: &str, selector: &str) -> Result<()> {
+    Selector::parse(selector).map(|_| ()).map_err(|_| {
+        DomainError::validation(option, format!("is not a valid CSS selector: {selector}"))
+    })
+}
+
+fn check_fields(path: &str, rules: &FieldRules) -> Result<()> {
+    rules.iter().try_for_each(|(name, rule)| {
+        let path = format!("{path}.{name}");
+        if let Some(selector) = rule.selector() {
+            check_selector(&path, selector)?;
+        }
+        match rule.value() {
+            FieldValue::Object(rules) => check_fields(&path, rules),
+            _ => Ok(()),
+        }
+    })
+}
+
+fn followed(
+    trail: &PageTrail,
+    page: &Html,
+    base: &WebAddress,
+    document_address: &WebAddress,
+) -> StdResult<Vec<WebAddress>, ReadFailure> {
+    Ok(match trail {
+        PageTrail::Links => links(page, base, document_address)
+            .into_iter()
+            .map(|link| link.address)
+            .collect(),
+        PageTrail::Next(next) => page
+            .select(&selector(next)?)
+            .next()
+            .and_then(|element| base.join(element.attr("href")?).ok())
+            .into_iter()
+            .collect(),
+    })
 }
 
 fn structured_from_text(content: &str) -> StructuredData {
@@ -175,7 +304,7 @@ fn structured_from_text(content: &str) -> StructuredData {
     }
 }
 
-fn selector(text: &str) -> Result<Selector, ReadFailure> {
+fn selector(text: &str) -> StdResult<Selector, ReadFailure> {
     Selector::parse(text).map_err(|_| {
         ReadFailure::new(
             FailureCode::InvalidSelection,
@@ -338,7 +467,8 @@ fn metadata(html: &Html, base: &WebAddress, document_address: &WebAddress) -> Pa
 }
 
 fn link_addresses(html: &Html, base: &WebAddress, rel: &str) -> Vec<WebAddress> {
-    html.select(&fixed_selector("link[rel][href]"))
+    html.root_element()
+        .select(&fixed_selector("link[rel][href]"))
         .filter(|element| rel_tokens(element).iter().any(|token| token == rel))
         .filter_map(|element| base.join(element.attr("href")?).ok())
         .collect()
@@ -372,7 +502,10 @@ fn structured(html: &Html) -> StructuredData {
 fn links(html: &Html, base: &WebAddress, document_address: &WebAddress) -> Vec<PageLink> {
     let mut seen = HashSet::new();
     let mut found = Vec::new();
-    for element in html.select(&fixed_selector("a[href], area[href], link[rel][href]")) {
+    for element in html
+        .root_element()
+        .select(&fixed_selector("a[href], area[href], link[rel][href]"))
+    {
         if found.len() >= MAX_LINKS {
             break;
         }
@@ -438,6 +571,7 @@ fn resources(html: &Html, base: &WebAddress) -> Vec<PageResource> {
         });
     let script_selector = fixed_selector("script[src]");
     let scripts = html
+        .root_element()
         .select(&script_selector)
         .filter_map(|element| base.join(element.attr("src")?).ok())
         .map(|address| PageResource {
@@ -447,88 +581,99 @@ fn resources(html: &Html, base: &WebAddress) -> Vec<PageResource> {
     stylesheets.chain(scripts).collect()
 }
 
-fn fields(
-    scope: ElementRef<'_>,
-    rules: &FieldRules,
-    base: &WebAddress,
-) -> Result<Value, ReadFailure> {
-    let mut object = serde_json::Map::new();
-    for (name, rule) in rules.iter() {
-        let matched: Vec<ElementRef<'_>> = match rule.selector() {
-            Some(text) => scope
-                .select(&selector(text)?)
-                .take(MAX_FIELD_ITEMS)
-                .collect(),
-            None => vec![scope],
-        };
-        let mut values = matched
-            .into_iter()
-            .map(|element| field_value(element, rule, base));
-        let value = if rule.takes_all() {
-            Value::Array(values.collect::<Result<Vec<_>, _>>()?)
-        } else {
-            values.next().transpose()?.unwrap_or(Value::Null)
-        };
-        object.insert(name.to_owned(), value);
-    }
-    Ok(Value::Object(object))
-}
-
-fn field_value(
-    element: ElementRef<'_>,
-    rule: &FieldRule,
-    base: &WebAddress,
-) -> Result<Value, ReadFailure> {
-    if let Some(nested) = rule.fields() {
-        return fields(element, nested, base);
-    }
-    let Some(attribute) = rule.attribute() else {
-        let text: String = collapse(&visible_text(element))
-            .chars()
-            .take(MAX_FIELD_CHARS)
-            .collect();
-        return Ok(Value::String(text));
-    };
-    let Some(value) = element.attr(attribute) else {
-        return Ok(Value::Null);
-    };
-    let value = if ADDRESS_ATTRIBUTES.contains(&attribute) {
-        base.join(value)
-            .map_or_else(|_| value.to_owned(), |address| address.as_str().to_owned())
-    } else {
-        value.to_owned()
-    };
-    Ok(Value::String(value.chars().take(MAX_FIELD_CHARS).collect()))
-}
-
-fn selected_content(
+fn selected(
+    mut html: Html,
     document: &PageDocument,
     selection: &ContentSelection,
-) -> Result<String, ReadFailure> {
-    let mut content = document.content.clone();
-    if selection.should_keep_main_content_only {
-        content = main_content(&content, &document.address).unwrap_or(content);
+) -> StdResult<Selected, ReadFailure> {
+    if selection.is_whole_page() {
+        return Ok(Selected {
+            html,
+            markup: document.content.clone(),
+            notes: Vec::new(),
+        });
     }
-    if let Some(include) = &selection.include {
-        let include = selector(include)?;
-        content = Html::parse_document(&content)
-            .select(&include)
-            .map(|element| element.html())
-            .collect::<Vec<_>>()
-            .join("\n");
+    let excluded: Vec<NodeId> = match &selection.exclude {
+        Some(exclude) => html.select(&selector(exclude)?).map(|e| e.id()).collect(),
+        None => Vec::new(),
+    };
+    let included = match &selection.include {
+        Some(include) => Some(outermost(&html, &selector(include)?)),
+        None => None,
+    };
+    if included.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Selected {
+            html: Html::parse_document(""),
+            markup: String::new(),
+            notes: vec![note("select.include", SelectionGap::NoMatch)],
+        });
     }
-    if let Some(exclude) = &selection.exclude {
-        let exclude = selector(exclude)?;
-        let mut html = Html::parse_document(&content);
-        let excluded: Vec<_> = html.select(&exclude).map(|element| element.id()).collect();
-        for id in excluded {
-            if let Some(mut node) = html.tree.get_mut(id) {
-                node.detach();
-            }
+    let beside = included
+        .as_ref()
+        .map(|included| outside_of(&html, included))
+        .unwrap_or_default();
+    for id in excluded.into_iter().chain(beside) {
+        if let Some(mut node) = html.tree.get_mut(id) {
+            node.detach();
         }
-        content = html.html();
     }
-    Ok(content)
+    let has_root = html
+        .tree
+        .root()
+        .children()
+        .any(|node| node.value().is_element());
+    if !has_root {
+        return Ok(Selected {
+            html: Html::parse_document(""),
+            markup: String::new(),
+            notes: Vec::new(),
+        });
+    }
+    let markup = match &included {
+        None => html.html(),
+        Some(included) => {
+            let root = html.tree.root().id();
+            included
+                .iter()
+                .filter_map(|id| html.tree.get(*id))
+                .filter(|node| node.ancestors().last().is_some_and(|top| top.id() == root))
+                .filter_map(ElementRef::wrap)
+                .map(|element| element.html())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
+    Ok(Selected {
+        html,
+        markup,
+        notes: Vec::new(),
+    })
+}
+
+fn outermost(html: &Html, selector: &Selector) -> Vec<NodeId> {
+    let matched: Vec<_> = html.select(selector).collect();
+    let ids: HashSet<NodeId> = matched.iter().map(|element| element.id()).collect();
+    matched
+        .iter()
+        .filter(|element| !element.ancestors().any(|above| ids.contains(&above.id())))
+        .map(|element| element.id())
+        .collect()
+}
+
+fn outside_of(html: &Html, included: &[NodeId]) -> Vec<NodeId> {
+    let kept: HashSet<NodeId> = included.iter().copied().collect();
+    let above: HashSet<NodeId> = included
+        .iter()
+        .filter_map(|id| html.tree.get(*id))
+        .flat_map(|node| node.ancestors().map(|above| above.id()))
+        .collect();
+    above
+        .iter()
+        .filter_map(|id| html.tree.get(*id))
+        .flat_map(|node| node.children())
+        .map(|node| node.id())
+        .filter(|id| !kept.contains(id) && !above.contains(id))
+        .collect()
 }
 
 fn main_content(content: &str, address: &WebAddress) -> Option<String> {
@@ -538,7 +683,7 @@ fn main_content(content: &str, address: &WebAddress) -> Option<String> {
     (!main.trim().is_empty()).then_some(main)
 }
 
-fn markdown(content: &str) -> String {
+pub(super) fn markdown(content: &str) -> String {
     HtmlToMarkdown::builder()
         .skip_tags(SKIPPED_ELEMENTS.to_vec())
         .build()
@@ -547,7 +692,7 @@ fn markdown(content: &str) -> String {
         .unwrap_or_default()
 }
 
-fn visible_text(root: ElementRef<'_>) -> String {
+pub(super) fn visible_text(root: ElementRef<'_>) -> String {
     let mut raw = String::new();
     let mut skipped_depth = 0_usize;
     for edge in root.traverse() {
@@ -596,30 +741,25 @@ fn is_dangerous_character(c: char) -> bool {
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
-fn collapse(text: &str) -> String {
+pub(super) fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn matching_passages(text: &str, query: Option<&str>) -> Vec<String> {
-    let passages: Vec<&str> = text
-        .lines()
-        .filter(|line| line.chars().count() >= MIN_PASSAGE_LENGTH)
-        .collect();
-    let terms: Vec<String> = query
+    let passages: Vec<&str> = text.lines().collect();
+    let words: Vec<String> = query
         .unwrap_or_default()
         .to_lowercase()
         .split_whitespace()
-        .filter(|term| term.chars().count() > 2)
         .map(str::to_owned)
         .collect();
+    let is_telling = |word: &String| word.chars().count() > 2;
+    let has_telling_words = words.iter().any(is_telling);
+    let terms: Vec<String> = words
+        .into_iter()
+        .filter(|word| !has_telling_words || is_telling(word))
+        .collect();
     let truncated = |passage: &str| passage.chars().take(MAX_EXCERPT_LENGTH).collect::<String>();
-    if terms.is_empty() {
-        return passages
-            .iter()
-            .take(MAX_EXCERPTS)
-            .map(|passage| truncated(passage))
-            .collect();
-    }
     let mut scored: Vec<(usize, usize, &str)> = passages
         .iter()
         .enumerate()
@@ -708,6 +848,7 @@ mod tests {
                     selection,
                     query: query.map(str::to_owned),
                     fields: None,
+                    trail: None,
                 },
             )
             .await
@@ -821,95 +962,314 @@ mod tests {
         assert!(!markdown.contains("Publicidad"));
     }
 
-    #[tokio::test]
-    async fn named_fields_are_taken_from_the_page_as_text_attributes_and_lists() {
-        let page = r#"<html><head><base href="https://shop.example/catalog/"></head><body>
-            <h1> Nova  X </h1><span class="price">$ 100</span>
-            <ul><li class="offer"><a href="a?x=1">Store A</a><b>90</b></li>
-                <li class="offer"><a href="/b">Store B</a><b>95</b><script>ignored()</script></li></ul>
-            </body></html>"#;
-        let text =
-            |selector: &str| FieldRule::new(Some(selector.to_owned()), None, false, None).unwrap();
-        let offer = FieldRules::new([
-            ("store".to_owned(), text("a")),
-            ("price".to_owned(), text("b")),
-            (
-                "url".to_owned(),
-                FieldRule::new(Some("a".to_owned()), Some("href".to_owned()), false, None).unwrap(),
-            ),
-            (
-                "kind".to_owned(),
-                FieldRule::new(None, Some("class".to_owned()), false, None).unwrap(),
-            ),
-        ])
-        .unwrap();
-        let rules = FieldRules::new([
-            ("title".to_owned(), text("h1")),
-            ("price".to_owned(), text(".price")),
-            ("missing".to_owned(), text(".nothing")),
-            (
-                "stores".to_owned(),
-                FieldRule::new(Some("li a".to_owned()), None, true, None).unwrap(),
-            ),
-            (
-                "offers".to_owned(),
-                FieldRule::new(Some("li.offer".to_owned()), None, true, Some(offer)).unwrap(),
-            ),
-        ])
-        .unwrap();
+    async fn select(
+        content: &str,
+        parts: &[Part],
+        selection: ContentSelection,
+        fields: Option<FieldRules>,
+        trail: Option<PageTrail>,
+    ) -> ExtractedParts {
         let request = ExtractionRequest {
-            parts: RequestedParts::only(Part::Fields),
-            selection: ContentSelection::default(),
+            parts: RequestedParts::new(parts.iter().copied()).unwrap(),
+            selection,
             query: None,
-            fields: Some(rules),
+            fields,
+            trail,
         };
-        let parts = HtmlDocumentExtractor
-            .extract(&document(page), &request)
+        HtmlDocumentExtractor.check(&request).unwrap();
+        HtmlDocumentExtractor
+            .extract(&document(content), &request)
             .await
-            .unwrap();
-        assert_eq!(
-            parts.fields.unwrap(),
-            serde_json::json!({
-                "title": "Nova X",
-                "price": "$ 100",
-                "missing": null,
-                "stores": ["Store A", "Store B"],
-                "offers": [
-                    {"store": "Store A", "price": "90", "url": "https://shop.example/catalog/a?x=1", "kind": "offer"},
-                    {"store": "Store B", "price": "95", "url": "https://shop.example/b", "kind": "offer"},
-                ],
-            })
-        );
+            .unwrap()
+    }
 
-        let broken = ExtractionRequest {
-            fields: Some(FieldRules::new([("bad".to_owned(), text("li[["))]).unwrap()),
-            ..request
-        };
-        let failure = HtmlDocumentExtractor
-            .extract(&document(page), &broken)
-            .await
-            .unwrap_err();
-        assert_eq!(failure.code(), FailureCode::InvalidSelection);
+    fn within(include: Option<&str>, exclude: Option<&str>) -> ContentSelection {
+        ContentSelection {
+            include: include.map(str::to_owned),
+            exclude: exclude.map(str::to_owned),
+            should_keep_main_content_only: false,
+        }
+    }
+
+    fn one(place: &str) -> FieldRule {
+        FieldRule::new(Some(place), FieldValue::Text).unwrap()
+    }
+
+    fn every(place: &str) -> FieldRule {
+        one(place).every_match().unwrap()
+    }
+
+    fn a(value: FieldValue, place: &str) -> FieldRule {
+        FieldRule::new(Some(place), value).unwrap()
+    }
+
+    fn rules<const N: usize>(fields: [(&str, FieldRule); N]) -> FieldRules {
+        FieldRules::new(fields.map(|(name, rule)| (name.to_owned(), rule))).unwrap()
+    }
+
+    fn gaps(parts: &ExtractedParts) -> Vec<(&str, SelectionGap)> {
+        parts
+            .notes
+            .iter()
+            .map(|note| (note.option.as_str(), note.gap))
+            .collect()
+    }
+
+    const CATALOG: &str = r#"<html><head><base href="https://shop.example/catalog/"></head><body>
+        <h1> Nova  X </h1><span class="price" data-cents="10050">$ 1.100,50</span>
+        <aside><li class="offer"><a href="/ad">Ad</a><b>1</b></li></aside>
+        <table><tr class="row"><td>Weight</td><td>300 g</td></tr><tr class="row"><td>Colour</td><td>red</td></tr></table>
+        <ul class="offers"><li class="offer"><a href="a?x=1">Store A</a><b>90</b><i>new</i></li>
+            <li class="offer used"><a href="/b">Store B</a><b>soon</b><script>ignored()</script></li></ul>
+        <a rel="next" href="?page=2">More</a>
+        </body></html>"#;
+
+    #[tokio::test]
+    async fn fields_come_back_in_the_shape_they_are_written_in() {
+        let offer = rules([
+            ("store", one("a")),
+            ("price", a(FieldValue::Number, "b")),
+            ("url", one("a@href")),
+            ("kind", one("@class")),
+            ("state", one("i")),
+        ]);
+        let fields = rules([
+            ("title", one("h1")),
+            ("price", a(FieldValue::Number, ".price")),
+            ("cents", a(FieldValue::Number, ".price@data-cents")),
+            ("missing", one(".nothing")),
+            ("untitled", one("h1@title")),
+            ("stores", every(".offers a")),
+            ("markup", a(FieldValue::Html, "h1")),
+            ("link", a(FieldValue::Markdown, ".offers li")),
+            (
+                "offers",
+                a(FieldValue::Object(offer), ".offers .offer")
+                    .every_match()
+                    .unwrap(),
+            ),
+        ]);
+        let parts = select(
+            CATALOG,
+            &[Part::Fields],
+            ContentSelection::default(),
+            Some(fields),
+            None,
+        )
+        .await;
+        let found = parts.fields.as_ref().unwrap();
+        assert_eq!(found["title"], "Nova X");
+        assert_eq!(found["price"], 1100.5);
+        assert_eq!(found["cents"].to_string(), "10050");
+        assert_eq!(found["missing"], Value::Null);
+        assert_eq!(found["untitled"], Value::Null);
+        assert_eq!(found["stores"], serde_json::json!(["Store A", "Store B"]));
+        assert_eq!(found["markup"], "<h1> Nova  X </h1>");
+        assert!(found["link"].as_str().unwrap().contains("[Store A]("));
+        assert_eq!(
+            found["offers"],
+            serde_json::json!([
+                {"store": "Store A", "price": 90, "url": "https://shop.example/catalog/a?x=1", "kind": "offer", "state": "new"},
+                {"store": "Store B", "price": null, "url": "https://shop.example/b", "kind": "offer used", "state": null},
+            ])
+        );
+        assert_eq!(
+            gaps(&parts),
+            [
+                ("select.fields.missing", SelectionGap::NoMatch),
+                ("select.fields.offers.price", SelectionGap::NotANumber),
+                ("select.fields.untitled", SelectionGap::NoMatch),
+            ]
+        );
     }
 
     #[tokio::test]
-    async fn an_invalid_selector_is_reported() {
-        let failure = HtmlDocumentExtractor
-            .extract(
-                &document(PAGE),
-                &ExtractionRequest {
-                    parts: RequestedParts::new([Part::Text]).unwrap(),
-                    selection: ContentSelection {
-                        include: Some("main[".to_owned()),
-                        ..ContentSelection::default()
-                    },
-                    query: None,
-                    fields: None,
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(failure.code(), FailureCode::InvalidSelection);
+    async fn an_area_bounds_every_part_taken_from_the_content() {
+        let parts = select(
+            CATALOG,
+            &[
+                Part::Fields,
+                Part::Links,
+                Part::Html,
+                Part::Text,
+                Part::Metadata,
+            ],
+            within(Some(".offers, .offers li"), Some("i, .used")),
+            Some(rules([
+                ("first", one("li a")),
+                ("price", one("body .price")),
+                ("stores", every("li a")),
+            ])),
+            None,
+        )
+        .await;
+        let found = parts.fields.as_ref().unwrap();
+        assert_eq!(found["first"], "Store A");
+        assert_eq!(found["price"], Value::Null);
+        assert_eq!(found["stores"], serde_json::json!(["Store A"]));
+        let links = parts.links.as_ref().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(
+            links[0].address.as_str(),
+            "https://shop.example/catalog/a?x=1"
+        );
+        let html = parts.html.as_ref().unwrap();
+        assert!(html.starts_with("<ul class=\"offers\">"), "{html}");
+        assert!(!html.contains("<i>") && !html.contains("Store B"));
+        assert_eq!(html.matches("Store A").count(), 1);
+        assert_eq!(parts.text.as_deref(), Some("Store A90"));
+        assert!(parts.metadata.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_area_may_be_the_rows_of_a_table() {
+        let row = rules([
+            ("name", one("td:first-child")),
+            ("value", one("td:last-child")),
+        ]);
+        let fields = rules([(
+            "rows",
+            a(FieldValue::Object(row), "tr").every_match().unwrap(),
+        )]);
+        let parts = select(
+            CATALOG,
+            &[Part::Fields],
+            within(Some("tr.row"), None),
+            Some(fields),
+            None,
+        )
+        .await;
+        assert_eq!(
+            parts.fields.unwrap()["rows"],
+            serde_json::json!([
+                {"name": "Weight", "value": "300 g"},
+                {"name": "Colour", "value": "red"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_area_that_is_not_there_leaves_nothing_and_says_so() {
+        let nowhere = select(
+            CATALOG,
+            &[Part::Text, Part::Html, Part::Links],
+            within(Some(".nowhere"), None),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(nowhere.text.as_deref(), Some(""));
+        assert_eq!(nowhere.html.as_deref(), Some(""));
+        assert!(nowhere.links.as_ref().unwrap().is_empty());
+        assert_eq!(gaps(&nowhere), [("select.include", SelectionGap::NoMatch)]);
+        let nothing_left = select(
+            CATALOG,
+            &[Part::Text, Part::Html],
+            within(Some(".price"), Some("html")),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(nothing_left.text.as_deref(), Some(""));
+        assert_eq!(nothing_left.html.as_deref(), Some(""));
+    }
+
+    #[tokio::test]
+    async fn the_way_to_other_pages_is_looked_for_outside_the_area() {
+        let area = || within(Some("h1"), None);
+        let next = Some(PageTrail::Next("a[rel=next]".to_owned()));
+        let list = select(CATALOG, &[Part::Links], area(), None, next).await;
+        let trail: Vec<String> = list
+            .trail
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(trail, ["https://shop.example/catalog/?page=2"]);
+        assert!(list.links.unwrap().is_empty());
+        let site = select(CATALOG, &[Part::Text], area(), None, Some(PageTrail::Links)).await;
+        assert_eq!(site.trail.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_page_without_an_article_is_kept_whole_and_says_so() {
+        let selection = || ContentSelection {
+            should_keep_main_content_only: true,
+            ..ContentSelection::default()
+        };
+        let bare = select(
+            "<html><body></body></html>",
+            &[Part::Text],
+            selection(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            gaps(&bare),
+            [("select.main_content", SelectionGap::NoArticle)]
+        );
+        let paragraph = "The reader keeps this long sentence, with commas, because it is prose. ";
+        let page = format!(
+            "<html><body><nav><a href=/a>Menu</a></nav><article><h1>Title</h1><p>{0}</p><p>{0}</p></article></body></html>",
+            paragraph.repeat(10)
+        );
+        let article = select(&page, &[Part::Text], selection(), None, None).await;
+        assert!(gaps(&article).is_empty());
+        let text = article.text.unwrap();
+        assert!(text.contains("long sentence") && !text.contains("Menu"));
+    }
+
+    #[tokio::test]
+    async fn values_that_are_too_long_or_too_many_are_cut_and_say_so() {
+        let page = format!(
+            "<html><body><p>{}</p><ul>{}</ul></body></html>",
+            "x".repeat(30_000),
+            "<li>a</li>".repeat(1200)
+        );
+        let fields = rules([("text", one("p")), ("items", every("li"))]);
+        let parts = select(
+            &page,
+            &[Part::Fields],
+            ContentSelection::default(),
+            Some(fields),
+            None,
+        )
+        .await;
+        let found = parts.fields.as_ref().unwrap();
+        assert_eq!(found["text"].as_str().unwrap().len(), 20_000);
+        assert_eq!(found["items"].as_array().unwrap().len(), 1000);
+        assert_eq!(
+            gaps(&parts),
+            [
+                ("select.fields.items", SelectionGap::Cut),
+                ("select.fields.text", SelectionGap::Cut),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_selector_that_is_not_css_is_refused_by_its_name() {
+        let request = |include: &str, next: &str, inner: &str| ExtractionRequest {
+            parts: RequestedParts::only(Part::Fields),
+            selection: within(Some(include), None),
+            query: None,
+            fields: Some(rules([(
+                "items",
+                a(FieldValue::Object(rules([("name", one(inner))])), "li"),
+            )])),
+            trail: Some(PageTrail::Next(next.to_owned())),
+        };
+        let check = |request| HtmlDocumentExtractor.check(&request);
+        assert!(check(request("main", "a", "b")).is_ok());
+        for (broken, option) in [
+            (request("main[", "a", "b"), "select.include"),
+            (request("main", "a[[", "b"), "follow.next"),
+            (request("main", "a", "b[["), "select.fields.items.name"),
+        ] {
+            let error = check(broken).unwrap_err().to_string();
+            assert!(error.starts_with(option), "{error}");
+        }
     }
 
     #[tokio::test]
@@ -976,6 +1336,22 @@ mod tests {
         assert_eq!(matches.len(), 2);
         assert!(matches[0].contains("micrófono"));
         assert!(matches[1].contains("tienda"));
+        let page = "<p>Price: $ 10</p><p>Size: XL</p>";
+        for (query, found) in [
+            ("price", vec!["Price: $ 10"]),
+            ("xl", vec!["Size: XL"]),
+            ("blue", vec![]),
+        ] {
+            let parts = extract(
+                page,
+                &[Part::Matches],
+                ContentSelection::default(),
+                Some(query),
+            )
+            .await;
+            assert_eq!(parts.matches.as_ref().unwrap(), &found);
+            assert_eq!(gaps(&parts).is_empty(), !found.is_empty());
+        }
     }
 
     #[tokio::test]
@@ -1025,6 +1401,7 @@ mod tests {
                     selection: ContentSelection::default(),
                     query: None,
                     fields: None,
+                    trail: None,
                 },
             )
             .await

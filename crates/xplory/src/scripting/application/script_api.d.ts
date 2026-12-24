@@ -57,12 +57,15 @@ interface ReadOptions {
   };
   /** Which content to keep. Works over http and the browser alike. */
   select?: {
+    /** Work only on what matches. Applies to every part but `metadata` and `data`. */
     include?: string | string[];
     exclude?: string | string[];
+    /** Keep the article, for `text`, `markdown` and `matches`. */
     main_content?: boolean;
+    /** Free text; adds `matches`. */
     query?: string;
-    /** Named fields, returned as `content.fields`. Without `want`, only they come back. */
-    extract?: Record<string, Field>;
+    /** The values to take, by name; `content.fields` has the same shape. Without `want`, only they come back. */
+    fields?: Record<string, Field>;
     max_chars?: number;
     /** Characters of `text`, `markdown` and `html` to skip: read on after a truncated answer. */
     offset?: number;
@@ -70,10 +73,15 @@ interface ReadOptions {
   limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number };
 }
 
-/** A CSS selector (the text of its first match), or a rule. Nested `fields` are read inside each match. */
+/**
+ * Written in the shape the value comes back in: `'h1'` is a text, `'a@href'` an attribute, `['.tag']` a list of every
+ * match, `{ selector, fields }` an object. Inside `fields`, `'@class'` reads the element itself.
+ */
 type Field =
   | string
-  | { selector?: string; attribute?: string; all?: boolean; fields?: Record<string, Field> };
+  | [Field]
+  | { selector?: string; fields: Record<string, Field> }
+  | { selector?: string; as: 'text' | 'number' | 'html' | 'markdown' };
 
 /** `iframe#pay >> button` reaches inside a frame of the same site. */
 type Action =
@@ -148,6 +156,8 @@ interface Content {
   accessibility?: unknown;
   /** Parts cut short. Read on with `select.offset`. */
   truncated?: { part: Part; total_chars: number; offset: number; returned_chars: number }[];
+  /** What an option of `select` could not do, such as a selector that matched nothing. */
+  notes?: { option: string; code: 'no_match' | 'not_a_number' | 'no_article' | 'cut' | 'not_markup' }[];
 }
 
 interface Read {

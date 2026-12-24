@@ -54,7 +54,11 @@ impl GetRead {
                 .bodies
                 .get(&stored.digest)
                 .await?
-                .and_then(|body| serde_json::from_slice::<ReadContentDto>(&body).ok()),
+                .and_then(|body| serde_json::from_slice::<ReadContentDto>(&body).ok())
+                .map(|content| ReadContentDto {
+                    trail: None,
+                    ..content
+                }),
             None => None,
         };
         let read = ReadDto::new(&record, content);

@@ -1,5 +1,9 @@
+use std::result::Result as StdResult;
+
 use async_trait::async_trait;
 use xplory_address::WebAddress;
+
+use crate::kernel::Result;
 
 use super::document_fetcher::FetchedDocument;
 use super::field_rules::FieldRules;
@@ -9,16 +13,18 @@ use super::requested_parts::RequestedParts;
 
 #[async_trait]
 pub trait DocumentDecoder: Send + Sync {
-    async fn decode(&self, document: &FetchedDocument) -> Result<PageDocument, ReadFailure>;
+    async fn decode(&self, document: &FetchedDocument) -> StdResult<PageDocument, ReadFailure>;
 }
 
 #[async_trait]
 pub trait DocumentExtractor: Send + Sync {
+    fn check(&self, request: &ExtractionRequest) -> Result<()>;
+
     async fn extract(
         &self,
         document: &PageDocument,
         request: &ExtractionRequest,
-    ) -> Result<ExtractedParts, ReadFailure>;
+    ) -> StdResult<ExtractedParts, ReadFailure>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,4 +53,17 @@ pub struct ExtractionRequest {
     pub selection: ContentSelection,
     pub query: Option<String>,
     pub fields: Option<FieldRules>,
+    pub trail: Option<PageTrail>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageTrail {
+    Links,
+    Next(String),
+}
+
+impl ContentSelection {
+    pub fn is_whole_page(&self) -> bool {
+        self.include.is_none() && self.exclude.is_none()
+    }
 }

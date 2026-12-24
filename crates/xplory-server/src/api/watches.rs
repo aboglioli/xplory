@@ -41,12 +41,12 @@ pub(crate) struct CreateWatchRequest {
 
 /// How the address is read at every check, with the groups of `POST /v1/read`. What is compared is
 /// the first of these the read returns: `fields` or a program's value, `matches`, `text`,
-/// `markdown`, `html`, `metadata`, `links`. Use `select.extract` with one field to watch one thing,
+/// `markdown`, `html`, `metadata`, `links`. Use `select.fields` with one field to watch one thing,
 /// such as a price.
 #[derive(Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct WatchedRead {
-    /// `text` without it, or `fields` when `select.extract` is given.
+    /// `text` without it, or `fields` when `select.fields` is given.
     want: Vec<WantedPart>,
     via: Option<String>,
     request: RequestOptions,
@@ -87,7 +87,7 @@ impl CreateWatchRequest {
             select,
             limits,
         } = self.read;
-        if want.is_empty() && select.extract.is_none() && select.query.is_none() {
+        if want.is_empty() && select.fields.is_none() && select.query.is_none() {
             want.push(WantedPart::Text);
         }
         let read = to_value(ReadPageRequest {

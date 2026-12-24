@@ -8,13 +8,12 @@ use xplory_address::WebAddress;
 
 use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result};
-use crate::reading::domain::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
+use crate::reading::domain::{CrawlFrontier, CrawlScope, CrawlTarget, PageTrail, PathPattern};
 
-use super::read_dto::{FailureDto, WantedPart};
-use super::read_page::{FieldRuleSpec, FieldSpec, ReadPage, ReadPageRequest};
+use super::read_dto::FailureDto;
+use super::read_page::{ReadPage, ReadPageCommand, ReadPageRequest};
 use super::read_pages::{BatchReadDto, ReadDefaults};
 
-const NEXT_FIELD: &str = "xplory_next_page";
 const PAGES_AT_ONCE: usize = 4;
 const DEFAULT_SECONDS: u64 = 120;
 const MAX_SECONDS: u64 = 600;
@@ -212,78 +211,34 @@ impl CrawlSite {
         options: &ReadDefaults,
         next: Option<&str>,
     ) -> Result<(BatchReadDto, WebAddress, Vec<WebAddress>)> {
-        let mut want = options.want.clone().unwrap_or_default();
-        let has_fields = options
-            .select
-            .as_ref()
-            .is_some_and(|select| select.extract.is_some());
-        if want.is_empty() && has_fields {
-            want.push(WantedPart::Fields);
-        } else if want.is_empty() {
-            want.extend([WantedPart::Metadata, WantedPart::Markdown]);
-        }
-        let mut select = options.select.clone().unwrap_or_default();
-        if let Some(selector) = next {
-            let rule = FieldRuleSpec {
-                selector: Some(selector.to_owned()),
-                attribute: Some("href".to_owned()),
-                ..FieldRuleSpec::default()
-            };
-            select
-                .extract
-                .get_or_insert_default()
-                .insert(NEXT_FIELD.to_owned(), FieldSpec::Rule(rule));
-        }
-        if next.is_some() && !want.contains(&WantedPart::Fields) {
-            want.push(WantedPart::Fields);
-        }
-        let should_return_links = next.is_some() || want.contains(&WantedPart::Links);
-        if !should_return_links {
-            want.push(WantedPart::Links);
-        }
         let request = ReadPageRequest {
             url: target.address.to_string(),
-            want,
+            want: options.want.clone().unwrap_or_default(),
             via: options.via.clone(),
             request: options.request.clone().unwrap_or_default(),
             page: options.page.clone(),
-            select,
+            select: options.select.clone().unwrap_or_default(),
             limits: options.limits.clone().unwrap_or_default(),
         };
-        let mut read = self
-            .read_page
-            .execute(request.into_command(caller.clone()))
-            .await?;
+        let command = ReadPageCommand {
+            trail: Some(next.map_or(PageTrail::Links, |selector| {
+                PageTrail::Next(selector.to_owned())
+            })),
+            ..request.into_command(caller.clone())
+        };
+        let mut read = self.read_page.execute(command).await?;
         let landed_on = read
             .final_url
             .as_deref()
             .and_then(|url| WebAddress::new(url).ok())
             .unwrap_or_else(|| target.address.clone());
-        let next_page = next.and_then(|_| {
-            let content = read.content.as_mut()?;
-            let found = content.fields.as_mut()?.as_object_mut()?.remove(NEXT_FIELD);
-            if !has_fields {
-                content.fields = None;
-            }
-            landed_on.join(found?.as_str()?).ok()
-        });
-        if next.is_some() {
-            let links = next_page.into_iter().collect();
-            return Ok((BatchReadDto::read(None, read), landed_on, links));
-        }
         let links = read
             .content
             .as_mut()
-            .and_then(|content| {
-                if should_return_links {
-                    content.links.clone()
-                } else {
-                    content.links.take()
-                }
-            })
+            .and_then(|content| content.trail.take())
             .unwrap_or_default()
             .iter()
-            .filter_map(|link| WebAddress::new(&link.url).ok())
+            .filter_map(|url| WebAddress::new(url).ok())
             .collect();
         Ok((BatchReadDto::read(None, read), landed_on, links))
     }

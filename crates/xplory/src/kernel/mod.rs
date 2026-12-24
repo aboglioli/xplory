@@ -8,6 +8,7 @@ mod memory_id_generator;
 mod retry_advice;
 mod system_clock;
 mod uuid_v7_id_generator;
+mod written_number;
 
 pub use clock::Clock;
 pub use domain_error::{DomainError, ErrorCode, Result};
@@ -18,3 +19,4 @@ pub use memory_id_generator::MemoryIdGenerator;
 pub use retry_advice::RetryAdvice;
 pub use system_clock::SystemClock;
 pub use uuid_v7_id_generator::UuidV7IdGenerator;
+pub use written_number::written_number;

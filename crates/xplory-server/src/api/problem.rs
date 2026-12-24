@@ -41,7 +41,7 @@ pub(crate) struct ProblemBody {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct FieldError {
-    /// The name of the field, with dots for nesting: `select.extract`.
+    /// The name of the field, with dots for nesting: `select.fields`.
     field: String,
     message: String,
 }

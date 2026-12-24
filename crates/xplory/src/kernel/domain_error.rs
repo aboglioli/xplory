@@ -48,6 +48,13 @@ impl DomainError {
         }
     }
 
+    pub fn at(self, field: impl Into<String>) -> Self {
+        match self {
+            Self::Validation { message, .. } => Self::validation(field, message),
+            other => other,
+        }
+    }
+
     pub fn not_found(resource: impl Into<String>, id: impl fmt::Display) -> Self {
         Self::NotFound {
             resource: resource.into(),
