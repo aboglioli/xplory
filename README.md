@@ -14,6 +14,7 @@ Status: first version in development. The API under `/v1` may still change befor
 |---|---|
 | `POST /v1/read` | reads one page: metadata, text, Markdown, links, structured data, named fields, screenshot |
 | `POST /v1/batch` | reads up to 20 pages in one request, with shared defaults and a budget |
+| `POST /v1/crawl` | reads a page, then the pages it links to, within the pages, depth, paths and cost you give |
 | `GET /v1/reads`, `GET /v1/reads/{id}` | the history of your reads and their stored content |
 | `GET /v1/reads/{id}/screenshot` | the image of a read that asked for a screenshot |
 | `POST /v1/search` | searches the web through a SearXNG instance |
@@ -21,7 +22,8 @@ Status: first version in development. The API under `/v1` may still change befor
 | `PUT /v1/programs/{name}` | stores a script to run by name or to read pages through |
 | `POST /v1/sessions` | opens a browser page of your own to drive step by step |
 | `POST /v1/sessions/{id}/read` | reads the page a session has open, in the shape of a read |
-| `POST /mcp` | the same reading, batch, search and run as Model Context Protocol tools |
+| `POST /v1/watches` | checks an address on a schedule and sends a notice when it changes, crosses a value or shows a phrase |
+| `POST /mcp` | reading, batches, crawls, search, runs and watches as Model Context Protocol tools |
 | `GET /v1/capabilities` | what this server and your key can do, and what each way to read supports |
 | `GET /openapi.json` | the complete contract |
 
@@ -38,12 +40,34 @@ Answers have one shape each, described field by field in `/openapi.json`:
 - A `failure` and a problem document carry the same three things: a `code` from one list, a `detail` for a
   person and `retry`, which says what to do next: `never`, `later` (with `retry_after_seconds` when known),
   `with_browser` or `with_changes`.
-- `POST /v1/batch` and `POST /v1/run` accept an `Idempotency-Key`: a repeat with the same key and body gets
+- `POST /v1/batch`, `POST /v1/crawl` and `POST /v1/run` accept an `Idempotency-Key`: a repeat with the same key and body gets
   the first answer back and costs nothing.
+
+A page is not the only thing it reads. A PDF comes back as text, and an RSS, Atom or JSON feed as a page with
+one article per entry, so the same parts and selectors work on them.
+
+## Watches
+
+A watch reads one address every `every_minutes` (from 5 minutes to 30 days) and compares what it finds with a
+`condition`: `changes`, `falls_below`, `rises_above`, `moves_by`, `appears` or `disappears`. The first check runs
+when the watch is created, and a watch that could never fire is refused then. A notice goes to the destinations
+named in `notify`, which the operator declares under `[[notices.ntfy]]` or `[[notices.webhook]]`. A webhook body
+is signed: `Xplory-Signature: sha256=<HMAC-SHA256 of the body with the shared secret>`. A notice that cannot be
+delivered is tried again, so a receiver should ignore an `id` it has already seen. Five failed checks in a row
+send one notice too. Checks spend the budget of the key that made the watch, which needs the `saved` capability.
+
+```bash
+curl -s http://127.0.0.1:8787/v1/watches -H "Authorization: Bearer $XPLORY_KEY" \
+  -H 'content-type: application/json' -d '{
+    "url": "https://shop.example/p/1", "name": "Headphones",
+    "read": {"select": {"extract": {"price": ".price"}}},
+    "condition": {"when": "falls_below", "value": 100000}, "every_minutes": 60, "notify": ["phone"]}'
+```
 
 ## Agents
 
-An MCP client reaches the tools `read`, `batch`, `search` and `run` at `POST /mcp` with the same key in
+An MCP client reaches the tools `read`, `batch`, `crawl`, `search`, `run`, `watch`, `list_watches` and
+`remove_watch` at `POST /mcp` with the same key in
 `Authorization: Bearer`. Their inputs are the request bodies of the HTTP endpoints. The endpoint is
 stateless, answers plain JSON and speaks protocol revision `2026-07-28`; it also answers the `initialize`
 handshake of clients on `2025-03-26` to `2025-11-25`. A key is a static secret: the OAuth flow of the
@@ -73,7 +97,7 @@ them rendering, sessions and search answer that they are unavailable.
 cp config/xplory.example.toml config/xplory.toml   # then edit it
 xplory check                                       # validate and print what is enabled
 xplory migrate
-xplory key create --name me --capability read,search,run,render,programs
+xplory key create --name me --capability read,search,run,render,programs,saved
 xplory serve
 ```
 

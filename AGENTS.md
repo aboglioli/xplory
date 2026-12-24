@@ -21,6 +21,7 @@ DTOs others may use), `domain`, `application` and `infrastructure`.
 | `search` | web search |
 | `browsing` | browser pages, sessions and cookie profiles |
 | `scripting` | the script sandbox and stored programs |
+| `watching` | watches, their checks and the notices they send |
 
 `kernel` holds errors, the clock and ids; `event_log` and `postgres` hold the storage both share; `service.rs`
 is the one place that chooses implementations and builds every context from settings.
@@ -72,12 +73,17 @@ is the one place that chooses implementations and builds every context from sett
 - A run of a script is not recorded in the history; the reads it makes are.
 - A session read (`ReadOpenPage`) is not recorded, costs nothing beyond the session and returns its
   screenshot inline; a read stores its screenshot and answers the address that serves it.
-- Answers kept for an `Idempotency-Key` live in the memory of one process, for a day, and only for `/batch`
-  and `/run`; a restart forgets them.
+- Answers kept for an `Idempotency-Key` live in the memory of one process, for a day, and only for `/batch`,
+  `/crawl` and `/run`; a restart forgets them.
 - `/mcp` accepts the same static key as `/v1`. The authorization flow of the protocol (OAuth, protected
   resource metadata) is not implemented.
 - The `usage` object is added to JSON answers by the admission layer, and to the answer schemas of the
   description after it is generated; no DTO declares it.
+- A watch keeps its due notice in its own row and delivers it after the save, so a notice is sent at least once.
+  Two servers on one database may both read a watched page; the version check keeps one of the two results.
+- A crawl is not an aggregate: it is a use case over reads, and the history holds its pages, not the crawl.
+- A frame of another site cannot be read or driven: the browser isolates it in another process. The error says so.
+- A document that is not a page (PDF, JSON, text) never goes to the browser (`PageSignals::is_plain_text`).
 - A read through a program costs the fixed program cost, whatever the program reads.
 
 ## Naming

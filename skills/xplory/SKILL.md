@@ -21,8 +21,10 @@ contract is at `GET /openapi.json`.
 |---|---|
 | The content of a page you already have the address of | `POST /v1/read` |
 | The same for several addresses at once (up to 20) | `POST /v1/batch` with `{"defaults": { ... }, "reads": [{"url": ...}, ...]}` |
+| Every page of a site or a section of it | `POST /v1/crawl` |
 | Addresses for a question | `POST /v1/search` |
 | Many pages, pagination, clicks, or a result combined from several pages | `POST /v1/run` |
+| To be told when a page changes or a price drops | `POST /v1/watches`, never a loop of your own |
 | To look around a page while you work out selectors | a session: `POST /v1/sessions` |
 
 ## Read a page
@@ -106,6 +108,42 @@ The answer is always HTTP 200 when the request was valid. Look at `ok`:
 Prefer `data` on product pages: the name, price, currency and availability are usually there and are
 steadier than selectors.
 
+A PDF is read as text and a feed (RSS, Atom, JSON) as a page with one `article` per entry: ask for the same parts.
+
+Inside a frame of the same site, put the selector of the frame first: `iframe#pay >> button`. To read such frames
+with the page send `"page": {"include_frames": true}`; read a frame of another site by its own address.
+
+## Read a site
+
+```json
+{"url": "https://example.com/docs/",
+ "follow": {"max_pages": 30, "max_depth": 2, "include": ["/docs/*"], "exclude": ["/*/print/*"]},
+ "read": {"want": ["markdown"], "select": {"main_content": true}},
+ "limits": {"max_cost": 50, "max_seconds": 120}}
+```
+
+`POST /v1/crawl` answers `pages`, each with its `depth`, the page it was `found_on` and the shape of a read.
+`stopped` says why it ended (`finished`, `max_pages`, `max_cost`, `max_seconds`) and `unread_links` how many
+links were left. To map a site first, ask only for `"want": ["links"]`. Always give `include` paths when you know them.
+
+## Watch a page
+
+```json
+{"url": "https://shop.example/p/1", "name": "Headphones",
+ "read": {"select": {"extract": {"price": ".price"}}},
+ "condition": {"when": "falls_below", "value": 100000},
+ "every_minutes": 60, "notify": ["phone"]}
+```
+
+- `condition.when`: `changes`, `falls_below` and `rises_above` (`value`), `moves_by` (`percent`), `appears` and
+  `disappears` (`text`).
+- `GET /v1/capabilities` lists the destinations you may put in `notify`. Without any, look at
+  `GET /v1/watches/{id}/checks` yourself.
+- Watch one thing: extract the price, not the whole page. Look at `last_number` in the answer: it is what the
+  first check saw. A watch that found no number to compare is refused.
+- `PUT /v1/watches/{id}/state` with `{"state": "paused"}` or `active`, `POST /v1/watches/{id}/check` to check now,
+  `DELETE /v1/watches/{id}` when it is no longer needed.
+
 ## Search
 
 ```bash
@@ -161,7 +199,7 @@ curl -s -X DELETE "$XPLORY_URL/v1/sessions/$session" -H "Authorization: Bearer $
 
 Steps: `goto`, `act` (a list of `actions`, the same as `page.actions` of a read: `click`, `fill`, `type`,
 `select`, `check`, `uncheck`, `press`, `hover`, `scroll_to`, `scroll_to_bottom`, `wait_for`, `wait_for_url`,
-`go_back`, `reload`, `wait`), `evaluate` and `find`. A step answers `{url, status, value}`. To read the page,
+`wait_for_response`, `upload`, `go_back`, `reload`, `wait`), `evaluate` and `find`. A step answers `{url, status, value}`. To read the page,
 `POST /v1/sessions/{id}/read` takes the `want` and `select` of a read and answers `{url, content}` with the
 same `content` shape, `screenshot` included. A selector in an action is CSS, `text=Visible text` or
 `role=button[name="Text"]`. In a script the page also has `content`, `text`, `screenshot`, `$eval`, `$$eval`,

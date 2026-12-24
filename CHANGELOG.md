@@ -32,11 +32,23 @@
 
 ### Fixed
 
+- `GET /v1/sessions` shows the address each page is on.
+- A short page, such as `https://example.com/`, no longer goes to the browser unless a script still has to fill it.
+- An invalid JSON body names the field that is wrong in `errors[0].field`.
+- The Chromium image no longer asks Google about the forms of the pages it loads.
 - A page action that navigates, such as submitting a form, no longer breaks the next step: reading the page
   waits for the new document instead of failing on the one that was left.
 
 ### Added
 
+- `POST /v1/crawl` reads a site from one page, following links by depth, path patterns and site, and says why it
+  stopped. It accepts an `Idempotency-Key`.
+- `/v1/watches`: an address checked on a schedule against a condition, with its past checks, pause and resume, a
+  check on demand and notices through ntfy or a signed webhook.
+- PDF documents are read as text, and RSS, Atom, RDF and JSON feeds as pages.
+- Page actions `wait_for_response` and `upload`; selectors that reach inside a frame of the same site
+  (`iframe#pay >> button`); and `page.include_frames`, which reads those frames with the page.
+- The tools `crawl`, `watch`, `list_watches` and `remove_watch` at `POST /mcp`.
 - `usage` on every JSON answer under `/v1`: the cost of the request, what the key may still spend today and
   the requests left in the rate window.
 - `POST /v1/sessions/{id}/read` reads the page a session has open with the `want` and `select` of a read and
