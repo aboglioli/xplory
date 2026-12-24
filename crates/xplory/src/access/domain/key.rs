@@ -144,6 +144,11 @@ impl Key {
         if !self.token_hash.matches(presented) {
             return Err(rejected());
         }
+        self.caller_at(now)
+    }
+
+    pub fn caller_at(&self, now: DateTime<Utc>) -> Result<Caller> {
+        let rejected = || DomainError::unauthorized("the key is not valid");
         if self.revoked_at.is_some() {
             return Err(rejected());
         }

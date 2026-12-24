@@ -8,5 +8,6 @@ pub mod reading;
 pub mod scripting;
 pub mod search;
 mod service;
+pub mod watching;
 
 pub use service::{BrowserSettings, DatabaseSettings, SearchSettings, Xplory, XplorySettings};

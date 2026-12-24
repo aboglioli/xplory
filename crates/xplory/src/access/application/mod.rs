@@ -1,3 +1,4 @@
+mod act_for_key;
 mod admit_request;
 mod issue_key;
 mod key_dto;
@@ -7,6 +8,7 @@ mod revoke_key;
 
 use std::sync::Arc;
 
+pub use act_for_key::ActForKey;
 pub use admit_request::{Admission, AdmitRequest, AdmitRequestCommand};
 pub use issue_key::{IssueKey, IssueKeyCommand};
 pub use key_dto::{IssuedKeyDto, KeyDto};
@@ -30,6 +32,7 @@ pub struct AccessApplicationDeps {
 }
 
 pub struct AccessApplication {
+    pub act_for_key: ActForKey,
     pub issue_key: IssueKey,
     pub revoke_key: RevokeKey,
     pub list_keys: ListKeys,
@@ -40,6 +43,11 @@ pub struct AccessApplication {
 impl AccessApplication {
     pub fn new(deps: AccessApplicationDeps) -> Self {
         Self {
+            act_for_key: ActForKey::new(
+                Arc::clone(&deps.keys),
+                Arc::clone(&deps.ledger),
+                Arc::clone(&deps.clock),
+            ),
             issue_key: IssueKey::new(
                 Arc::clone(&deps.keys),
                 deps.tokens,

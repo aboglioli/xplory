@@ -31,10 +31,11 @@ use crate::reading::domain::{
     ReadRecordRepository, SiteMetadataResolver,
 };
 use crate::reading::infrastructure::{
-    DisabledPageRenderer, DiskBodyStore, EncodingDocumentDecoder, FetchSettings,
-    HtmlDocumentExtractor, LocalOpenPageReader, LocalPageRenderer, LocalProgramReader,
-    MemoryBodyStore, MemoryReadRecordRepository, OembedProvider, OembedSiteMetadataResolver,
-    ReqwestDocumentFetcher, Sha256RequestFingerprinter, TokioHostResolver,
+    DisabledPageRenderer, DiskBodyStore, EncodingDocumentDecoder, FeedDocumentDecoder,
+    FetchSettings, HtmlDocumentExtractor, LocalOpenPageReader, LocalPageRenderer,
+    LocalProgramReader, MemoryBodyStore, MemoryReadRecordRepository, OembedProvider,
+    OembedSiteMetadataResolver, PdfDocumentDecoder, ReqwestDocumentFetcher,
+    Sha256RequestFingerprinter, TokioHostResolver,
 };
 use crate::scripting::application::{
     ScriptingApplication, ScriptingApplicationDeps, ScriptingSettings,
@@ -48,6 +49,13 @@ use crate::scripting::infrastructure::{
 use crate::search::application::SearchWeb;
 use crate::search::domain::WebSearcher;
 use crate::search::infrastructure::{DisabledWebSearcher, SearxngWebSearcher};
+
+use crate::watching::application::{WatchingApplication, WatchingApplicationDeps};
+use crate::watching::domain::{ChangeNotifier, WatchRepository};
+use crate::watching::infrastructure::{
+    LocalWatchOwnerDirectory, LocalWatchedPageReader, MemoryWatchRepository, NtfyChangeNotifier,
+    NtfySettings, WebhookChangeNotifier, WebhookSettings,
+};
 
 #[derive(Debug, Clone)]
 pub struct DatabaseSettings {
@@ -73,7 +81,7 @@ pub struct BrowserSettings {
     pub command_timeout: Duration,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct XplorySettings {
     pub database: Option<DatabaseSettings>,
     pub data_directory: Option<PathBuf>,
@@ -86,14 +94,17 @@ pub struct XplorySettings {
     pub browser: Option<BrowserSettings>,
     pub browsing: BrowsingSettings,
     pub scripting: Option<ScriptingSettings>,
+    pub ntfy: Vec<NtfySettings>,
+    pub webhooks: Vec<WebhookSettings>,
 }
 
 pub struct Xplory {
-    pub access: AccessApplication,
+    pub access: Arc<AccessApplication>,
     pub reading: Arc<ReadingApplication>,
     pub search: Arc<SearchWeb>,
     pub browsing: Arc<BrowsingApplication>,
     pub scripting: Arc<ScriptingApplication>,
+    pub watching: WatchingApplication,
     can_search: bool,
     can_render: bool,
     can_run: bool,
@@ -107,6 +118,7 @@ struct Stores {
     ledger: Arc<dyn BudgetLedger>,
     records: Arc<dyn ReadRecordRepository>,
     programs: Arc<dyn ProgramRepository>,
+    watches: Arc<dyn WatchRepository>,
     #[cfg(feature = "postgres")]
     database: Option<PostgresDatabase>,
 }
@@ -125,6 +137,8 @@ impl Default for XplorySettings {
             browser: None,
             browsing: BrowsingSettings::default(),
             scripting: Some(ScriptingSettings::default()),
+            ntfy: Vec::new(),
+            webhooks: Vec::new(),
         }
     }
 }
@@ -146,7 +160,7 @@ impl Xplory {
                 ),
             };
 
-        let access = AccessApplication::new(AccessApplicationDeps {
+        let access = Arc::new(AccessApplication::new(AccessApplicationDeps {
             keys: stores.keys,
             tokens: Arc::new(RandomTokenGenerator),
             hasher: Arc::new(Sha256TokenHasher),
@@ -154,7 +168,7 @@ impl Xplory {
             ledger: stores.ledger,
             ids: Arc::clone(&ids),
             clock: Arc::clone(&clock),
-        });
+        }));
 
         let policy = Arc::new(settings.policy);
         let resolver: Arc<dyn HostResolver> = Arc::new(TokioHostResolver);
@@ -213,7 +227,9 @@ impl Xplory {
         let reading = Arc::new(ReadingApplication::new(
             ReadPageDeps {
                 fetcher: Arc::clone(&fetcher),
-                decoder: Arc::new(EncodingDocumentDecoder),
+                decoder: Arc::new(PdfDocumentDecoder::new(Arc::new(FeedDocumentDecoder::new(
+                    Arc::new(EncodingDocumentDecoder),
+                )))),
                 extractor: Arc::new(HtmlDocumentExtractor),
                 renderer,
                 programs: Arc::clone(&program_reader) as _,
@@ -246,6 +262,15 @@ impl Xplory {
         let can_search = searcher.can_search();
         let search = Arc::new(SearchWeb::new(searcher, search_cost, search_limit));
 
+        let watching = WatchingApplication::new(WatchingApplicationDeps {
+            watches: stores.watches,
+            pages: Arc::new(LocalWatchedPageReader::new(Arc::clone(&reading))),
+            owners: Arc::new(LocalWatchOwnerDirectory::new(Arc::clone(&access))),
+            notifiers: notifiers(settings.ntfy, settings.webhooks)?,
+            ids: Arc::clone(&ids),
+            clock: Arc::clone(&clock),
+        });
+
         let (translator, runtime) = script_engine(settings.scripting.is_some());
         let can_run = settings.scripting.is_some() && cfg!(feature = "scripting");
         let scripting = Arc::new(ScriptingApplication::new(ScriptingApplicationDeps {
@@ -271,6 +296,7 @@ impl Xplory {
             search,
             browsing,
             scripting,
+            watching,
             can_search,
             can_render,
             can_run,
@@ -310,6 +336,10 @@ impl Xplory {
         Ok(())
     }
 
+    pub async fn check_watches(&self) -> Result<usize> {
+        self.watching.check_watches.check_due().await
+    }
+
     pub async fn stop(&self) {
         self.browsing.close_idle_sessions.close_all().await;
     }
@@ -323,7 +353,8 @@ impl Stores {
                 keys: Arc::new(MemoryKeyRepository::new(Arc::clone(&events))),
                 ledger: Arc::new(MemoryBudgetLedger::new()),
                 records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
-                programs: Arc::new(MemoryProgramRepository::new(events)),
+                programs: Arc::new(MemoryProgramRepository::new(Arc::clone(&events))),
+                watches: Arc::new(MemoryWatchRepository::new(events)),
                 #[cfg(feature = "postgres")]
                 database: None,
             });
@@ -336,6 +367,7 @@ impl Stores {
         use crate::access::infrastructure::{PostgresBudgetLedger, PostgresKeyRepository};
         use crate::reading::infrastructure::PostgresReadRecordRepository;
         use crate::scripting::infrastructure::PostgresProgramRepository;
+        use crate::watching::infrastructure::PostgresWatchRepository;
 
         let database = PostgresDatabase::connect(&settings.url, settings.max_connections).await?;
         let pending = database.pending_migrations().await?;
@@ -350,6 +382,7 @@ impl Stores {
             ledger: Arc::new(PostgresBudgetLedger::new(&database)),
             records: Arc::new(PostgresReadRecordRepository::new(&database)),
             programs: Arc::new(PostgresProgramRepository::new(&database)),
+            watches: Arc::new(PostgresWatchRepository::new(&database)),
             database: Some(database),
         })
     }
@@ -360,6 +393,19 @@ impl Stores {
             "this build has no PostgreSQL support",
         ))
     }
+}
+
+fn notifiers(
+    ntfy: Vec<NtfySettings>,
+    webhooks: Vec<WebhookSettings>,
+) -> Result<Vec<Arc<dyn ChangeNotifier>>> {
+    let ntfy = ntfy.into_iter().map(|settings| {
+        Ok(Arc::new(NtfyChangeNotifier::new(settings)?) as Arc<dyn ChangeNotifier>)
+    });
+    let webhooks = webhooks.into_iter().map(|settings| {
+        Ok(Arc::new(WebhookChangeNotifier::new(settings)?) as Arc<dyn ChangeNotifier>)
+    });
+    ntfy.chain(webhooks).collect()
 }
 
 fn site_resolvers(
