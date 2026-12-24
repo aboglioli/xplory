@@ -46,6 +46,18 @@ impl OembedProvider {
                 "https://www.youtube.com/oembed?format=json",
             ),
             provider(&["vimeo.com"], "https://vimeo.com/api/oembed.json"),
+            provider(&["open.spotify.com"], "https://open.spotify.com/oembed"),
+            provider(
+                &["soundcloud.com"],
+                "https://soundcloud.com/oembed?format=json",
+            ),
+            provider(&["reddit.com"], "https://www.reddit.com/oembed"),
+            provider(
+                &["flickr.com", "flic.kr"],
+                "https://www.flickr.com/services/oembed/?format=json",
+            ),
+            provider(&["ted.com"], "https://www.ted.com/services/v1/oembed.json"),
+            provider(&["speakerdeck.com"], "https://speakerdeck.com/oembed.json"),
         ]
     }
 
