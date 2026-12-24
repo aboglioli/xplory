@@ -60,6 +60,7 @@ struct Session {
     profile: Option<ProfileName>,
     opened_at: DateTime<Utc>,
     last_used_at: Mutex<DateTime<Utc>>,
+    url: Mutex<Option<String>>,
     open: AsyncMutex<Option<OpenPage>>,
 }
 
@@ -143,11 +144,22 @@ impl Session {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn dto(&self, url: Option<String>) -> SessionDto {
+    fn land(&self, url: Option<String>) {
+        *self
+            .url
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = url;
+    }
+
+    fn dto(&self) -> SessionDto {
         SessionDto {
             id: self.id.clone(),
             profile: self.profile.as_ref().map(ToString::to_string),
-            url,
+            url: self
+                .url
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone(),
             opened_at: self.opened_at.to_rfc3339(),
             last_used_at: self.last_used_at().to_rfc3339(),
         }
@@ -214,6 +226,7 @@ impl OpenSession {
             profile,
             opened_at: now,
             last_used_at: Mutex::new(now),
+            url: Mutex::new(None),
             open: AsyncMutex::new(Some(open)),
         });
         registry
@@ -221,7 +234,7 @@ impl OpenSession {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(session.id.clone(), Arc::clone(&session));
-        Ok(session.dto(None))
+        Ok(session.dto())
     }
 }
 
@@ -251,6 +264,9 @@ impl RunSessionStep {
                 format!("the step took longer than {} ms", deadline.as_millis()),
             )),
         };
+        if let Ok(answer) = &outcome {
+            session.land(answer.url.clone());
+        }
         outcome.map_err(browse_error)
     }
 
@@ -342,7 +358,7 @@ impl ListSessions {
             .sessions()
             .iter()
             .filter(|session| session.owner == caller.key_id() || caller.can(Capability::Admin))
-            .map(|session| session.dto(None))
+            .map(|session| session.dto())
             .collect();
         sessions.sort_by(|left, right| left.opened_at.cmp(&right.opened_at));
         Ok(sessions)

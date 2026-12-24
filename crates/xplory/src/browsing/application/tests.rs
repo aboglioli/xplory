@@ -332,6 +332,13 @@ async fn a_session_keeps_its_page_between_steps() {
         (landed.status, landed.url.as_deref()),
         (Some(200), Some(PAGE))
     );
+    let listed = fixture
+        .application
+        .list_sessions
+        .execute(owner.clone())
+        .await
+        .unwrap();
+    assert_eq!(listed[0].url.as_deref(), Some(PAGE));
     assert!(
         run(SessionStep::Content)
             .await
