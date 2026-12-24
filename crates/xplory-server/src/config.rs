@@ -268,7 +268,7 @@ impl Config {
             .merge(
                 Env::prefixed(ENVIRONMENT_PREFIX)
                     .split("__")
-                    .ignore(&["config"]),
+                    .ignore(&["config", "url", "key"]),
             )
             .extract()
             .map_err(|error| format!("the configuration is not valid: {error}"))?;

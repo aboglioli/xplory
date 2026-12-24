@@ -48,6 +48,21 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
         .unwrap();
     assert!(!refused.status.success());
     assert!(text(&refused.stderr).contains("fetch.timeout_ms"));
+    let beside_a_client = xplory(url, &["check"])
+        .env("XPLORY_URL", "http://127.0.0.1:8787")
+        .env("XPLORY_KEY", "a-client-key")
+        .output()
+        .unwrap();
+    assert!(
+        beside_a_client.status.success(),
+        "{}",
+        text(&beside_a_client.stderr)
+    );
+    let mistyped = xplory(url, &["check"])
+        .env("XPLORY_SERVR__LISTEN", "127.0.0.1:1")
+        .output()
+        .unwrap();
+    assert!(!mistyped.status.success());
 
     let created = run(
         url,
