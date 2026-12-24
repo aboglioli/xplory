@@ -1,4 +1,5 @@
 mod admit_destination;
+mod crawl_site;
 mod describe_ways;
 mod expire_reads;
 mod get_read;
@@ -16,6 +17,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use admit_destination::AdmitDestination;
+pub use crawl_site::{
+    CrawlDto, CrawlLimits, CrawlRequest, CrawlSite, CrawlStop, CrawledPageDto, FollowOptions,
+};
 pub use describe_ways::{DescribeWays, ReadWayDto};
 pub use expire_reads::ExpireReads;
 pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
@@ -39,6 +43,7 @@ pub use read_settings::ReadSettings;
 pub struct ReadingApplication {
     pub read_page: Arc<ReadPage>,
     pub read_pages: ReadPages,
+    pub crawl_site: CrawlSite,
     pub read_open_page: ReadOpenPage,
     pub get_read: GetRead,
     pub get_screenshot: GetScreenshot,
@@ -72,6 +77,7 @@ impl ReadingApplication {
             describe_ways,
             read_open_page,
             read_pages: ReadPages::new(Arc::clone(&read_page)),
+            crawl_site: CrawlSite::new(Arc::clone(&read_page)),
             read_page,
         }
     }

@@ -1,4 +1,5 @@
 mod body_store;
+mod crawl_frontier;
 mod destination_policy;
 mod document_extractor;
 mod document_fetcher;
@@ -16,6 +17,7 @@ mod requested_parts;
 mod site_metadata_resolver;
 
 pub use body_store::{BodyDigest, BodyStore};
+pub use crawl_frontier::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
 pub use destination_policy::{DestinationPolicy, PrivateAllowance};
 pub use document_extractor::{
     ContentSelection, DocumentDecoder, DocumentExtractor, DocumentKind, ExtractionRequest,

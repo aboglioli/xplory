@@ -210,7 +210,7 @@ impl ReadPages {
 }
 
 impl BatchReadDto {
-    fn read(key: Option<String>, read: ReadDto) -> Self {
+    pub(super) fn read(key: Option<String>, read: ReadDto) -> Self {
         Self {
             key,
             id: Some(read.id),
@@ -231,7 +231,7 @@ impl BatchReadDto {
         }
     }
 
-    fn unread(key: Option<String>, url: Option<String>, failure: FailureDto) -> Self {
+    pub(super) fn unread(key: Option<String>, url: Option<String>, failure: FailureDto) -> Self {
         Self {
             key,
             id: None,
