@@ -6,6 +6,7 @@ mod local_destination_guard;
 mod memory_browser_engine;
 mod memory_profile_store;
 mod policy_forward_proxy;
+mod upstream_proxy;
 
 #[cfg(all(test, feature = "browser"))]
 mod cdp_browser_engine_tests;
@@ -18,3 +19,4 @@ pub use local_destination_guard::LocalDestinationGuard;
 pub use memory_browser_engine::{MemoryBrowserEngine, MemoryPageScript};
 pub use memory_profile_store::MemoryProfileStore;
 pub use policy_forward_proxy::PolicyForwardProxy;
+pub use upstream_proxy::UpstreamProxy;

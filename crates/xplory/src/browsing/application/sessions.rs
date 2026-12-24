@@ -213,6 +213,7 @@ impl OpenSession {
                     blocked: Vec::new(),
                     captures: Vec::new(),
                     should_include_frames: false,
+                    proxy: None,
                     should_record_exchanges: false,
                 },
                 profile.clone(),

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::access::contract::Cost;
-use crate::reading::domain::ReadStep;
+use crate::reading::domain::{ReadStep, SiteRules};
 
 #[derive(Debug, Clone)]
 pub struct ReadSettings {
@@ -13,6 +13,8 @@ pub struct ReadSettings {
     pub browser_cost: Cost,
     pub program_cost: Cost,
     pub history_page_size: usize,
+    pub sites: SiteRules,
+    pub proxies: Vec<String>,
 }
 
 impl ReadSettings {
@@ -36,6 +38,8 @@ impl Default for ReadSettings {
             browser_cost: Cost::new(5),
             program_cost: Cost::new(5),
             history_page_size: 50,
+            sites: SiteRules::default(),
+            proxies: Vec::new(),
         }
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use crate::browsing::contract::{BrowserTrafficDto, BrowsingFacade};
 use crate::browsing::domain::{BrowserEngine, ProfileStore};
 use crate::browsing::infrastructure::{
     DisabledBrowserEngine, DiskProfileStore, LocalDestinationGuard, MemoryProfileStore,
-    PolicyForwardProxy,
+    PolicyForwardProxy, UpstreamProxy,
 };
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{Clock, DomainError, IdGenerator, Result, SystemClock, UuidV7IdGenerator};
@@ -28,7 +29,7 @@ use crate::reading::application::{
 };
 use crate::reading::domain::{
     BodyStore, DestinationPolicy, DocumentFetcher, HostResolver, PageRenderer,
-    ReadRecordRepository, SiteMetadataResolver,
+    ReadRecordRepository, SiteMetadataResolver, SiteRule, SiteRules,
 };
 use crate::reading::infrastructure::{
     DisabledPageRenderer, DiskBodyStore, EncodingDocumentDecoder, FeedDocumentDecoder,
@@ -49,7 +50,6 @@ use crate::scripting::infrastructure::{
 use crate::search::application::SearchWeb;
 use crate::search::domain::WebSearcher;
 use crate::search::infrastructure::{DisabledWebSearcher, SearxngWebSearcher};
-
 use crate::watching::application::{WatchingApplication, WatchingApplicationDeps};
 use crate::watching::domain::{ChangeNotifier, WatchRepository};
 use crate::watching::infrastructure::{
@@ -96,6 +96,8 @@ pub struct XplorySettings {
     pub scripting: Option<ScriptingSettings>,
     pub ntfy: Vec<NtfySettings>,
     pub webhooks: Vec<WebhookSettings>,
+    pub proxies: Vec<UpstreamProxy>,
+    pub sites: Vec<SiteRule>,
 }
 
 pub struct Xplory {
@@ -111,6 +113,8 @@ pub struct Xplory {
     #[cfg(feature = "postgres")]
     database: Option<PostgresDatabase>,
     proxy: Option<PolicyForwardProxy>,
+    _named_proxies: Vec<PolicyForwardProxy>,
+    proxies: Vec<String>,
 }
 
 struct Stores {
@@ -139,6 +143,8 @@ impl Default for XplorySettings {
             scripting: Some(ScriptingSettings::default()),
             ntfy: Vec::new(),
             webhooks: Vec::new(),
+            proxies: Vec::new(),
+            sites: Vec::new(),
         }
     }
 }
@@ -173,30 +179,65 @@ impl Xplory {
         let policy = Arc::new(settings.policy);
         let resolver: Arc<dyn HostResolver> = Arc::new(TokioHostResolver);
         let max_dns_answers = settings.fetch.max_dns_answers;
-        let fetcher: Arc<dyn DocumentFetcher> = Arc::new(ReqwestDocumentFetcher::new(
+        let sites = SiteRules::new(settings.sites);
+        let mut fetch = settings.fetch;
+        fetch.sites = sites.clone();
+        let admission = Arc::new(AdmitDestination::new(
             Arc::clone(&policy),
             Arc::clone(&resolver),
-            settings.fetch,
-        )?);
-        let admission = Arc::new(AdmitDestination::new(
-            policy,
-            resolver,
-            Arc::clone(&fetcher),
+            Arc::new(ReqwestDocumentFetcher::new(
+                Arc::clone(&policy),
+                Arc::clone(&resolver),
+                fetch.clone(),
+            )?),
             max_dns_answers,
         ));
         let guard = Arc::new(LocalDestinationGuard::new(admission));
+        let mut named_proxies = Vec::new();
+        for (index, upstream) in settings.proxies.iter().enumerate() {
+            let listen = proxy_listen(settings.browser.as_ref(), index + 1);
+            let proxy =
+                PolicyForwardProxy::start(listen, Arc::clone(&guard) as _, Some(upstream.clone()))
+                    .await?;
+            fetch
+                .proxies
+                .insert(upstream.name().to_owned(), proxy.local_address());
+            named_proxies.push(proxy);
+        }
+        let fetcher: Arc<dyn DocumentFetcher> =
+            Arc::new(ReqwestDocumentFetcher::new(policy, resolver, fetch)?);
+        let mut read_settings = settings.read;
+        read_settings.sites = sites;
+        let proxy_names: Vec<String> = settings
+            .proxies
+            .iter()
+            .map(|upstream| upstream.name().to_owned())
+            .collect();
+        read_settings.proxies.clone_from(&proxy_names);
 
         let (engine, proxy) = match &settings.browser {
             Some(browser) => {
                 let proxy =
-                    PolicyForwardProxy::start(browser.proxy_listen, Arc::clone(&guard) as _)
+                    PolicyForwardProxy::start(browser.proxy_listen, Arc::clone(&guard) as _, None)
                         .await?;
                 let address = browser
                     .proxy_address
                     .clone()
                     .unwrap_or_else(|| proxy.local_address().to_string());
+                let host = address
+                    .rsplit_once(':')
+                    .map_or(address.as_str(), |(host, _)| host);
+                let named_addresses = settings
+                    .proxies
+                    .iter()
+                    .zip(&named_proxies)
+                    .map(|(upstream, proxy)| {
+                        let port = proxy.local_address().port();
+                        (upstream.name().to_owned(), format!("http://{host}:{port}"))
+                    })
+                    .collect();
                 (
-                    browser_engine(browser, format!("http://{address}"))?,
+                    browser_engine(browser, format!("http://{address}"), &named_addresses)?,
                     Some(proxy),
                 )
             }
@@ -222,7 +263,7 @@ impl Xplory {
             Arc::new(DisabledPageRenderer)
         };
 
-        let session_cost = settings.read.browser_cost;
+        let session_cost = read_settings.browser_cost;
         let program_reader = Arc::new(LocalProgramReader::new());
         let reading = Arc::new(ReadingApplication::new(
             ReadPageDeps {
@@ -242,7 +283,7 @@ impl Xplory {
                 )),
                 ids: Arc::clone(&ids),
                 clock: Arc::clone(&clock),
-                settings: settings.read,
+                settings: read_settings,
             },
             settings.retention,
         ));
@@ -303,6 +344,8 @@ impl Xplory {
             #[cfg(feature = "postgres")]
             database: stores.database,
             proxy,
+            _named_proxies: named_proxies,
+            proxies: proxy_names,
         })
     }
 
@@ -334,6 +377,10 @@ impl Xplory {
         self.reading.expire_reads.execute().await?;
         self.browsing.close_idle_sessions.execute().await?;
         Ok(())
+    }
+
+    pub fn proxies(&self) -> &[String] {
+        &self.proxies
     }
 
     pub async fn check_watches(&self) -> Result<usize> {
@@ -395,6 +442,17 @@ impl Stores {
     }
 }
 
+fn proxy_listen(browser: Option<&BrowserSettings>, offset: usize) -> SocketAddr {
+    let Some(listen) = browser.map(|browser| browser.proxy_listen) else {
+        return SocketAddr::from(([127, 0, 0, 1], 0));
+    };
+    let port = match listen.port() {
+        0 => 0,
+        port => port.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX)),
+    };
+    SocketAddr::new(listen.ip(), port)
+}
+
 fn notifiers(
     ntfy: Vec<NtfySettings>,
     webhooks: Vec<WebhookSettings>,
@@ -422,12 +480,17 @@ fn site_resolvers(
 }
 
 #[cfg(feature = "browser")]
-fn browser_engine(settings: &BrowserSettings, proxy: String) -> Result<Arc<dyn BrowserEngine>> {
+fn browser_engine(
+    settings: &BrowserSettings,
+    proxy: String,
+    named_proxies: &HashMap<String, String>,
+) -> Result<Arc<dyn BrowserEngine>> {
     use crate::browsing::infrastructure::{CdpBrowserEngine, CdpSettings};
 
     Ok(Arc::new(CdpBrowserEngine::new(CdpSettings {
         endpoint: settings.endpoint.clone(),
         proxy: Some(proxy),
+        named_proxies: named_proxies.clone(),
         user_agent: settings.user_agent.clone(),
         connect_timeout: settings.connect_timeout,
         command_timeout: settings.command_timeout,
@@ -435,7 +498,11 @@ fn browser_engine(settings: &BrowserSettings, proxy: String) -> Result<Arc<dyn B
 }
 
 #[cfg(not(feature = "browser"))]
-fn browser_engine(_settings: &BrowserSettings, _proxy: String) -> Result<Arc<dyn BrowserEngine>> {
+fn browser_engine(
+    _settings: &BrowserSettings,
+    _proxy: String,
+    _named_proxies: &HashMap<String, String>,
+) -> Result<Arc<dyn BrowserEngine>> {
     Err(DomainError::unavailable(
         "this build has no browser support",
     ))

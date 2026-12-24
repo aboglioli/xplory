@@ -59,6 +59,7 @@ pub struct PageOptions {
     pub blocked: Vec<BlockedResource>,
     pub captures: Vec<String>,
     pub should_include_frames: bool,
+    pub proxy: Option<String>,
     pub should_record_exchanges: bool,
 }
 

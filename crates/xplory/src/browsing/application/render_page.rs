@@ -82,6 +82,7 @@ impl RenderPage {
                     blocked: command.blocked.clone(),
                     captures: command.captures.clone(),
                     should_include_frames: command.should_include_frames,
+                    proxy: command.proxy.clone(),
                     should_record_exchanges: command.should_record_network,
                 },
                 profile,

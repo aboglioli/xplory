@@ -8,6 +8,9 @@ use figment::providers::{Env, Format, Toml};
 use serde::Deserialize;
 use xplory::access::contract::Cost;
 use xplory::browsing::application::BrowsingSettings;
+use xplory::browsing::infrastructure::UpstreamProxy;
+use xplory::kernel::DomainError;
+use xplory::reading::domain::SiteRule;
 use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
 use xplory::scripting::application::ScriptingSettings;
 use xplory::watching::domain::DestinationName;
@@ -30,6 +33,8 @@ pub(crate) struct Config {
     pub(crate) browser: Option<BrowserConfig>,
     pub(crate) scripting: ScriptingConfig,
     pub(crate) notices: NoticesConfig,
+    pub(crate) proxies: Vec<ProxyConfig>,
+    pub(crate) sites: Vec<SiteConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -171,6 +176,40 @@ pub(crate) struct WebhookConfig {
     pub(crate) secret_env: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProxyConfig {
+    pub(crate) name: String,
+    pub(crate) url_env: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SiteConfig {
+    pub(crate) host: String,
+    pub(crate) pause_ms: Option<u64>,
+    pub(crate) concurrency: Option<usize>,
+    pub(crate) proxy: Option<String>,
+    pub(crate) via: Option<String>,
+}
+
+impl SiteConfig {
+    fn rule(&self) -> Result<SiteRule, String> {
+        let fail = |error: DomainError| format!("sites: {}: {error}", self.host);
+        let mut rule = SiteRule::new(&self.host).map_err(fail)?;
+        rule.pause = self.pause_ms.map(Duration::from_millis);
+        rule.concurrency = self.concurrency;
+        rule.proxy.clone_from(&self.proxy);
+        rule.via = self
+            .via
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(fail)?;
+        Ok(rule)
+    }
+}
+
 impl NoticesConfig {
     fn destinations(&self) -> Result<(Vec<NtfySettings>, Vec<WebhookSettings>), String> {
         let mut names = HashSet::new();
@@ -305,6 +344,42 @@ impl Config {
         } else {
             None
         };
+        let proxies = self
+            .proxies
+            .iter()
+            .map(|proxy| {
+                let address = std::env::var(&proxy.url_env).map_err(|_| {
+                    format!(
+                        "proxies: the environment variable {} is not set",
+                        proxy.url_env
+                    )
+                })?;
+                UpstreamProxy::new(&proxy.name, &address).map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let sites = self
+            .sites
+            .iter()
+            .map(SiteConfig::rule)
+            .collect::<Result<Vec<_>, String>>()?;
+        for (index, proxy) in self.proxies.iter().enumerate() {
+            if self.proxies[..index]
+                .iter()
+                .any(|other| other.name == proxy.name)
+            {
+                return Err(format!("proxies: {} is declared twice", proxy.name));
+            }
+        }
+        for site in &self.sites {
+            if let Some(name) = &site.proxy
+                && !self.proxies.iter().any(|proxy| proxy.name == *name)
+            {
+                return Err(format!(
+                    "sites: {} names an unknown proxy {name}",
+                    site.host
+                ));
+            }
+        }
         let (ntfy, webhooks) = self.notices.destinations()?;
         Ok(XplorySettings {
             database: self.database.as_ref().map(|database| DatabaseSettings {
@@ -331,6 +406,8 @@ impl Config {
             scripting,
             ntfy,
             webhooks,
+            proxies,
+            sites,
         })
     }
 
@@ -502,6 +579,11 @@ mod tests {
         assert!(parse("[fetch]\nallowed_ports = []\n").is_err());
         assert!(parse("[fetch]\nallow_private = [\"10.0.0.0/99\"]\n").is_err());
         assert!(parse("[fetch]\ntimeout_ms = 0\n").is_err());
+        let site = "[[sites]]\nhost = \"example.com\"\npause_ms = 2000\nvia = \"browser\"\n";
+        assert_eq!(parse(site).unwrap().sites.len(), 1);
+        assert!(parse(&format!("{site}proxy = \"nowhere\"\n")).is_err());
+        assert!(parse("[[sites]]\nhost = \"example.com\"\nvia = \"carrier pigeon\"\n").is_err());
+        assert!(parse("[[proxies]]\nname = \"eu\"\nurl_env = \"XPLORY_TEST_UNSET\"\n").is_err());
         let ntfy = "[[notices.ntfy]]\nname = \"phone\"\ntopic = \"alerts\"\n";
         assert_eq!(parse(ntfy).unwrap().ntfy[0].server, "https://ntfy.sh");
         assert!(parse(&ntfy.repeat(2)).is_err());

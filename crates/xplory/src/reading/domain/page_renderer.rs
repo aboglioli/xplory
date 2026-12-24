@@ -27,6 +27,7 @@ pub struct RenderRequest {
     pub actions: Vec<PageAction>,
     pub viewport: Viewport,
     pub profile: Option<String>,
+    pub proxy: Option<String>,
     pub blocked: Vec<BlockedResource>,
     pub captures: Vec<String>,
     pub should_include_frames: bool,

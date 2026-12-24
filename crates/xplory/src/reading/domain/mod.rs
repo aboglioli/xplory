@@ -15,6 +15,7 @@ mod read_record;
 mod request_fingerprinter;
 mod requested_parts;
 mod site_metadata_resolver;
+mod site_rules;
 
 pub use body_store::{BodyDigest, BodyStore};
 pub use crawl_frontier::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
@@ -45,3 +46,4 @@ pub use read_record::{
 pub use request_fingerprinter::RequestFingerprinter;
 pub use requested_parts::{ALL_PARTS, Part, RequestedParts};
 pub use site_metadata_resolver::SiteMetadataResolver;
+pub use site_rules::{SiteRule, SiteRules};

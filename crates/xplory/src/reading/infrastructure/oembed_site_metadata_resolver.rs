@@ -109,6 +109,7 @@ impl SiteMetadataResolver for OembedSiteMetadataResolver {
                 timeout: Some(TIMEOUT),
                 max_bytes: Some(MAX_ANSWER_BYTES),
                 robots: RobotsRule::Ignore,
+                proxy: None,
             })
             .await?;
         if !(200..300).contains(&answer.status) {

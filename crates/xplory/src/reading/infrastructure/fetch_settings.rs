@@ -1,4 +1,8 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::time::Duration;
+
+use crate::reading::domain::SiteRules;
 
 #[derive(Debug, Clone)]
 pub struct FetchSettings {
@@ -16,6 +20,8 @@ pub struct FetchSettings {
     pub per_host_concurrency: usize,
     pub per_host_pause: Duration,
     pub robots_cache_time: Duration,
+    pub sites: SiteRules,
+    pub proxies: HashMap<String, SocketAddr>,
 }
 
 impl Default for FetchSettings {
@@ -38,6 +44,8 @@ impl Default for FetchSettings {
             per_host_concurrency: 2,
             per_host_pause: Duration::from_millis(500),
             robots_cache_time: Duration::from_secs(3600),
+            sites: SiteRules::default(),
+            proxies: HashMap::new(),
         }
     }
 }

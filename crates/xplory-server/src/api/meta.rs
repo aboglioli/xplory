@@ -48,6 +48,8 @@ pub(crate) struct CapabilitiesDto {
     ways: Vec<ReadWayDto>,
     /// Destinations a watch may name in `notify`.
     notify: Vec<String>,
+    /// Proxies a read may name in `request.proxy`.
+    proxies: Vec<String>,
 }
 
 #[derive(OpenApi)]
@@ -137,6 +139,7 @@ pub(crate) async fn capabilities(
             .collect(),
         ways: state.xplory.reading.describe_ways.execute(),
         notify: state.xplory.watching.notices.destinations(),
+        proxies: state.xplory.proxies().to_vec(),
     })
 }
 

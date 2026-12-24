@@ -276,6 +276,7 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         blocked: Vec::new(),
         captures: Vec::new(),
         should_include_frames: false,
+        proxy: None,
     }
 }
 

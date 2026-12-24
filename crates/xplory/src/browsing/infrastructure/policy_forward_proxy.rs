@@ -13,6 +13,8 @@ use crate::browsing::contract::BrowserTrafficDto;
 use crate::browsing::domain::{BrowseFailure, BrowseFailureKind, DestinationGuard};
 use crate::kernel::{DomainError, Result};
 
+use super::upstream_proxy::UpstreamProxy;
+
 const MAX_HEAD_BYTES: usize = 64 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,7 +57,11 @@ struct Target {
 }
 
 impl PolicyForwardProxy {
-    pub async fn start(listen: SocketAddr, guard: Arc<dyn DestinationGuard>) -> Result<Self> {
+    pub async fn start(
+        listen: SocketAddr,
+        guard: Arc<dyn DestinationGuard>,
+        upstream: Option<UpstreamProxy>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind(listen).await.map_err(|error| {
             DomainError::unavailable(format!(
                 "the browser proxy could not listen on {listen}: {error}"
@@ -73,9 +79,10 @@ impl PolicyForwardProxy {
                 };
                 let guard = Arc::clone(&guard);
                 let traffic = Arc::clone(&recorded);
+                let upstream = upstream.clone();
                 tokio::spawn(async move {
                     let started = Instant::now();
-                    let passage = serve(client, guard).await;
+                    let passage = serve(client, guard, upstream).await;
                     traffic.record(&passage, started.elapsed());
                 });
             }
@@ -150,7 +157,11 @@ impl Passage {
     }
 }
 
-async fn serve(mut client: TcpStream, guard: Arc<dyn DestinationGuard>) -> Passage {
+async fn serve(
+    mut client: TcpStream,
+    guard: Arc<dyn DestinationGuard>,
+    upstream: Option<UpstreamProxy>,
+) -> Passage {
     let Ok(Ok((head, rest))) = timeout(HEAD_TIMEOUT, read_start(&mut client)).await else {
         let _ = refuse(
             &mut client,
@@ -178,7 +189,11 @@ async fn serve(mut client: TcpStream, guard: Arc<dyn DestinationGuard>) -> Passa
             return Passage::ended(Some(&target), "refused");
         }
     };
-    let Some(mut origin) = connect(&addresses, target.port).await else {
+    let connected = match &upstream {
+        Some(upstream) => upstream.tunnel(&target.host, target.port).await,
+        None => connect(&addresses, target.port).await,
+    };
+    let Some(mut origin) = connected else {
         let _ = refuse(
             &mut client,
             502,
@@ -379,6 +394,7 @@ mod tests {
         let proxy = PolicyForwardProxy::start(
             "127.0.0.1:0".parse().unwrap(),
             Arc::new(NamedOriginGuard { origin_port }),
+            None,
         )
         .await
         .unwrap();
@@ -410,6 +426,38 @@ mod tests {
             "{answer}"
         );
         assert!(answer.contains("names=accept,connection,host"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn an_upstream_proxy_carries_what_the_policy_admits_and_nothing_else() {
+        let (inner, port) = start().await;
+        let upstream =
+            UpstreamProxy::new("eu", &format!("http://me:secret@{}", inner.local_address()))
+                .unwrap();
+        let outer = PolicyForwardProxy::start(
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(NamedOriginGuard { origin_port: port }),
+            Some(upstream),
+        )
+        .await
+        .unwrap();
+        let ask = |host: &str| {
+            format!("GET http://{host}:{port}/page HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n")
+        };
+        let answer = exchange(&outer, ask("site.test")).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(
+            exchange(&outer, ask("private.test"))
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+        let recorded = async {
+            while inner.traffic().forwarded == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), recorded).await.unwrap();
+        assert_eq!((inner.traffic().forwarded, inner.traffic().refused), (1, 0));
     }
 
     #[tokio::test]

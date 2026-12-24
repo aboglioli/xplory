@@ -210,6 +210,7 @@ const STATUS_SCRIPT: &str = "() => { const entry = performance.getEntriesByType(
 pub struct CdpSettings {
     pub endpoint: String,
     pub proxy: Option<String>,
+    pub named_proxies: HashMap<String, String>,
     pub user_agent: Option<String>,
     pub connect_timeout: Duration,
     pub command_timeout: Duration,
@@ -306,7 +307,13 @@ impl BrowserEngine for CdpBrowserEngine {
     async fn open(&self, options: &PageOptions) -> BrowseResult<Box<dyn BrowserPage>> {
         let connection = self.connection().await?;
         let mut context_params = CreateBrowserContextParams::builder().dispose_on_detach(true);
-        if let Some(proxy) = &self.settings.proxy {
+        let proxy = match &options.proxy {
+            Some(name) => Some(self.settings.named_proxies.get(name).ok_or_else(|| {
+                unavailable(format!("the browser has no way to the proxy {name}"))
+            })?),
+            None => self.settings.proxy.as_ref(),
+        };
+        if let Some(proxy) = proxy {
             context_params = context_params
                 .proxy_server(proxy.clone())
                 .proxy_bypass_list("<-loopback>");

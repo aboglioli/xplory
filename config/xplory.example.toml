@@ -87,6 +87,21 @@ max_output_kb = 1024
 max_log_lines = 200
 max_concurrent_runs = 4
 
+# Proxies a read may leave through, by name: "request": { "proxy": "eu" }. url_env holds the name of the variable
+# with the address, http://user:password@host:port. The destination policy still applies. With a browser, each one
+# listens on the port after browser.proxy_listen, in this order.
+# [[proxies]]
+# name = "eu"
+# url_env = "XPLORY_PROXY_EU"
+
+# How to treat a site and its subdomains. Everything but the host is optional; the closest host wins.
+# [[sites]]
+# host = "slow.example"
+# pause_ms = 3000
+# concurrency = 1
+# proxy = "eu"
+# via = "browser"
+
 # Where watches send their notices. A watch names them in "notify". Secrets stay in the environment:
 # token_env and secret_env hold the name of the variable, never the value.
 # [[notices.ntfy]]

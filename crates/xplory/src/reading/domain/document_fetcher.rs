@@ -54,6 +54,7 @@ pub struct DocumentRequest {
     pub timeout: Option<Duration>,
     pub max_bytes: Option<u64>,
     pub robots: RobotsRule,
+    pub proxy: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +169,7 @@ impl DocumentRequest {
             timeout: None,
             max_bytes: None,
             robots: RobotsRule::Obey,
+            proxy: None,
         }
     }
 

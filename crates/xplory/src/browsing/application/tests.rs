@@ -135,6 +135,7 @@ fn render(url: &str) -> RenderPageCommand {
         blocked: Vec::new(),
         captures: Vec::new(),
         should_include_frames: false,
+        proxy: None,
         viewport: Viewport::DESKTOP,
         profile: None,
         should_obey_robots: true,

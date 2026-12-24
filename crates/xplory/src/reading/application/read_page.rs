@@ -59,6 +59,7 @@ pub struct ReadPageCommand {
     pub blocked: Vec<BlockedResource>,
     pub captures: Vec<String>,
     pub should_include_frames: bool,
+    pub proxy: Option<String>,
 }
 
 const MAX_CAPTURES: usize = 10;
@@ -115,6 +116,8 @@ pub struct RequestOptions {
     /// Read the page even when the site's robots.txt forbids it. Needs the `ignore_robots`
     /// capability, and matters only on a server that obeys robots.txt.
     pub ignore_robots: bool,
+    /// Leave through one of the proxies of this server, by name; `GET /v1/capabilities` lists them.
+    pub proxy: Option<String>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -260,6 +263,7 @@ impl ReadPageRequest {
             blocked: page.block,
             captures: page.capture,
             should_include_frames: page.include_frames,
+            proxy: self.request.proxy,
         }
     }
 }
@@ -373,6 +377,7 @@ struct ParsedRead {
     blocked: Vec<BlockedResource>,
     captures: Vec<String>,
     should_include_frames: bool,
+    proxy: Option<String>,
 }
 
 struct Progress {
@@ -443,6 +448,7 @@ impl ParsedRead {
             "block": self.blocked.iter().map(BlockedResource::as_str).collect::<Vec<_>>(),
             "capture": self.captures,
             "frames": self.should_include_frames,
+            "proxy": self.proxy,
         })
         .to_string()
     }
@@ -573,6 +579,29 @@ impl ReadPage {
             || command.exclude.is_some()
             || command.should_keep_main_content_only;
         let needs = ReadNeeds::new(parts.clone(), needs_a_page, selects_content);
+        let site = self.deps.settings.sites.for_host(address.host());
+        let proxy = command
+            .proxy
+            .or_else(|| site.and_then(|site| site.proxy.clone()));
+        if let Some(name) = &proxy
+            && !self.deps.settings.proxies.contains(name)
+        {
+            return Err(DomainError::validation(
+                "request.proxy",
+                format!("this server has no proxy named {name}"),
+            ));
+        }
+        let via = match site.and_then(|site| site.via.clone()) {
+            Some(preferred)
+                if via == ReadVia::Auto
+                    && (preferred != ReadVia::Browser || caller.can(Capability::Render))
+                    && ReadPlan::new(&preferred, &needs, self.deps.renderer.can_render())
+                        .is_ok() =>
+            {
+                preferred
+            }
+            _ => via,
+        };
         if via == ReadVia::Browser || parts.needs_browser() || needs_a_page {
             caller.require(Capability::Render)?;
         }
@@ -651,6 +680,7 @@ impl ReadPage {
             blocked: command.blocked,
             captures: command.captures,
             should_include_frames: command.should_include_frames,
+            proxy,
             caller,
         })
     }
@@ -907,6 +937,7 @@ impl ReadPage {
                 timeout: read.timeout,
                 max_bytes: read.max_bytes,
                 robots: read.robots,
+                proxy: read.proxy.clone(),
             })
             .await?;
         if !fetched.is_success() {
@@ -947,6 +978,7 @@ impl ReadPage {
                 blocked: read.blocked.clone(),
                 captures: read.captures.clone(),
                 should_include_frames: read.should_include_frames,
+                proxy: read.proxy.clone(),
                 should_obey_robots: read.robots == RobotsRule::Obey,
                 should_capture_screenshot: read.parts.contains(Part::Screenshot),
                 should_capture_full_page: read.should_capture_full_page,

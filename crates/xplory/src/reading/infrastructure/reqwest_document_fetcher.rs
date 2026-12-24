@@ -9,7 +9,7 @@ use reqwest::header::{
     ACCEPT, AUTHORIZATION, COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, USER_AGENT,
 };
 use reqwest::redirect::Policy;
-use reqwest::{Client, Response};
+use reqwest::{Client, Proxy, Response};
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
@@ -24,12 +24,14 @@ use super::host_pacer::HostPacer;
 use super::reqwest_policy_resolver::ReqwestPolicyResolver;
 use super::robots_rules::RobotsRules;
 
+const REFUSAL_HEADER: &str = "x-xplory-refusal";
 const MAX_CACHED_ROBOTS: usize = 10_000;
 const DEFAULT_ACCEPT: &str = "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8";
 const HEAD_END_MARKERS: [&[u8]; 2] = [b"</head", b"<body"];
 
 pub struct ReqwestDocumentFetcher {
     client: Client,
+    client_by_proxy: HashMap<String, Client>,
     policy: Arc<DestinationPolicy>,
     settings: FetchSettings,
     pacer: HostPacer,
@@ -71,10 +73,37 @@ impl ReqwestDocumentFetcher {
             .map_err(|error| {
                 DomainError::unavailable(format!("the fetch client could not be built: {error}"))
             })?;
+        let client_by_proxy = settings
+            .proxies
+            .iter()
+            .map(|(name, address)| {
+                let client = Proxy::all(format!("http://{address}"))
+                    .and_then(|proxy| {
+                        Client::builder()
+                            .redirect(Policy::none())
+                            .referer(false)
+                            .proxy(proxy)
+                            .connect_timeout(settings.connect_timeout)
+                            .read_timeout(settings.read_timeout)
+                            .build()
+                    })
+                    .map_err(|error| {
+                        DomainError::unavailable(format!(
+                            "the client of the proxy {name} could not be built: {error}"
+                        ))
+                    })?;
+                Ok((name.clone(), client))
+            })
+            .collect::<Result<_>>()?;
         Ok(Self {
             client,
+            client_by_proxy,
             policy,
-            pacer: HostPacer::new(settings.per_host_concurrency, settings.per_host_pause),
+            pacer: HostPacer::new(
+                settings.per_host_concurrency,
+                settings.per_host_pause,
+                settings.sites.clone(),
+            ),
             settings,
             robots_by_origin: Mutex::new(HashMap::new()),
         })
@@ -125,13 +154,32 @@ impl ReqwestDocumentFetcher {
             }
             let should_send_credentials = current.origin() == request.address.origin();
             let _permit = self.pacer.enter(current.host()).await;
-            let response = self
-                .client
+            let client = match &request.proxy {
+                Some(name) => self.client_by_proxy.get(name).ok_or_else(|| {
+                    ReadFailure::new(
+                        FailureCode::Unreachable,
+                        format!("this server has no proxy named {name}"),
+                    )
+                })?,
+                None => &self.client,
+            };
+            let response = client
                 .get(current.as_str())
                 .headers(self.request_headers(request, should_send_credentials)?)
                 .send()
                 .await
                 .map_err(|error| failure_from(&error, &current))?;
+            if request.proxy.is_some() && response.headers().contains_key(REFUSAL_HEADER) {
+                let is_blocked = response.status().as_u16() == 403;
+                return Err(ReadFailure::new(
+                    if is_blocked {
+                        FailureCode::BlockedAddress
+                    } else {
+                        FailureCode::Unreachable
+                    },
+                    format!("{} could not be reached through the proxy", current.host()),
+                ));
+            }
             let Some(location) = redirect_target(&response) else {
                 return Ok(Hops {
                     response,

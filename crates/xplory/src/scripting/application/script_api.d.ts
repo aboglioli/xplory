@@ -36,6 +36,8 @@ interface ReadOptions {
     cookies?: Record<string, string>;
     timeout_ms?: number;
     ignore_robots?: boolean;
+    /** A proxy of the server, by name. */
+    proxy?: string;
   };
   /** A live page. Its presence, even empty, means the read uses the browser. */
   page?: {

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -169,6 +170,7 @@ async fn stage() -> Stage {
     let proxy = PolicyForwardProxy::start(
         "0.0.0.0:0".parse().unwrap(),
         Arc::new(TestSiteGuard { origin_port }),
+        None,
     )
     .await
     .unwrap();
@@ -185,6 +187,7 @@ async fn stage() -> Stage {
             "http://host.containers.internal:{}",
             proxy.local_address().port()
         )),
+        named_proxies: HashMap::new(),
         user_agent: Some("xplory-test/1.0".to_owned()),
         connect_timeout: Duration::from_secs(20),
         command_timeout: Duration::from_secs(20),
@@ -226,6 +229,7 @@ fn options(
         blocked: Vec::new(),
         captures: Vec::new(),
         should_include_frames: false,
+        proxy: None,
         should_record_exchanges,
     }
 }
