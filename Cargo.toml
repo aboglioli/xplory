@@ -36,7 +36,11 @@ scraper = "0.29"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "json", "uuid", "chrono", "macros", "migrate"] }
 tokio = { version = "1", features = ["full"] }
+opentelemetry = "0.33.1"
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
+opentelemetry_sdk = "0.33.1"
 tracing = "0.1"
+tracing-opentelemetry = "0.34.0"
 uuid = { version = "1", features = ["v7", "serde"] }
 
 psl = "2"

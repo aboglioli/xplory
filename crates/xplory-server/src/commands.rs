@@ -4,7 +4,6 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::{MissedTickBehavior, interval};
-use tracing_subscriber::EnvFilter;
 use xplory::Xplory;
 use xplory::access::application::{IssueKeyCommand, RevokeKeyCommand};
 use xplory::access::contract::{Caller, Capability, Cost};
@@ -12,7 +11,8 @@ use xplory::browsing::application::ImportProfileCommand;
 use xplory::postgres::PostgresDatabase;
 
 use crate::api::{ApiState, IdempotentAnswers, Metrics, router};
-use crate::config::{Config, LogFormat};
+use crate::config::Config;
+use crate::telemetry::Telemetry;
 use crate::{Command, KeyCommand, ProfileCommand};
 
 const OPERATOR: &str = "operator";
@@ -29,7 +29,7 @@ pub(crate) async fn run(command: Command, config: Config) -> Result<(), String> 
 }
 
 async fn serve(config: Config) -> Result<(), String> {
-    start_logging(config.server.log_format);
+    let telemetry = Telemetry::start(&config.server)?;
     let settings = config.settings()?;
     let xplory = Arc::new(
         Xplory::start(settings)
@@ -41,7 +41,7 @@ async fn serve(config: Config) -> Result<(), String> {
         is_auth_required: config.auth.required,
         request_timeout: config.request_timeout(),
         session_cost: Cost::new(config.costs.browser),
-        metrics: Arc::new(Metrics::default()),
+        metrics: Metrics::exported(),
         idempotent: Arc::new(IdempotentAnswers::new(config.server.max_body_bytes)),
     };
     let listener = TcpListener::bind(config.server.listen)
@@ -63,13 +63,21 @@ async fn serve(config: Config) -> Result<(), String> {
         Duration::from_secs(config.server.maintenance_minutes.max(1) * 60),
     ));
     let watches = tokio::spawn(check_watches(Arc::clone(&xplory)));
-    let served = axum::serve(listener, router(state, config.server.max_body_bytes))
-        .with_graceful_shutdown(stop_signal())
-        .await;
+    let served = axum::serve(
+        listener,
+        router(
+            state,
+            config.server.max_body_bytes,
+            config.server.web_interface,
+        ),
+    )
+    .with_graceful_shutdown(stop_signal())
+    .await;
     maintenance.abort();
     watches.abort();
     xplory.stop().await;
     tracing::info!("stopped");
+    telemetry.finish().await;
     served.map_err(|error| format!("the server failed: {error}"))
 }
 
@@ -106,15 +114,6 @@ async fn stop_signal() {
         _ = terminate.recv() => {}
         _ = interrupt.recv() => {}
     }
-}
-
-fn start_logging(format: LogFormat) {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
-    let _ = match format {
-        LogFormat::Json => builder.json().try_init(),
-        LogFormat::Text => builder.try_init(),
-    };
 }
 
 async fn migrate(config: &Config, is_status_only: bool) -> Result<(), String> {

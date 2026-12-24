@@ -64,6 +64,11 @@ impl Server {
             .route("/docs/install", get(move || async move {
                 guide("Install", r#"<a href="/docs/">Start</a> <a href="/docs/missing">Gone</a>"#)
             }))
+            .route("/list/1", get(|| async { Html(r#"<title>One</title><p class=item>a</p><a href="/nova">x</a><a rel=next href="2">Next</a>"#) }))
+            .route("/list/2", get(|| async { Html(r#"<title>Two</title><p class=item>b</p><a rel=prev href="1">Back</a>"#) }))
+            .route("/logo", get(|| async {
+                ([("content-type", "image/png"), ("content-disposition", "attachment; filename=\"logo.png\"")], vec![137_u8, 80, 78, 71])
+            }))
             .route("/docs/use", get(move || async move { guide("Use", "") }))
             .route("/price", get(move || async move {
                 Html(format!("<html><head><title>Nova</title></head><body><b class=price>US$ {}.50</b></body></html>", shown.load(Ordering::SeqCst)))
@@ -101,7 +106,7 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
-            axum::serve(listener, router(state, 64 * 1024))
+            axum::serve(listener, router(state, 64 * 1024, true))
                 .await
                 .unwrap()
         });
@@ -1379,6 +1384,30 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
     assert_eq!(short["pages"].as_array().unwrap().len(), 1);
     assert_eq!(short["unread_links"], 3);
 
+    let (_, listed) = server
+        .post(
+            "/v1/crawl",
+            &key,
+            json!({
+                "url": format!("{}/list/1", server.site),
+                "follow": { "next": "a[rel=next]" },
+                "read": { "select": { "extract": { "items": { "selector": ".item", "all": true } } } }
+            }),
+        )
+        .await;
+    let pages: Vec<&Value> = listed["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|page| &page["content"]["fields"])
+        .collect();
+    assert_eq!(
+        pages,
+        [&json!({ "items": ["a"] }), &json!({ "items": ["b"] })],
+        "{listed}"
+    );
+    assert_eq!(listed["stopped"], "finished");
+
     let (status, refused) = server
         .post(
             "/v1/crawl",
@@ -1463,4 +1492,54 @@ async fn a_watched_price_is_checked_told_once_and_forgotten_when_removed() {
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
     let (_, left) = server.get("/v1/watches", &key).await;
     assert_eq!(left["items"], json!([]));
+}
+
+#[tokio::test]
+async fn a_file_is_kept_as_it_came_and_served_only_as_a_download() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read"], 60, 0).await;
+    let (_, read) = server
+        .post(
+            "/v1/read",
+            &key,
+            json!({ "url": format!("{}/logo", server.site), "want": ["file"] }),
+        )
+        .await;
+    assert_eq!(read["ok"], true, "{read}");
+    let id = read["id"].as_str().unwrap();
+    let path = format!("/v1/reads/{id}/file");
+    assert_eq!(
+        read["content"],
+        json!({ "file": { "name": "logo.png", "media_type": "image/png", "bytes": 4, "url": path } })
+    );
+    let file = server.call(Method::GET, &path, Some(&key), None).await;
+    assert_eq!(file.status(), StatusCode::OK);
+    assert_eq!(
+        file.headers()["content-disposition"],
+        "attachment; filename=\"logo.png\""
+    );
+    assert_eq!(file.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(file.bytes().await.unwrap()[..], [137, 80, 78, 71]);
+
+    let other = server.key(&["read"], 60, 0).await;
+    let (status, _) = server.get(&path, &other).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_web_interface_is_served_without_a_key_and_locked_to_its_own_files() {
+    let server = Server::start(true).await;
+    for (path, kind) in [
+        ("/", "text/html"),
+        ("/web/app.js", "text/javascript"),
+        ("/web/style.css", "text/css"),
+    ] {
+        let answer = server.call(Method::GET, path, None, None).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{path}");
+        let header = |name: &str| answer.headers()[name].to_str().unwrap().to_owned();
+        assert!(header("content-type").starts_with(kind));
+        assert!(header("content-security-policy").starts_with("default-src 'none'"));
+    }
+    let missing = server.call(Method::GET, "/web/key", None, None).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }

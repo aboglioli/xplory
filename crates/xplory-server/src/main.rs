@@ -1,6 +1,7 @@
 mod api;
 mod commands;
 mod config;
+mod telemetry;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

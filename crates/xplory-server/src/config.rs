@@ -45,6 +45,8 @@ pub(crate) struct ServerConfig {
     pub(crate) max_body_bytes: usize,
     pub(crate) log_format: LogFormat,
     pub(crate) maintenance_minutes: u64,
+    pub(crate) web_interface: bool,
+    pub(crate) otlp_endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -424,6 +426,8 @@ impl Default for ServerConfig {
             max_body_bytes: 2 * 1024 * 1024,
             log_format: LogFormat::Json,
             maintenance_minutes: 10,
+            web_interface: true,
+            otlp_endpoint: None,
         }
     }
 }

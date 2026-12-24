@@ -11,6 +11,11 @@ max_body_bytes = 2097152
 log_format = "json"
 # How often expired reads and idle browser sessions are removed.
 maintenance_minutes = 10
+# A page at / to try the API from a browser. It asks for a key and holds no data of its own.
+web_interface = true
+# Send traces and metrics to an OpenTelemetry collector over OTLP/HTTP. Headers it needs come from the
+# environment variable OTEL_EXPORTER_OTLP_HEADERS.
+# otlp_endpoint = "http://127.0.0.1:4318"
 
 [auth]
 # When false every request is trusted with every capability. Only for a
