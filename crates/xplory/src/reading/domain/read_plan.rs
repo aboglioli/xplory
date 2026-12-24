@@ -7,6 +7,7 @@ use super::page::ExtractedParts;
 use super::requested_parts::{Part, RequestedParts};
 
 const MIN_READABLE_TEXT: usize = 200;
+const MIN_SHORT_PAGE_TEXT: usize = 80;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ReadVia {
@@ -264,7 +265,9 @@ pub fn is_sufficient(parts: &RequestedParts, extracted: &ExtractedParts) -> bool
         .any(|part| parts.contains(part));
     if wants_content
         && (signals.asks_for_scripting
-            || (signals.text_length < MIN_READABLE_TEXT && signals.script_count > 0))
+            || (signals.script_count > 0
+                && (signals.text_length < MIN_SHORT_PAGE_TEXT
+                    || (signals.text_length < MIN_READABLE_TEXT && signals.has_empty_container))))
     {
         return false;
     }
@@ -394,7 +397,7 @@ mod tests {
             signals: PageSignals {
                 text_length: 20,
                 script_count: 3,
-                asks_for_scripting: false,
+                ..PageSignals::default()
             },
             ..ExtractedParts::default()
         };
@@ -403,11 +406,26 @@ mod tests {
             signals: PageSignals {
                 text_length: 5000,
                 script_count: 3,
-                asks_for_scripting: false,
+                ..PageSignals::default()
             },
             ..ExtractedParts::default()
         };
         assert!(is_sufficient(&parts(&[Part::Markdown]), &article));
+    }
+
+    #[test]
+    fn a_short_page_is_enough_unless_a_script_still_has_to_fill_it() {
+        let short = |has_empty_container| ExtractedParts {
+            signals: PageSignals {
+                text_length: 150,
+                script_count: 1,
+                has_empty_container,
+                ..PageSignals::default()
+            },
+            ..ExtractedParts::default()
+        };
+        assert!(is_sufficient(&parts(&[Part::Markdown]), &short(false)));
+        assert!(!is_sufficient(&parts(&[Part::Markdown]), &short(true)));
     }
 
     #[test]

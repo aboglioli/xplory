@@ -215,6 +215,12 @@ fn signals(html: &Html) -> PageSignals {
         text_length: text.chars().count(),
         script_count: html.select(&fixed_selector("script")).count(),
         asks_for_scripting,
+        has_empty_container: html
+            .select(&fixed_selector("body > div, body > main, body > section"))
+            .any(|element| {
+                element.child_elements().next().is_none()
+                    && element.text().all(|text| text.trim().is_empty())
+            }),
     }
 }
 
@@ -972,10 +978,12 @@ mod tests {
         assert_eq!(signals.script_count, 2);
         assert_eq!(signals.text_length, 0);
         assert!(signals.asks_for_scripting);
+        assert!(signals.has_empty_container);
         let full = extract(PAGE, &[Part::Text], ContentSelection::default(), None)
             .await
             .signals;
         assert!(!full.asks_for_scripting);
+        assert!(!full.has_empty_container);
         assert!(full.text_length > 100);
     }
 
