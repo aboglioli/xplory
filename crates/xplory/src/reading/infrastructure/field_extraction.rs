@@ -34,6 +34,7 @@ pub(super) struct FieldScope<'s> {
 
 #[derive(Default)]
 struct Findings {
+    is_optional: bool,
     is_not_markup: bool,
     has_value: bool,
     has_unread_number: bool,
@@ -59,7 +60,7 @@ impl<'a> FieldExtraction<'a> {
         let mut object = Map::new();
         for (name, rule) in rules.iter() {
             let path = format!("{path}.{name}");
-            self.found.entry(path.clone()).or_default();
+            self.findings(&path).is_optional = rule.is_optional();
             let value = self.field(scope, rule, &path);
             object.insert(name.to_owned(), value);
         }
@@ -240,7 +241,7 @@ impl<'a> FieldExtraction<'a> {
                 [
                     (findings.is_not_markup, SelectionGap::NotMarkup),
                     (
-                        !findings.has_value && !findings.is_not_markup,
+                        !findings.has_value && !findings.is_not_markup && !findings.is_optional,
                         SelectionGap::NoMatch,
                     ),
                     (findings.has_unread_number, SelectionGap::NotANumber),

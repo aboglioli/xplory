@@ -34,7 +34,8 @@ interface ReadOptions {
   want?: Part[];
   /** `auto` uses the cheapest way that can do everything asked. A way that cannot is refused, never ignored. */
   via?: 'auto' | 'partial' | 'fetch' | 'browser' | `program:${string}`;
-  /** How the site is asked. Works on every way; headers go only to the site asked for. */
+  /** How the site is asked. Works on every way. Headers and cookies go only to the origin asked for; `accept`,
+   * `accept-language` and `user-agent` also follow a redirect or a request of the page to another one. */
   request?: {
     headers?: Record<string, string>;
     cookies?: Record<string, string>;
@@ -80,14 +81,16 @@ interface ReadOptions {
 /**
  * Written in the shape the value comes back in: `'h1'` is a text, `'a@href'` an attribute, `['.tag']` a list of every
  * match, `{ selector, fields }` an object. Inside `fields`, `':scope'` is the element itself and `'@class'` one of its attributes.
+ * With `optional: true` a field that is not there is no reason to try a browser, and leaves no note.
  * A place that starts with `$` is a JSONPath: `'$..price'` looks in the `data` of a page, in the whole document when the address
  * answers JSON, and inside `fields` in the value found or in the JSON written in the element.
  */
 type Field =
   | string
   | [Field]
-  | { selector: string; fields: Record<string, Field> }
-  | { selector: string; as: 'number' | 'html' | 'markdown' };
+  | { selector: string; fields: Record<string, Field>; optional?: boolean }
+  | { selector: string; as: 'number' | 'html' | 'markdown'; optional?: boolean }
+  | { selector: string; optional: true };
 
 /** `iframe#pay >> button` reaches inside a frame of the same site. */
 type Action =
@@ -159,7 +162,7 @@ interface Content {
   /** Parts that are not whole. While one has a `next_offset`, there is more of it. */
   truncated?: { part: Part; total_chars: number; offset: number; returned_chars: number; next_offset?: number }[];
   /** What an option of `select` could not do, such as a selector that matched nothing. */
-  notes?: { option: string; code: 'no_match' | 'not_a_number' | 'no_article' | 'cut' | 'not_markup' }[];
+  notes?: { option: string; code: 'no_match' | 'not_a_number' | 'no_article' | 'cut' | 'not_markup' | 'page_cut' }[];
 }
 
 interface Read {

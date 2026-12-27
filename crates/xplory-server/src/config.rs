@@ -107,7 +107,6 @@ pub(crate) struct CostsConfig {
     pub(crate) partial: u64,
     pub(crate) fetch: u64,
     pub(crate) browser: u64,
-    pub(crate) program: u64,
     pub(crate) search: u64,
     pub(crate) run: u64,
 }
@@ -307,7 +306,6 @@ impl Config {
         read.partial_cost = Cost::new(self.costs.partial);
         read.fetch_cost = Cost::new(self.costs.fetch);
         read.browser_cost = Cost::new(self.costs.browser);
-        read.program_cost = Cost::new(self.costs.program);
         let mut browsing = BrowsingSettings::default();
         let browser = match &self.browser {
             Some(browser) => {
@@ -481,7 +479,6 @@ impl Default for CostsConfig {
             partial: 1,
             fetch: 1,
             browser: 5,
-            program: 5,
             search: 1,
             run: 1,
         }

@@ -18,7 +18,6 @@ pub struct LocalProgramHostProvider {
     reading: Arc<ReadingApplication>,
     search: Arc<SearchWeb>,
     browsing: Arc<BrowsingApplication>,
-    session_cost: Cost,
 }
 
 struct LocalProgramHost {
@@ -26,7 +25,6 @@ struct LocalProgramHost {
     reading: Arc<ReadingApplication>,
     search: Arc<SearchWeb>,
     browsing: Arc<BrowsingApplication>,
-    session_cost: Cost,
     spent: AtomicU64,
     sessions: Mutex<BTreeSet<String>>,
 }
@@ -43,13 +41,11 @@ impl LocalProgramHostProvider {
         reading: Arc<ReadingApplication>,
         search: Arc<SearchWeb>,
         browsing: Arc<BrowsingApplication>,
-        session_cost: Cost,
     ) -> Self {
         Self {
             reading,
             search,
             browsing,
-            session_cost,
         }
     }
 }
@@ -61,7 +57,6 @@ impl ProgramHostProvider for LocalProgramHostProvider {
             reading: Arc::clone(&self.reading),
             search: Arc::clone(&self.search),
             browsing: Arc::clone(&self.browsing),
-            session_cost: self.session_cost,
             spent: AtomicU64::new(0),
             sessions: Mutex::new(BTreeSet::new()),
         })
@@ -120,7 +115,7 @@ impl LocalProgramHost {
             .execute(self.caller.clone(), argument.profile, argument.viewport)
             .await
             .map_err(refusal)?;
-        self.charge(self.session_cost.units());
+        self.charge(self.browsing.open_session.cost().units());
         self.sessions().insert(session.id.clone());
         answer(&session)
     }

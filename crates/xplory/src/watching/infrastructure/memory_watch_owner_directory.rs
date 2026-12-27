@@ -8,14 +8,12 @@ use crate::watching::domain::{OwnerStanding, WatchOwnerDirectory};
 
 pub struct MemoryWatchOwnerDirectory {
     standing: Mutex<OwnerStanding>,
-    charged: Mutex<u64>,
 }
 
 impl MemoryWatchOwnerDirectory {
     pub fn new(standing: OwnerStanding) -> Self {
         Self {
             standing: Mutex::new(standing),
-            charged: Mutex::new(0),
         }
     }
 
@@ -24,13 +22,6 @@ impl MemoryWatchOwnerDirectory {
             .standing
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = standing;
-    }
-
-    pub fn charged(&self) -> u64 {
-        *self
-            .charged
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -42,13 +33,5 @@ impl WatchOwnerDirectory for MemoryWatchOwnerDirectory {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone())
-    }
-
-    async fn charge(&self, _owner: KeyId, cost: u64) -> Result<()> {
-        *self
-            .charged
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) += cost;
-        Ok(())
     }
 }

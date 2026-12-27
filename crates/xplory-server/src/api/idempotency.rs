@@ -18,11 +18,19 @@ const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 const REPLAYED: HeaderName = HeaderName::from_static("idempotent-replayed");
 const KEPT_FOR: Duration = Duration::from_secs(24 * 3600);
 const MAX_KEPT: usize = 2_000;
+const MAX_KEPT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ANSWER_BYTES: usize = MAX_KEPT_BYTES / 4;
 const MAX_KEY_CHARS: usize = 255;
 
 pub(crate) struct IdempotentAnswers {
     max_body_bytes: usize,
-    answer_by_request: Mutex<HashMap<(String, String), Answer>>,
+    shelf: Mutex<Shelf>,
+}
+
+struct Shelf {
+    answer_by_request: HashMap<(String, String), Answer>,
+    max_answers: usize,
+    max_bytes: usize,
 }
 
 enum Answer {
@@ -33,15 +41,21 @@ enum Answer {
 #[derive(Clone)]
 struct KeptAnswer {
     fingerprint: [u8; 32],
+    kept_at: Instant,
+    answer: Option<WholeAnswer>,
+}
+
+#[derive(Clone)]
+struct WholeAnswer {
     status: StatusCode,
     headers: HeaderMap,
     body: Bytes,
-    kept_at: Instant,
 }
 
 enum Admitted {
     First,
-    Replayed(KeptAnswer),
+    Replayed(WholeAnswer),
+    TooLargeToReplay,
     StillRunning,
     Different,
 }
@@ -56,14 +70,15 @@ impl IdempotentAnswers {
     pub(crate) fn new(max_body_bytes: usize) -> Self {
         Self {
             max_body_bytes,
-            answer_by_request: Mutex::new(HashMap::new()),
+            shelf: Mutex::new(Shelf::new(MAX_KEPT, MAX_KEPT_BYTES)),
         }
     }
 
     fn admit(&self, request: &(String, String), fingerprint: [u8; 32]) -> Admitted {
-        let Ok(mut answers) = self.answer_by_request.lock() else {
+        let Ok(mut shelf) = self.shelf.lock() else {
             return Admitted::First;
         };
+        let answers = &mut shelf.answer_by_request;
         answers.retain(|_, answer| match answer {
             Answer::Running { .. } => true,
             Answer::Kept(kept) => kept.kept_at.elapsed() < KEPT_FOR,
@@ -72,37 +87,79 @@ impl IdempotentAnswers {
             Some(Answer::Running { fingerprint: known }) if *known == fingerprint => {
                 Admitted::StillRunning
             }
-            Some(Answer::Kept(kept)) if kept.fingerprint == fingerprint => {
-                Admitted::Replayed(kept.clone())
-            }
+            Some(Answer::Kept(kept)) if kept.fingerprint == fingerprint => kept
+                .answer
+                .clone()
+                .map_or(Admitted::TooLargeToReplay, Admitted::Replayed),
             Some(_) => Admitted::Different,
             None => {
-                if answers.len() >= MAX_KEPT {
-                    let oldest = answers
-                        .iter()
-                        .filter_map(|(request, answer)| match answer {
-                            Answer::Kept(kept) => Some((request.clone(), kept.kept_at)),
-                            Answer::Running { .. } => None,
-                        })
-                        .min_by_key(|(_, kept_at)| *kept_at);
-                    if let Some((oldest, _)) = oldest {
-                        answers.remove(&oldest);
-                    }
-                }
-                answers.insert(request.clone(), Answer::Running { fingerprint });
+                shelf.put(request.clone(), Answer::Running { fingerprint });
                 Admitted::First
             }
         }
     }
 
     fn settle(&self, request: &(String, String), answer: Option<KeptAnswer>) {
-        let Ok(mut answers) = self.answer_by_request.lock() else {
+        let Ok(mut shelf) = self.shelf.lock() else {
             return;
         };
         match answer {
-            Some(kept) => answers.insert(request.clone(), Answer::Kept(kept)),
-            None => answers.remove(request),
-        };
+            Some(kept) => shelf.put(request.clone(), Answer::Kept(kept)),
+            None => {
+                shelf.answer_by_request.remove(request);
+            }
+        }
+    }
+}
+
+impl Shelf {
+    fn new(max_answers: usize, max_bytes: usize) -> Self {
+        Self {
+            answer_by_request: HashMap::new(),
+            max_answers,
+            max_bytes,
+        }
+    }
+
+    fn put(&mut self, request: (String, String), answer: Answer) {
+        let bytes = answer.bytes();
+        self.answer_by_request.remove(&request);
+        while self.answer_by_request.len() >= self.max_answers
+            || self.bytes().saturating_add(bytes) > self.max_bytes
+        {
+            let Some(oldest) = self.oldest() else {
+                break;
+            };
+            self.answer_by_request.remove(&oldest);
+        }
+        self.answer_by_request.insert(request, answer);
+    }
+
+    fn bytes(&self) -> usize {
+        self.answer_by_request.values().map(Answer::bytes).sum()
+    }
+
+    fn oldest(&self) -> Option<(String, String)> {
+        self.answer_by_request
+            .iter()
+            .filter_map(|(request, answer)| match answer {
+                Answer::Kept(kept) => Some((request, kept.kept_at)),
+                Answer::Running { .. } => None,
+            })
+            .min_by_key(|(_, kept_at)| *kept_at)
+            .map(|(request, _)| request.clone())
+    }
+}
+
+impl Answer {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Kept(KeptAnswer {
+                answer: Some(whole),
+                ..
+            }) => whole.body.len(),
+            _ => 0,
+        }
     }
 }
 
@@ -158,6 +215,12 @@ pub(crate) async fn once_per_key(
                 .insert(REPLAYED, HeaderValue::from_static("true"));
             return response;
         }
+        Admitted::TooLargeToReplay => {
+            return Problem(DomainError::conflict(
+                "the request with this Idempotency-Key already ran, and its answer was too large to keep; what it read is in GET /v1/reads",
+            ))
+            .into_response();
+        }
         Admitted::StillRunning => {
             return Problem(DomainError::conflict(
                 "a request with this Idempotency-Key is still running; wait for it",
@@ -190,12 +253,80 @@ pub(crate) async fn once_per_key(
         &running.request,
         Some(KeptAnswer {
             fingerprint,
-            status: parts.status,
-            headers: parts.headers.clone(),
-            body: body.clone(),
             kept_at: Instant::now(),
+            answer: (body.len() <= MAX_ANSWER_BYTES).then(|| WholeAnswer {
+                status: parts.status,
+                headers: parts.headers.clone(),
+                body: body.clone(),
+            }),
         }),
     );
     running.is_settled = true;
     Response::from_parts(parts, Body::from(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(name: &str) -> (String, String) {
+        ("key".to_owned(), name.to_owned())
+    }
+
+    fn kept(bytes: usize) -> Answer {
+        Answer::Kept(KeptAnswer {
+            fingerprint: [0; 32],
+            kept_at: Instant::now(),
+            answer: Some(WholeAnswer {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                body: Bytes::from(vec![b'x'; bytes]),
+            }),
+        })
+    }
+
+    #[test]
+    fn the_oldest_answers_leave_when_the_bytes_run_out() {
+        let mut shelf = Shelf::new(10, 100);
+        for (name, bytes) in [("a", 40), ("b", 40), ("c", 60)] {
+            shelf.put(named(name), kept(bytes));
+        }
+        assert!(!shelf.answer_by_request.contains_key(&named("a")));
+        assert!(shelf.answer_by_request.contains_key(&named("b")));
+        assert_eq!(shelf.bytes(), 100);
+    }
+
+    #[test]
+    fn a_running_request_is_never_forgotten_to_make_room() {
+        let mut shelf = Shelf::new(1, 100);
+        let running = Answer::Running {
+            fingerprint: [0; 32],
+        };
+        shelf.put(named("running"), running);
+        shelf.put(named("kept"), kept(10));
+        assert_eq!(shelf.answer_by_request.len(), 2);
+    }
+
+    #[test]
+    fn an_answer_too_large_to_keep_is_remembered_without_its_body() {
+        let answers = IdempotentAnswers::new(1024);
+        let request = named("large");
+        assert!(matches!(answers.admit(&request, [1; 32]), Admitted::First));
+        answers.settle(
+            &request,
+            Some(KeptAnswer {
+                fingerprint: [1; 32],
+                kept_at: Instant::now(),
+                answer: None,
+            }),
+        );
+        assert!(matches!(
+            answers.admit(&request, [1; 32]),
+            Admitted::TooLargeToReplay
+        ));
+        assert!(matches!(
+            answers.admit(&request, [2; 32]),
+            Admitted::Different
+        ));
+    }
 }

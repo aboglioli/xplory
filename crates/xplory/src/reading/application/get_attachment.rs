@@ -5,11 +5,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::access::contract::{Caller, Capability};
-use crate::kernel::{DomainError, Result};
+use crate::kernel::{Clock, DomainError, Result};
 use crate::reading::contract::ReadId;
 use crate::reading::domain::{BodyStore, ReadRecordRepository};
 
-use super::read_dto::ReadContentDto;
+use super::content_archive::ContentArchive;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentKind {
@@ -33,12 +33,19 @@ pub struct AttachmentDto {
 
 pub struct GetAttachment {
     records: Arc<dyn ReadRecordRepository>,
-    bodies: Arc<dyn BodyStore>,
+    archive: ContentArchive,
 }
 
 impl GetAttachment {
-    pub fn new(records: Arc<dyn ReadRecordRepository>, bodies: Arc<dyn BodyStore>) -> Self {
-        Self { records, bodies }
+    pub fn new(
+        records: Arc<dyn ReadRecordRepository>,
+        bodies: Arc<dyn BodyStore>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            records,
+            archive: ContentArchive::new(bodies, clock),
+        }
     }
 
     pub async fn execute(&self, query: GetAttachmentQuery) -> Result<AttachmentDto> {
@@ -61,8 +68,7 @@ impl GetAttachment {
             })
             .ok_or_else(missing)?;
         let stored = record.content().ok_or_else(missing)?;
-        let body = self.bodies.get(&stored.digest).await?.ok_or_else(missing)?;
-        let content = serde_json::from_slice::<ReadContentDto>(&body).map_err(|_| missing())?;
+        let content = self.archive.open(stored).await?;
         let (name, media_type, encoded) = match query.kind {
             AttachmentKind::Screenshot => content
                 .screenshot
@@ -72,9 +78,9 @@ impl GetAttachment {
                 .map(|file| (file.name, file.media_type, file.base64)),
         }
         .ok_or_else(missing)?;
-        let bytes = encoded
-            .and_then(|encoded| STANDARD.decode(encoded).ok())
-            .ok_or_else(missing)?;
+        let bytes = STANDARD
+            .decode(encoded.ok_or_else(missing)?)
+            .map_err(|_| DomainError::unavailable("the stored content of this read is damaged"))?;
         Ok(AttachmentDto {
             name,
             media_type,

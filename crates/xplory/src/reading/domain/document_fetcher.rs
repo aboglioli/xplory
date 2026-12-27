@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use xplory_address::WebAddress;
 
-use crate::kernel::{DomainError, Result};
+use crate::kernel::{DomainError, OriginScope, Result};
 
 use super::read_failure::ReadFailure;
 
@@ -48,6 +48,7 @@ pub struct RequestCookie {
 #[derive(Debug, Clone)]
 pub struct DocumentRequest {
     pub address: WebAddress,
+    pub scope: OriginScope,
     pub extent: DocumentExtent,
     pub headers: Vec<RequestHeader>,
     pub cookies: Vec<RequestCookie>,
@@ -66,6 +67,14 @@ pub struct FetchedDocument {
     pub redirects: u32,
     pub elapsed: Duration,
     pub is_truncated: bool,
+    pub reuse: Reuse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reuse {
+    Nobody,
+    SameCaller,
+    Anyone,
 }
 
 const FORBIDDEN_HEADERS: [&str; 12] = [
@@ -162,6 +171,7 @@ impl RequestCookie {
 impl DocumentRequest {
     pub fn whole(address: WebAddress) -> Self {
         Self {
+            scope: OriginScope::new(address.clone()),
             address,
             extent: DocumentExtent::Whole,
             headers: Vec::new(),

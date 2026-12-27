@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use serde_json::Value;
 use xplory_address::WebAddress;
 
 use crate::access::contract::Caller;
 use crate::reading::domain::{
-    FailureCode, PageRenderer, ProgramReader, ReadFailure, RenderRequest, RenderedPage,
+    FailureCode, PageRenderer, ProgramAnswer, ProgramReader, ReadFailure, RenderRequest,
+    RenderedPage,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -33,13 +33,8 @@ impl PageRenderer for DisabledPageRenderer {
 
 #[async_trait]
 impl ProgramReader for DisabledProgramReader {
-    async fn read(
-        &self,
-        program: &str,
-        _address: &WebAddress,
-        _caller: &Caller,
-    ) -> Result<Value, ReadFailure> {
-        Err(ReadFailure::new(
+    async fn read(&self, program: &str, _address: &WebAddress, _caller: &Caller) -> ProgramAnswer {
+        ProgramAnswer::refused(ReadFailure::new(
             FailureCode::ProgramFailed,
             format!("the program {program} cannot run: programs are not configured"),
         ))

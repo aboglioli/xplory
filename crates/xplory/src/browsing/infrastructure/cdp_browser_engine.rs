@@ -911,6 +911,10 @@ async fn record_exchanges(
     options: PageOptions,
     recorded: Arc<Mutex<Vec<PageExchange>>>,
 ) -> BrowseResult<JoinHandle<()>> {
+    let mut requests = page
+        .event_listener::<EventRequestWillBeSent>()
+        .await
+        .map_err(cdp_failure)?;
     let mut responses = page
         .event_listener::<EventResponseReceived>()
         .await
@@ -921,12 +925,19 @@ async fn record_exchanges(
         .map_err(cdp_failure)?;
     let page = page.clone();
     Ok(tokio::spawn(async move {
+        let mut method_by_request = HashMap::new();
         let mut awaited = HashMap::new();
         let mut finished_early = HashSet::new();
         let mut bodies = 0_usize;
         loop {
             let ready = tokio::select! {
+                biased;
+                Some(event) = requests.next() => {
+                    method_by_request.insert(event.request_id.clone(), event.request.method.clone());
+                    continue;
+                }
                 Some(event) = responses.next() => {
+                    let method = method_by_request.remove(&event.request_id);
                     let is_captured = options.captures(&event.response.url);
                     if !options.should_record_exchanges && !is_captured {
                         continue;
@@ -938,7 +949,7 @@ async fn record_exchanges(
                     let index = recorded.len();
                     recorded.push(PageExchange {
                         address: event.response.url.clone(),
-                        method: "GET".to_owned(),
+                        method: method.unwrap_or_else(|| "GET".to_owned()),
                         status: u16::try_from(event.response.status).ok(),
                         resource_kind: event.r#type.as_ref().to_ascii_lowercase(),
                         content_type: Some(event.response.mime_type.clone()).filter(|kind| !kind.is_empty()),

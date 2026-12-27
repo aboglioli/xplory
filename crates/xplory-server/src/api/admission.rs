@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::time::timeout;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use xplory::access::application::{Admission, AdmitRequestCommand, RecordCostCommand};
+use xplory::access::application::{Admission, AdmitRequestCommand};
 use xplory::access::contract::{Caller, Cost};
 use xplory::kernel::DomainError;
 
@@ -26,9 +26,11 @@ const RESET: HeaderName = HeaderName::from_static("ratelimit-reset");
 /// What this request cost and what the key has left. It accompanies every JSON answer under `/v1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 pub(crate) struct UsageDto {
-    /// Cost units this request was charged; also sent as `X-Xplory-Cost`.
+    /// Cost units this answer was charged; also sent as `X-Xplory-Cost`. A request cut off before it answered says 0, and what
+    /// it had already spent still counts in `remaining_cost_today`.
     cost: u64,
-    /// Cost units the key may still spend today. Absent when the key has no daily limit.
+    /// Cost units the key may still spend today, without what its requests in progress hold. Absent when the key has no
+    /// daily limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     remaining_cost_today: Option<u64>,
     /// Requests the key may still make before the rate window resets. Absent when the key is not rate limited.
@@ -64,18 +66,19 @@ pub(crate) async fn admit(
                 .extensions()
                 .get::<Spent>()
                 .map_or(0, |spent| spent.0);
-            let recorded = state
-                .xplory
-                .access
-                .record_cost
-                .execute(RecordCostCommand {
-                    key_id: admission.caller.key_id(),
-                    cost: Cost::new(cost),
-                })
-                .await;
-            if let Err(error) = recorded {
-                tracing::warn!(%error, request_id, "the cost of a request could not be recorded");
-            }
+            let remaining_cost = match admission.remaining_cost {
+                None => None,
+                Some(before) => state
+                    .xplory
+                    .access
+                    .remaining_cost
+                    .execute(&admission.caller)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, request_id, "the remaining budget could not be read");
+                        Some(before.less(Cost::new(cost)))
+                    }),
+            };
             let headers = response.headers_mut();
             headers.insert(COST, HeaderValue::from(cost));
             if admission.is_limited() {
@@ -88,9 +91,7 @@ pub(crate) async fn admit(
             }
             let usage = UsageDto {
                 cost,
-                remaining_cost_today: admission
-                    .remaining_cost
-                    .map(|remaining| remaining.units().saturating_sub(cost)),
+                remaining_cost_today: remaining_cost.map(|remaining| remaining.units()),
                 remaining_requests: admission
                     .is_limited()
                     .then_some(admission.remaining_requests),

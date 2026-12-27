@@ -36,6 +36,7 @@ pub struct AccessibleNode {
 #[derive(Debug, Clone)]
 pub struct RenderPageCommand {
     pub url: String,
+    pub home_url: String,
     pub headers: Vec<(String, String)>,
     pub cookies: Vec<(String, String)>,
     pub timeout_ms: u64,
@@ -63,6 +64,7 @@ pub struct RenderedPageDto {
     #[serde(default)]
     pub redirects: u32,
     pub content: String,
+    pub is_truncated: bool,
     pub screenshot_base64: Option<String>,
     pub network: Option<Vec<PageExchangeDto>>,
     #[serde(default)]
@@ -143,6 +145,8 @@ pub struct SessionStepDto {
     pub value: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot_base64: Option<String>,
 }

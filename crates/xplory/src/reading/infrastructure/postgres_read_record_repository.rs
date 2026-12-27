@@ -17,8 +17,8 @@ use crate::postgres::{PostgresDatabase, database_error, version_column};
 use crate::reading::contract::ReadId;
 use crate::reading::domain::{
     BodyDigest, FailureCode, Part, ReadEffort, ReadFailure, ReadIntent, ReadOutcome, ReadRecord,
-    ReadRecordQuery, ReadRecordRepository, ReadVia, ReadWay, RequestHash, RequestedParts,
-    RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
+    ReadRecordQuery, ReadRecordRepository, ReadRetention, ReadVia, ReadWay, RequestHash,
+    RequestedParts, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
 };
 
 const COLUMNS: &str = "id, key_id, address, parts, via, request_hash, outcome, step, final_address, status, \
@@ -172,30 +172,35 @@ impl ReadRecordRepository for PostgresReadRecordRepository {
             .await?;
         transaction.commit().await.map_err(database_error)
     }
+}
 
-    async fn expire(&self, before: DateTime<Utc>) -> Result<Vec<BodyDigest>> {
-        let mut transaction = self.pool.begin().await.map_err(database_error)?;
-        let removed: Vec<Option<String>> = sqlx::query_scalar(
-            "DELETE FROM reading.reads WHERE recorded_at < $1 RETURNING content_digest",
+#[async_trait]
+impl ReadRetention for PostgresReadRecordRepository {
+    async fn expire(&self, before: DateTime<Utc>, limit: usize) -> Result<usize> {
+        let removed = sqlx::query(
+            "DELETE FROM reading.reads WHERE id IN (\
+             SELECT id FROM reading.reads WHERE recorded_at < $1 ORDER BY recorded_at LIMIT $2)",
         )
         .bind(before)
-        .fetch_all(&mut *transaction)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .execute(&self.pool)
         .await
-        .map_err(database_error)?;
-        let mut candidates: Vec<String> = removed.into_iter().flatten().collect();
-        candidates.sort();
-        candidates.dedup();
-        let still_used: Vec<String> = sqlx::query_scalar(
+        .map_err(database_error)?
+        .rows_affected();
+        Ok(usize::try_from(removed).unwrap_or(usize::MAX))
+    }
+
+    async fn referenced(&self, digests: &[BodyDigest]) -> Result<Vec<BodyDigest>> {
+        let asked: Vec<&str> = digests.iter().map(BodyDigest::as_str).collect();
+        let referenced: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT content_digest FROM reading.reads WHERE content_digest = ANY($1)",
         )
-        .bind(&candidates)
-        .fetch_all(&mut *transaction)
+        .bind(&asked)
+        .fetch_all(&self.pool)
         .await
         .map_err(database_error)?;
-        transaction.commit().await.map_err(database_error)?;
-        candidates
+        referenced
             .iter()
-            .filter(|digest| !still_used.contains(digest))
             .map(|digest| BodyDigest::new(digest))
             .collect()
     }

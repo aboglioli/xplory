@@ -1,4 +1,5 @@
 mod budget_ledger;
+mod daily_budget;
 mod key;
 mod key_limits;
 mod key_name;
@@ -8,7 +9,8 @@ mod request_limiter;
 mod token_generator;
 mod token_hasher;
 
-pub use budget_ledger::BudgetLedger;
+pub use budget_ledger::{BudgetLedger, takeable};
+pub use daily_budget::DailyBudget;
 pub use key::{Key, KeyGrant, RestoreKey};
 pub use key_limits::KeyLimits;
 pub use key_name::KeyName;

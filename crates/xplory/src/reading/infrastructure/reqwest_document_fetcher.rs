@@ -5,20 +5,20 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use reqwest::header::{
-    ACCEPT, AUTHORIZATION, COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, USER_AGENT,
-};
+use reqwest::header::{ACCEPT, COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, USER_AGENT};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Proxy, Response};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{
     DestinationPolicy, DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode,
-    FetchedDocument, HostResolver, ReadFailure, RobotsRule,
+    FetchedDocument, HostResolver, ReadFailure, Reuse, RobotsRule,
 };
 
+use super::answer_reuse::reuse_of;
 use super::fetch_settings::FetchSettings;
 use super::host_pacer::HostPacer;
 use super::reqwest_policy_resolver::ReqwestPolicyResolver;
@@ -47,6 +47,8 @@ struct Hops {
     response: Response,
     final_address: WebAddress,
     redirects: u32,
+    reuse: Reuse,
+    host_slot: Option<OwnedSemaphorePermit>,
 }
 
 type FetchResult<T> = std::result::Result<T, ReadFailure>;
@@ -119,6 +121,7 @@ impl ReqwestDocumentFetcher {
         let hops = self.follow(request, should_check_robots).await?;
         let status = hops.response.status().as_u16();
         let headers = response_headers(hops.response.headers());
+        let _host_slot = hops.host_slot;
         let limit = request.max_bytes.map_or(self.settings.max_bytes, |asked| {
             asked.min(self.settings.max_bytes)
         });
@@ -136,6 +139,7 @@ impl ReqwestDocumentFetcher {
             redirects: hops.redirects,
             elapsed: started.elapsed(),
             is_truncated,
+            reuse: hops.reuse,
         })
     }
 
@@ -147,13 +151,13 @@ impl ReqwestDocumentFetcher {
         let mut current = request.address.without_fragment();
         let mut visited = vec![current.cache_key()];
         let mut redirects = 0;
+        let mut reuse = Reuse::Anyone;
         loop {
             self.policy.admit(&current)?;
             if should_check_robots {
                 self.ensure_robots_allow(&current).await?;
             }
-            let should_send_credentials = current.origin() == request.address.origin();
-            let _permit = self.pacer.enter(current.host()).await;
+            let host_slot = self.pacer.enter(current.host()).await;
             let client = match &request.proxy {
                 Some(name) => self.client_by_proxy.get(name).ok_or_else(|| {
                     ReadFailure::new(
@@ -165,7 +169,7 @@ impl ReqwestDocumentFetcher {
             };
             let response = client
                 .get(current.as_str())
-                .headers(self.request_headers(request, should_send_credentials)?)
+                .headers(self.request_headers(request, &current)?)
                 .send()
                 .await
                 .map_err(|error| failure_from(&error, &current))?;
@@ -180,11 +184,14 @@ impl ReqwestDocumentFetcher {
                     format!("{} could not be reached through the proxy", current.host()),
                 ));
             }
+            reuse = reuse.min(reuse_of(&response_headers(response.headers())));
             let Some(location) = redirect_target(&response) else {
                 return Ok(Hops {
                     response,
                     final_address: current,
                     redirects,
+                    reuse,
+                    host_slot,
                 });
             };
             let next = current.join(&location).map_err(|error| {
@@ -298,13 +305,13 @@ impl ReqwestDocumentFetcher {
     fn request_headers(
         &self,
         request: &DocumentRequest,
-        should_send_credentials: bool,
+        destination: &WebAddress,
     ) -> FetchResult<HeaderMap> {
         let mut headers = HeaderMap::new();
         headers.insert(USER_AGENT, header_value(&self.settings.user_agent)?);
         headers.insert(ACCEPT, HeaderValue::from_static(DEFAULT_ACCEPT));
         for header in &request.headers {
-            if header.is_credential() && !should_send_credentials {
+            if !request.scope.admits_header(header.name(), destination) {
                 continue;
             }
             let name = HeaderName::from_bytes(header.name().as_bytes()).map_err(|_| {
@@ -312,7 +319,7 @@ impl ReqwestDocumentFetcher {
             })?;
             headers.insert(name, header_value(header.value())?);
         }
-        if should_send_credentials && !request.cookies.is_empty() {
+        if request.scope.is_home(destination) && !request.cookies.is_empty() {
             let cookies = request
                 .cookies
                 .iter()
@@ -320,9 +327,6 @@ impl ReqwestDocumentFetcher {
                 .collect::<Vec<_>>()
                 .join("; ");
             headers.insert(COOKIE, header_value(&cookies)?);
-        }
-        if !should_send_credentials {
-            headers.remove(AUTHORIZATION);
         }
         Ok(headers)
     }
@@ -496,6 +500,7 @@ mod tests {
     use futures::stream;
     use tokio::net::TcpListener;
 
+    use crate::kernel::OriginScope;
     use crate::reading::domain::{PrivateAllowance, RequestCookie, RequestHeader};
     use crate::reading::infrastructure::MemoryHostResolver;
 
@@ -814,11 +819,66 @@ mod tests {
 
         let mut cross = fixture.request("site.test", "/away/other.test/echo");
         cross.headers = same.headers.clone();
+        cross
+            .headers
+            .push(RequestHeader::new("X-Api-Key", "secret").unwrap());
+        cross
+            .headers
+            .push(RequestHeader::new("Accept-Language", "es").unwrap());
         cross.cookies = same.cookies.clone();
         let echoed =
             String::from_utf8_lossy(&fetcher.fetch(&cross).await.unwrap().body).into_owned();
         assert!(!echoed.contains("authorization"), "{echoed}");
         assert!(!echoed.contains("cookie"), "{echoed}");
+        assert!(!echoed.contains("x-api-key"), "{echoed}");
+        assert!(echoed.contains("accept-language: es"), "{echoed}");
+    }
+
+    #[tokio::test]
+    async fn an_address_outside_the_home_origin_receives_no_secret_from_the_first_request() {
+        let fixture = Fixture::open().await;
+        let mut request = fixture.request("other.test", "/echo");
+        request.scope = OriginScope::new(fixture.request("site.test", "/").address);
+        request
+            .headers
+            .push(RequestHeader::new("X-Api-Key", "secret").unwrap());
+        request
+            .cookies
+            .push(RequestCookie::new("session", "abc").unwrap());
+        let document = fixture.fetcher(settings()).fetch(&request).await.unwrap();
+        let echoed = String::from_utf8_lossy(&document.body).into_owned();
+        assert!(!echoed.contains("secret"), "{echoed}");
+        assert!(!echoed.contains("session"), "{echoed}");
+    }
+
+    #[tokio::test]
+    async fn a_host_slot_is_held_until_the_body_has_been_read() {
+        let fixture = Fixture::open().await;
+        let fetcher = Arc::new(fixture.fetcher(FetchSettings {
+            per_host_concurrency: 1,
+            max_bytes: 10_000_000,
+            ..settings()
+        }));
+        let mut slow = fixture.request("site.test", "/head-then-body");
+        slow.timeout = Some(Duration::from_millis(900));
+        let reading = tokio::spawn({
+            let fetcher = Arc::clone(&fetcher);
+            async move { fetcher.fetch(&slow).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut second = fixture.request("site.test", "/page");
+        second.timeout = Some(Duration::from_millis(200));
+        assert_eq!(
+            fetcher.fetch(&second).await.unwrap_err().code(),
+            FailureCode::Timeout
+        );
+        assert!(reading.await.unwrap().is_err());
+        assert!(
+            fetcher
+                .fetch(&fixture.request("site.test", "/page"))
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]

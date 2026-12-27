@@ -7,26 +7,28 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use bytes::Bytes;
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::time::{Instant, timeout_at};
+use tracing::warn;
 use xplory_address::WebAddress;
 
-use crate::access::contract::{Caller, Capability, Cost};
+use crate::access::contract::{Budget, Caller, Capability, Cost, CostHold};
 use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
-use crate::kernel::{Clock, DomainError, IdGenerator, Result};
+use crate::kernel::{Clock, DomainError, IdGenerator, OriginScope, Result};
 use crate::reading::domain::{
-    BodyStore, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
+    BodyStore, BrowserUse, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
     FetchedDocument, FieldRule, FieldRules, FieldValue, OpenPageReader, PageDocument, PageMetadata,
-    PageRenderer, PageTrail, Part, ProgramReader, ReadEffort, ReadFailure, ReadIntent, ReadNeeds,
-    ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay, RenderRequest,
-    RequestCookie, RequestFingerprinter, RequestHeader, RequestedParts, RobotsRule,
-    SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
+    PageRenderer, PageTrail, Part, ProgramAnswer, ProgramReader, ReadEffort, ReadFailure,
+    ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay,
+    RenderRequest, RequestCookie, RequestFingerprinter, RequestHash, RequestHeader, RequestedParts,
+    Reuse, RobotsRule, SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
 };
 
+use super::content_archive::{ContentArchive, KeptContent};
 use super::read_dto::{
     ExchangeDto, FileDto, HeaderDto, HttpDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto,
     WantedPart,
@@ -41,6 +43,7 @@ pub struct ReadPageCommand {
     pub via: String,
     pub headers: Vec<(String, String)>,
     pub cookies: Vec<(String, String)>,
+    pub home: Option<WebAddress>,
     pub timeout_ms: Option<u64>,
     pub max_bytes: Option<u64>,
     pub should_ignore_robots: bool,
@@ -114,9 +117,10 @@ pub struct ReadPageRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RequestOptions {
-    /// Sent to the site that was asked for, never to the other sites its page loads.
+    /// Sent to the origin of the address (its scheme, host and port). Other origins, reached by a redirect, loaded by the
+    /// page or found by a crawl, receive only `accept`, `accept-language` and `user-agent`.
     pub headers: BTreeMap<String, String>,
-    /// Cookies by name, sent only to the site that was asked for.
+    /// Cookies by name, sent only to the origin of the address.
     pub cookies: BTreeMap<String, String>,
     /// Read the page even when the site's robots.txt forbids it. Needs the `ignore_robots`
     /// capability, and matters only on a server that obeys robots.txt.
@@ -198,7 +202,7 @@ pub enum FieldSpec {
     Rule(FieldRuleSpec),
 }
 
-/// A field that is an object or a value that is not plain text: exactly one of `fields` and `as`.
+/// A field that is an object, a value that is not plain text or one a page may lack. It takes `fields` or `as`, never both.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,6 +217,10 @@ pub struct FieldRuleSpec {
     /// The kind of value.
     #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<FieldKind>,
+    /// The page may lack it: when nothing matches, it is `null` without a note, and `auto` does not open a browser to
+    /// look for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -238,7 +246,7 @@ impl<'de> Visitor<'de> for FieldSpecVisitor {
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            "a CSS selector or a JSONPath, a list with one field, or an object with `selector` and `fields` or `as`",
+            "a CSS selector or a JSONPath, a list with one field, or an object with `selector` and `fields`, `as` or `optional`",
         )
     }
 
@@ -265,7 +273,7 @@ pub struct LimitOptions {
     pub max_cost: Option<u64>,
     /// The most bytes of the page to read.
     pub max_bytes: Option<u64>,
-    /// How long each way tried may take.
+    /// How long the read may take, with every way it tries.
     pub timeout_ms: Option<u64>,
 }
 
@@ -279,6 +287,7 @@ impl ReadPageRequest {
             via: self.via.unwrap_or_else(|| "auto".to_owned()),
             headers: self.request.headers.into_iter().collect(),
             cookies: self.request.cookies.into_iter().collect(),
+            home: None,
             timeout_ms: self.limits.timeout_ms,
             max_bytes: self.limits.max_bytes,
             should_ignore_robots: self.request.ignore_robots,
@@ -347,17 +356,19 @@ fn field_rule(path: &str, spec: &FieldSpec) -> Result<FieldRule> {
                 (Some(_), Some(_)) => {
                     return Err(refuse("takes `fields` or `as`, not both"));
                 }
-                (None, None) => {
+                (None, None) if !rule.optional => {
                     return Err(refuse(
-                        "needs `fields` or `as`; for its text, write the selector alone",
+                        "needs `fields`, `as` or `optional`; for its text, write the selector alone",
                     ));
                 }
+                (None, None) => FieldValue::Text,
                 (Some(fields), None) => FieldValue::Object(nested_rules(path, fields)?),
                 (None, Some(FieldKind::Number)) => FieldValue::Number,
                 (None, Some(FieldKind::Html)) => FieldValue::Html,
                 (None, Some(FieldKind::Markdown)) => FieldValue::Markdown,
             };
             FieldRule::new(&rule.selector, value)
+                .map(|read| if rule.optional { read.optional() } else { read })
         }
     };
     rule.map_err(|error| error.at(path))
@@ -460,6 +471,7 @@ impl ReadPageCommand {
             ("select.offset", self.offset > 0),
             ("limits.max_bytes", self.max_bytes.is_some()),
             ("limits.timeout_ms", self.timeout_ms.is_some()),
+            ("limits.max_cost", self.max_cost.is_some()),
         ];
         let option = self
             .page_option()
@@ -525,6 +537,7 @@ pub struct ReadPageDeps {
     pub extractor: Arc<dyn DocumentExtractor>,
     pub renderer: Arc<dyn PageRenderer>,
     pub programs: Arc<dyn ProgramReader>,
+    pub budget: Budget,
     pub site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
     pub records: Arc<dyn ReadRecordRepository>,
     pub bodies: Arc<dyn BodyStore>,
@@ -536,15 +549,19 @@ pub struct ReadPageDeps {
 }
 
 pub struct ReadPage {
+    archive: ContentArchive,
     deps: ReadPageDeps,
 }
 
 struct ParsedRead {
     caller: Caller,
     address: WebAddress,
+    scope: OriginScope,
     parts: RequestedParts,
     needs: ReadNeeds,
     via: ReadVia,
+    plan: ReadPlan,
+    can_render: bool,
     headers: Vec<RequestHeader>,
     cookies: Vec<RequestCookie>,
     timeout: Option<Duration>,
@@ -567,9 +584,22 @@ struct ParsedRead {
     proxy: Option<String>,
 }
 
+struct RequestHashes {
+    for_anyone: RequestHash,
+    for_the_same_caller: RequestHash,
+}
+
+#[derive(Clone, Copy)]
+enum Skipped {
+    TooExpensive,
+    OutOfTime,
+}
+
 struct Progress {
     trace: Vec<TraceStep>,
-    cost: Cost,
+    hold: CostHold,
+    program_cost: Cost,
+    deadline: Option<Instant>,
     answer: Option<(ReadWay, StepAnswer)>,
     failure: Option<ReadFailure>,
     site_metadata: Option<PageMetadata>,
@@ -580,6 +610,7 @@ struct StepAnswer {
     status: u16,
     metadata: Option<PageMetadata>,
     content: ReadContentDto,
+    reuse: Reuse,
     is_sufficient: bool,
 }
 
@@ -616,7 +647,9 @@ impl ParsedRead {
 
     fn canonical(&self) -> String {
         json!({
-            "address": self.address.cache_key(),
+            "address": self.address.as_str(),
+            "can_render": self.can_render,
+            "max_bytes": self.max_bytes,
             "parts": self.parts.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
             "via": self.via.to_string(),
             "headers": self.headers.iter().map(|header| (header.name(), header.value())).collect::<Vec<_>>(),
@@ -647,33 +680,37 @@ impl ParsedRead {
 
 impl ReadPage {
     pub fn new(deps: ReadPageDeps) -> Self {
-        Self { deps }
+        Self {
+            archive: ContentArchive::new(Arc::clone(&deps.bodies), Arc::clone(&deps.clock)),
+            deps,
+        }
     }
 
     pub async fn execute(&self, command: ReadPageCommand) -> Result<ReadDto> {
         let read = self.parse(command)?;
-        let plan = ReadPlan::new(&read.via, &read.needs, self.deps.renderer.can_render())?;
-        let request_hash = read
-            .is_cacheable()
-            .then(|| self.deps.fingerprinter.fingerprint(&read.canonical()));
-        let intent = ReadIntent {
+        let deadline = read.timeout.map(|allowed| Instant::now() + allowed);
+        let hashes = read.is_cacheable().then(|| self.hashes_of(&read));
+        let mut intent = ReadIntent {
             key_id: read.caller.key_id(),
             address: read.address.clone(),
             parts: read.parts.clone(),
             via: read.via.clone(),
-            request_hash: request_hash.clone(),
+            request_hash: hashes.as_ref().map(|hashes| hashes.for_anyone.clone()),
         };
-        if let Some(hash) = &request_hash
+        if let Some(hashes) = &hashes
             && let Some(served) = self
-                .serve_from_cache(&intent, hash, read.max_age, read.should_inline_screenshot)
+                .serve_from_cache(&intent, hashes, read.max_age, read.should_inline_screenshot)
                 .await?
         {
             return Ok(served);
         }
+        let hold = self.hold_the_cost_of(&read).await?;
         let started = self.deps.clock.now();
         let mut progress = Progress {
             trace: Vec::new(),
-            cost: Cost::FREE,
+            hold,
+            program_cost: Cost::FREE,
+            deadline,
             answer: None,
             failure: None,
             site_metadata: None,
@@ -683,7 +720,7 @@ impl ReadPage {
         } else if read.parts.contains(Part::Metadata) {
             self.ask_the_site(&read, &mut progress).await;
         }
-        for step in plan.steps() {
+        for step in read.plan.steps() {
             if progress
                 .answer
                 .as_ref()
@@ -698,7 +735,7 @@ impl ReadPage {
         let elapsed_ms =
             u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
         let effort = ReadEffort {
-            cost: progress.cost,
+            cost: progress.hold.settle().await + progress.program_cost,
             elapsed_ms,
             trace: progress.trace,
         };
@@ -716,10 +753,12 @@ impl ReadPage {
             .content
             .inlined_screenshot()
             .filter(|_| read.should_inline_screenshot);
-        let body = serde_json::to_vec(&answer.content)
-            .map_err(|_| DomainError::unavailable("the read content could not be stored"))?;
-        let bytes = body.len() as u64;
-        let digest = self.deps.bodies.put(Bytes::from(body)).await?;
+        intent.request_hash = hashes.and_then(|hashes| match answer.reuse {
+            Reuse::Anyone => Some(hashes.for_anyone),
+            Reuse::SameCaller => Some(hashes.for_the_same_caller),
+            Reuse::Nobody => None,
+        });
+        let KeptContent { digest, bytes } = self.archive.keep(&answer.content).await?;
         let mut record = ReadRecord::resolve(
             intent,
             step,
@@ -737,12 +776,38 @@ impl ReadPage {
         Ok(ReadDto::new(&record, Some(answer.content)).inlining_the_screenshot(inlined))
     }
 
+    fn hashes_of(&self, read: &ParsedRead) -> RequestHashes {
+        let canonical = read.canonical();
+        let owned = format!("{}:{canonical}", read.caller.key_id());
+        RequestHashes {
+            for_anyone: self.deps.fingerprinter.fingerprint(&canonical),
+            for_the_same_caller: self.deps.fingerprinter.fingerprint(&owned),
+        }
+    }
+
+    async fn hold_the_cost_of(&self, read: &ParsedRead) -> Result<CostHold> {
+        let may_ask_the_site = read.via.program().is_none()
+            && read.parts.contains(Part::Metadata)
+            && !self.deps.site_resolvers.is_empty();
+        let steps = may_ask_the_site
+            .then_some(ReadStep::Site)
+            .into_iter()
+            .chain(read.plan.steps().iter().copied());
+        let costs: Vec<Cost> = steps.map(|step| self.deps.settings.cost_of(step)).collect();
+        let cheapest = costs.iter().copied().min().unwrap_or(Cost::FREE);
+        let every_way = costs
+            .into_iter()
+            .fold(Cost::FREE, |total, cost| total + cost);
+        let most = read.max_cost.map_or(every_way, |max| every_way.min(max));
+        self.deps.budget.hold(&read.caller, cheapest, most).await
+    }
+
     fn parse(&self, command: ReadPageCommand) -> Result<ParsedRead> {
         let caller = command.caller.clone();
         caller.require(Capability::Read)?;
         let address = WebAddress::new(&command.url)
-            .map_err(|error| DomainError::validation("url", error.to_string()))?
-            .without_fragment();
+            .map_err(|error| DomainError::validation("url", error.to_string()))?;
+        let scope = OriginScope::new(command.home.clone().unwrap_or_else(|| address.clone()));
         let fields = command.fields.as_ref().map(field_rules).transpose()?;
         let via = ReadVia::from_str(&command.via)?;
         if via.program().is_some() {
@@ -807,18 +872,24 @@ impl ReadPage {
                 format!("this server has no proxy named {name}"),
             ));
         }
+        let can_render = self.deps.renderer.can_render() && caller.can(Capability::Render);
+        let browser = BrowserUse::of(&address, can_render);
         let via = match site.and_then(|site| site.via.clone()) {
             Some(preferred)
                 if via == ReadVia::Auto
                     && (preferred != ReadVia::Browser || caller.can(Capability::Render))
-                    && ReadPlan::new(&preferred, &needs, self.deps.renderer.can_render())
-                        .is_ok() =>
+                    && ReadPlan::new(&preferred, &needs, browser).is_ok() =>
             {
                 preferred
             }
             _ => via,
         };
-        ReadPlan::new(&via, &needs, true)?;
+        let plan = ReadPlan::new(&via, &needs, browser)?;
+        let address = if plan.only_drives_a_page() {
+            address
+        } else {
+            address.without_fragment()
+        };
         if command.actions.len() > 50 {
             return Err(DomainError::validation(
                 "page.actions",
@@ -837,21 +908,32 @@ impl ReadPage {
         if let Some(profile) = &command.profile {
             caller.require_profile(profile)?;
         }
+        let headers = command
+            .headers
+            .iter()
+            .map(|(name, value)| RequestHeader::new(name, value))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|header| scope.admits_header(header.name(), &address))
+            .collect();
+        let cookies = command
+            .cookies
+            .iter()
+            .map(|(name, value)| RequestCookie::new(name, value))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|_| scope.is_home(&address))
+            .collect();
         Ok(ParsedRead {
             address,
+            scope,
+            plan,
+            can_render,
             parts: parts.clone(),
             needs,
             via,
-            headers: command
-                .headers
-                .iter()
-                .map(|(name, value)| RequestHeader::new(name, value))
-                .collect::<Result<_>>()?,
-            cookies: command
-                .cookies
-                .iter()
-                .map(|(name, value)| RequestCookie::new(name, value))
-                .collect::<Result<_>>()?,
+            headers,
+            cookies,
             timeout: command.timeout_ms.map(Duration::from_millis),
             max_bytes: command.max_bytes,
             robots: if command.should_ignore_robots {
@@ -886,23 +968,31 @@ impl ReadPage {
     async fn serve_from_cache(
         &self,
         intent: &ReadIntent,
-        hash: &crate::reading::domain::RequestHash,
+        hashes: &RequestHashes,
         max_age: Duration,
         should_inline_screenshot: bool,
     ) -> Result<Option<ReadDto>> {
-        let not_before = self.deps.clock.now()
-            - chrono::TimeDelta::from_std(max_age).unwrap_or(chrono::TimeDelta::MAX);
-        let Some(source) = self.deps.records.find_fresh(hash, not_before).await? else {
+        let not_before = self.deps.clock.before_now(max_age);
+        let records = &self.deps.records;
+        let found = match records
+            .find_fresh(&hashes.for_the_same_caller, not_before)
+            .await?
+        {
+            Some(own) => Some(own),
+            None => records.find_fresh(&hashes.for_anyone, not_before).await?,
+        };
+        let Some(source) = found else {
             return Ok(None);
         };
         let Some(stored) = source.content() else {
             return Ok(None);
         };
-        let Some(body) = self.deps.bodies.get(&stored.digest).await? else {
-            return Ok(None);
-        };
-        let Ok(content) = serde_json::from_slice::<ReadContentDto>(&body) else {
-            return Ok(None);
+        let content = match self.archive.reuse(stored).await {
+            Ok(content) => content,
+            Err(error) => {
+                warn!(%error, read = %source.id(), "a stored answer cannot be reused");
+                return Ok(None);
+            }
         };
         let mut record = ReadRecord::serve_from_cache(
             intent.clone(),
@@ -922,21 +1012,16 @@ impl ReadPage {
     }
 
     async fn run_program(&self, read: &ParsedRead, program: &str, progress: &mut Progress) {
-        let cost = self.deps.settings.program_cost;
         let step_name = format!("program:{program}");
-        if !Self::can_afford(read, progress, cost) {
-            Self::skip(progress, &step_name);
-            return;
-        }
         let started = self.deps.clock.now();
-        let outcome = self
+        let ProgramAnswer { outcome, cost } = self
             .deps
             .programs
             .read(program, &read.address, &read.caller)
             .await;
         let elapsed_ms =
             u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
-        progress.cost = progress.cost + cost;
+        progress.program_cost = cost;
         match outcome {
             Ok(value) => {
                 progress.trace.push(TraceStep {
@@ -956,6 +1041,7 @@ impl ReadPage {
                             program: Some(value),
                             ..ReadContentDto::default()
                         },
+                        reuse: Reuse::Nobody,
                         is_sufficient: true,
                     },
                 ));
@@ -975,20 +1061,20 @@ impl ReadPage {
 
     async fn ask_the_site(&self, read: &ParsedRead, progress: &mut Progress) {
         let cost = self.deps.settings.cost_of(ReadStep::Site);
-        if !Self::can_afford(read, progress, cost) {
+        if !progress.hold.can_spend(cost) {
             return;
         }
+        progress.hold.spend(cost);
         for resolver in &self.deps.site_resolvers {
             let way = ReadWay::by(ReadStep::Site, Some(resolver.name()));
             let started = self.deps.clock.now();
-            let outcome = resolver.resolve(&read.address).await;
+            let outcome = within(progress.deadline, resolver.resolve(&read.address)).await;
             let elapsed_ms =
                 u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
             let metadata = match outcome {
                 Ok(None) => continue,
                 Ok(Some(metadata)) => metadata,
                 Err(failure) => {
-                    progress.cost = progress.cost + cost;
                     progress.trace.push(TraceStep {
                         step: way.to_string(),
                         outcome: TraceOutcome::Failed,
@@ -1002,7 +1088,6 @@ impl ReadPage {
             let is_sufficient = read.via == ReadVia::Auto
                 && read.needs.is_met_by_a_description()
                 && metadata.title.is_some();
-            progress.cost = progress.cost + cost;
             progress.trace.push(TraceStep {
                 step: way.to_string(),
                 outcome: if is_sufficient {
@@ -1022,39 +1107,53 @@ impl ReadPage {
                     status: 200,
                     metadata: Some(metadata),
                     content: ReadContentDto::default(),
+                    reuse: Reuse::Anyone,
                     is_sufficient,
                 },
             ));
             return;
         }
+        progress.hold.take_back(cost);
     }
 
-    fn can_afford(read: &ParsedRead, progress: &Progress, cost: Cost) -> bool {
-        read.max_cost.is_none_or(|max| progress.cost + cost <= max)
-    }
-
-    fn skip(progress: &mut Progress, step: &str) {
+    fn skip(progress: &mut Progress, step: ReadStep, reason: Skipped) {
+        let step = step.as_str();
+        let (code, detail) = match reason {
+            Skipped::TooExpensive => (
+                FailureCode::BudgetExceeded,
+                format!("the {step} step costs more than this read may still spend"),
+            ),
+            Skipped::OutOfTime => (
+                FailureCode::Timeout,
+                format!("no time was left for the {step} step"),
+            ),
+        };
         progress.trace.push(TraceStep {
             step: step.to_owned(),
             outcome: TraceOutcome::Skipped,
-            detail: "the step costs more than the budget of this read allows".to_owned(),
+            detail: detail.clone(),
             elapsed_ms: 0,
             cost: Cost::FREE,
         });
         if progress.answer.is_none() {
-            progress.failure = Some(ReadFailure::new(
-                FailureCode::BudgetExceeded,
-                format!("the {step} step costs more than the budget of this read allows"),
-            ));
+            progress.failure = Some(ReadFailure::new(code, detail));
         }
     }
 
     async fn take_step(&self, read: &ParsedRead, step: ReadStep, progress: &mut Progress) -> bool {
         let cost = self.deps.settings.cost_of(step);
-        if !Self::can_afford(read, progress, cost) {
-            Self::skip(progress, step.as_str());
+        if !progress.hold.can_spend(cost) {
+            Self::skip(progress, step, Skipped::TooExpensive);
             return false;
         }
+        let time_left = progress
+            .deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if time_left.is_some_and(|left| left.is_zero()) {
+            Self::skip(progress, step, Skipped::OutOfTime);
+            return false;
+        }
+        progress.hold.spend(cost);
         let way = match step {
             ReadStep::Browser => ReadWay::by(step, self.deps.renderer.name().as_deref()),
             _ => step.into(),
@@ -1062,12 +1161,13 @@ impl ReadPage {
         let started = self.deps.clock.now();
         let outcome = match step {
             ReadStep::Site => return true,
-            ReadStep::Partial | ReadStep::Fetch => self.fetch(read, step).await,
-            ReadStep::Browser => self.render(read).await,
+            ReadStep::Partial | ReadStep::Fetch => {
+                within(progress.deadline, self.fetch(read, step, time_left)).await
+            }
+            ReadStep::Browser => within(progress.deadline, self.render(read, time_left)).await,
         };
         let elapsed_ms =
             u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
-        progress.cost = progress.cost + cost;
         match outcome {
             Ok(mut answer) => {
                 if let Some(described) = progress.site_metadata.clone() {
@@ -1104,6 +1204,13 @@ impl ReadPage {
                         .failure
                         .as_ref()
                         .is_some_and(ReadFailure::names_a_status);
+                let has_read_the_page = progress
+                    .answer
+                    .as_ref()
+                    .is_some_and(|(way, _)| way.step() != ReadStep::Site);
+                if has_read_the_page {
+                    return !is_final;
+                }
                 if is_final || (progress.answer.is_none() && !says_less) {
                     progress.failure = Some(failure);
                 }
@@ -1115,12 +1222,18 @@ impl ReadPage {
         }
     }
 
-    async fn fetch(&self, read: &ParsedRead, step: ReadStep) -> StdResult<StepAnswer, ReadFailure> {
+    async fn fetch(
+        &self,
+        read: &ParsedRead,
+        step: ReadStep,
+        time_left: Option<Duration>,
+    ) -> StdResult<StepAnswer, ReadFailure> {
         let fetched = self
             .deps
             .fetcher
             .fetch(&DocumentRequest {
                 address: read.address.clone(),
+                scope: read.scope.clone(),
                 extent: if step == ReadStep::Partial {
                     DocumentExtent::Partial
                 } else {
@@ -1128,7 +1241,7 @@ impl ReadPage {
                 },
                 headers: read.headers.clone(),
                 cookies: read.cookies.clone(),
-                timeout: read.timeout,
+                timeout: time_left,
                 max_bytes: read.max_bytes,
                 robots: read.robots,
                 proxy: read.proxy.clone(),
@@ -1156,20 +1269,26 @@ impl ReadPage {
             fetched.status,
             extracted,
             Some(response),
+            fetched.reuse,
         );
         answer.content.file = file;
         Ok(answer)
     }
 
-    async fn render(&self, read: &ParsedRead) -> StdResult<StepAnswer, ReadFailure> {
+    async fn render(
+        &self,
+        read: &ParsedRead,
+        time_left: Option<Duration>,
+    ) -> StdResult<StepAnswer, ReadFailure> {
         let rendered = self
             .deps
             .renderer
             .render(&RenderRequest {
                 address: read.address.clone(),
+                scope: read.scope.clone(),
                 headers: read.headers.clone(),
                 cookies: read.cookies.clone(),
-                timeout: read.timeout.unwrap_or(self.deps.settings.render_timeout),
+                timeout: time_left.unwrap_or(self.deps.settings.render_timeout),
                 wait_for: read.wait_for.clone(),
                 actions: read.actions.clone(),
                 viewport: read.viewport,
@@ -1202,12 +1321,15 @@ impl ReadPage {
             content: rendered.content,
             kind: DocumentKind::Markup,
         };
-        let extracted = self.extract(read, &document).await?;
+        let mut extracted = self.extract(read, &document).await?;
+        if rendered.is_truncated {
+            extracted.note_the_page_was_cut();
+        }
         let response = read.parts.contains(Part::Http).then(|| HttpDto {
             headers: read.shown_headers(&rendered.headers),
             redirects: rendered.redirects,
             elapsed_ms: u64::try_from(rendered.elapsed.as_millis()).unwrap_or(u64::MAX),
-            truncated: false,
+            truncated: rendered.is_truncated,
         });
         let mut answer = self.answer(
             read,
@@ -1215,6 +1337,7 @@ impl ReadPage {
             rendered.status,
             extracted,
             response,
+            rendered.reuse,
         );
         answer.is_sufficient = true;
         answer.content.screenshot = rendered.screenshot.map(|image| ScreenshotDto {
@@ -1250,6 +1373,7 @@ impl ReadPage {
         status: u16,
         extracted: ExtractedParts,
         response: Option<HttpDto>,
+        reuse: Reuse,
     ) -> StepAnswer {
         let is_enough = is_sufficient(&read.parts, &extracted);
         let mut extracted = extracted;
@@ -1262,9 +1386,25 @@ impl ReadPage {
                 http: response.filter(|_| read.parts.contains(Part::Http)),
                 ..ReadContentDto::of(extracted, read.offset, read.max_chars)
             },
+            reuse,
             is_sufficient: is_enough,
         }
     }
+}
+
+async fn within<T>(
+    deadline: Option<Instant>,
+    work: impl Future<Output = StdResult<T, ReadFailure>>,
+) -> StdResult<T, ReadFailure> {
+    let Some(deadline) = deadline else {
+        return work.await;
+    };
+    timeout_at(deadline, work).await.unwrap_or_else(|_| {
+        Err(ReadFailure::new(
+            FailureCode::Timeout,
+            "the site did not answer in the time this read may take",
+        ))
+    })
 }
 
 fn file_of(fetched: &FetchedDocument) -> FileDto {

@@ -125,6 +125,7 @@ mod tests {
                 redirects: 0,
                 elapsed: Duration::ZERO,
                 is_truncated,
+                reuse: crate::reading::domain::Reuse::Anyone,
             })
             .await
     }

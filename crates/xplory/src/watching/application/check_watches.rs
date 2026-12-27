@@ -58,8 +58,7 @@ impl CheckWatches {
     async fn check_for_owner(&self, mut watch: Watch) -> Result<()> {
         match self.owners.caller(watch.owner()).await? {
             OwnerStanding::Active(caller) => {
-                let cost = self.check(&mut watch, &caller).await?;
-                self.owners.charge(watch.owner(), cost).await?;
+                self.check(&mut watch, &caller).await?;
             }
             OwnerStanding::OverBudget => {
                 let detail = "the daily budget of its key is spent".to_owned();
@@ -121,7 +120,7 @@ impl CheckWatches {
             .find(&watch.id())
             .await?
             .ok_or_else(|| DomainError::not_found("watch", watch.id()))?;
-        current.record_notice_sent(&*self.clock)?;
+        current.record_notice_sent(notice.due.check_id, &*self.clock)?;
         self.watches.save(&mut current).await?;
         *watch = current;
         Ok(())

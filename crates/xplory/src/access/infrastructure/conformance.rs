@@ -124,14 +124,28 @@ async fn ledger_scenarios(ledger: &dyn BudgetLedger) {
     let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
     let tomorrow = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
     assert_eq!(ledger.spent(&key, today).await.unwrap(), Cost::FREE);
-    assert_eq!(
-        ledger.charge(&key, today, Cost::new(3)).await.unwrap(),
-        Cost::new(3)
-    );
-    assert_eq!(
-        ledger.charge(&key, today, Cost::new(4)).await.unwrap(),
-        Cost::new(7)
-    );
+    let take = |least: u64, most: u64, limit: Option<u64>| {
+        ledger.take(
+            &key,
+            today,
+            Cost::new(least),
+            Cost::new(most),
+            limit.map(Cost::new),
+        )
+    };
+    assert_eq!(take(3, 3, None).await.unwrap(), Some(Cost::new(3)));
+    assert_eq!(take(1, 6, Some(8)).await.unwrap(), Some(Cost::new(5)));
+    assert_eq!(take(1, 1, Some(8)).await.unwrap(), None);
+    assert_eq!(take(2, 6, Some(9)).await.unwrap(), None);
+    assert_eq!(ledger.spent(&key, today).await.unwrap(), Cost::new(8));
+    let (one, two) = tokio::join!(take(1, 4, Some(10)), take(1, 4, Some(10)));
+    let taken = [one.unwrap(), two.unwrap()];
+    assert!(taken.contains(&Some(Cost::new(2))) && taken.contains(&None));
+    ledger.give_back(&key, today, Cost::new(3)).await.unwrap();
+    ledger
+        .give_back(&key, tomorrow, Cost::new(3))
+        .await
+        .unwrap();
     assert_eq!(ledger.spent(&key, today).await.unwrap(), Cost::new(7));
     assert_eq!(ledger.spent(&key, tomorrow).await.unwrap(), Cost::FREE);
     assert_eq!(ledger.spent(&other, today).await.unwrap(), Cost::FREE);

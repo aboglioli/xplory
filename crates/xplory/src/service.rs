@@ -253,7 +253,11 @@ impl Xplory {
             guard,
             ids: Arc::clone(&ids),
             clock: Arc::clone(&clock),
-            settings: settings.browsing,
+            budget: access.budget.clone(),
+            settings: BrowsingSettings {
+                session_cost: read_settings.browser_cost,
+                ..settings.browsing
+            },
         }));
         let renderer: Arc<dyn PageRenderer> = if can_render {
             Arc::new(LocalPageRenderer::new(
@@ -263,7 +267,6 @@ impl Xplory {
             Arc::new(DisabledPageRenderer)
         };
 
-        let session_cost = read_settings.browser_cost;
         let program_reader = Arc::new(LocalProgramReader::new());
         let reading = Arc::new(ReadingApplication::new(
             ReadPageDeps {
@@ -274,6 +277,7 @@ impl Xplory {
                 extractor: Arc::new(HtmlDocumentExtractor),
                 renderer,
                 programs: Arc::clone(&program_reader) as _,
+                budget: access.budget.clone(),
                 site_resolvers: site_resolvers(settings.should_ask_sites_for_metadata, &fetcher),
                 records: stores.records,
                 bodies,
@@ -301,7 +305,12 @@ impl Xplory {
                 None => (Arc::new(DisabledWebSearcher), Cost::new(1), 10),
             };
         let can_search = searcher.can_search();
-        let search = Arc::new(SearchWeb::new(searcher, search_cost, search_limit));
+        let search = Arc::new(SearchWeb::new(
+            searcher,
+            access.budget.clone(),
+            search_cost,
+            search_limit,
+        ));
 
         let watching = WatchingApplication::new(WatchingApplicationDeps {
             watches: stores.watches,
@@ -323,8 +332,8 @@ impl Xplory {
                 Arc::clone(&reading),
                 Arc::clone(&search),
                 Arc::clone(&browsing),
-                session_cost,
             )),
+            budget: access.budget.clone(),
             ids,
             clock,
             settings: settings.scripting.unwrap_or_default(),
@@ -374,8 +383,10 @@ impl Xplory {
     }
 
     pub async fn maintain(&self) -> Result<()> {
-        self.reading.expire_reads.execute().await?;
-        self.browsing.close_idle_sessions.execute().await?;
+        let expired = self.reading.expire_reads.execute().await;
+        let closed = self.browsing.close_idle_sessions.execute().await;
+        expired?;
+        closed?;
         Ok(())
     }
 

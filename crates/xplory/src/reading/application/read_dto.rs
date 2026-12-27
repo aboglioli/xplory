@@ -238,6 +238,8 @@ pub enum SelectionGapDto {
     NoArticle,
     /// Too many or too long: the rest was left out.
     Cut,
+    /// The page is longer than this server reads from a browser: its end was left out.
+    PageCut,
     /// The document is not a web page: a PDF, a text or a JSON has no elements for a CSS selector.
     NotMarkup,
 }
@@ -721,6 +723,7 @@ impl From<SelectionNote> for SelectionNoteDto {
                 SelectionGap::NotANumber => SelectionGapDto::NotANumber,
                 SelectionGap::NoArticle => SelectionGapDto::NoArticle,
                 SelectionGap::Cut => SelectionGapDto::Cut,
+                SelectionGap::PageCut => SelectionGapDto::PageCut,
                 SelectionGap::NotMarkup => SelectionGapDto::NotMarkup,
             },
         }

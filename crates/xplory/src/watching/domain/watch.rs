@@ -294,15 +294,20 @@ impl Watch {
         Ok(())
     }
 
-    pub fn record_notice_sent(&mut self, clock: &dyn Clock) -> Result<()> {
-        let Some(due) = &self.progress.due_notice else {
+    pub fn record_notice_sent(&mut self, check_id: CheckId, clock: &dyn Clock) -> Result<()> {
+        let is_still_due = self
+            .progress
+            .due_notice
+            .as_ref()
+            .is_some_and(|due| due.check_id == check_id);
+        if !is_still_due {
             return Ok(());
-        };
+        }
         let now = clock.now();
         self.events.record(
             WatchNoticeSent {
                 watch_id: self.id,
-                check_id: due.check_id,
+                check_id,
                 notify: self.plan.notify.iter().map(ToString::to_string).collect(),
                 sent_at: now,
             },
@@ -488,6 +493,23 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_that_became_due_while_another_was_sent_stays_due() {
+        let clock = clock();
+        let mut watch = watch(WatchCondition::Changes, &clock);
+        see(&mut watch, "a", &clock);
+        see(&mut watch, "b", &clock);
+        let sent = watch.notice().unwrap();
+        see(&mut watch, "c", &clock);
+        watch.record_notice_sent(sent.due.check_id, &clock).unwrap();
+        let newer = watch.notice().unwrap();
+        assert_ne!(newer.due.check_id, sent.due.check_id);
+        watch
+            .record_notice_sent(newer.due.check_id, &clock)
+            .unwrap();
+        assert!(watch.notice().is_none());
+    }
+
+    #[test]
     fn a_met_condition_owes_a_notice_until_it_is_sent() {
         let clock = clock();
         let mut watch = watch(WatchCondition::FallsBelow { value: 100.0 }, &clock);
@@ -496,9 +518,13 @@ mod tests {
         see(&mut watch, "$ 90", &clock);
         let notice = watch.notice().unwrap();
         assert_eq!(notice.text(), "Now: $ 90\nBefore: $ 120");
-        watch.record_notice_sent(&clock).unwrap();
+        watch
+            .record_notice_sent(notice.due.check_id, &clock)
+            .unwrap();
         assert!(watch.notice().is_none());
-        watch.record_notice_sent(&clock).unwrap();
+        watch
+            .record_notice_sent(notice.due.check_id, &clock)
+            .unwrap();
         assert_eq!(
             topics(&mut watch),
             [

@@ -1,5 +1,6 @@
 mod browsing_settings;
 mod facade;
+mod kept_text;
 mod page_pool;
 mod profiles;
 mod render_page;
@@ -19,6 +20,7 @@ pub use sessions::{
     SessionRegistry,
 };
 
+use crate::access::contract::Budget;
 use crate::browsing::domain::{BrowserEngine, DestinationGuard, ProfileStore};
 use crate::kernel::{Clock, IdGenerator};
 
@@ -26,6 +28,7 @@ pub struct BrowsingApplicationDeps {
     pub engine: Arc<dyn BrowserEngine>,
     pub profiles: Arc<dyn ProfileStore>,
     pub guard: Arc<dyn DestinationGuard>,
+    pub budget: Budget,
     pub ids: Arc<dyn IdGenerator>,
     pub clock: Arc<dyn Clock>,
     pub settings: BrowsingSettings,
@@ -63,7 +66,7 @@ impl BrowsingApplication {
             run_session_steps: RunSessionSteps::new(Arc::clone(&run_session_step)),
             run_session_step,
             render_page: RenderPage::new(pool, deps.guard, deps.settings),
-            open_session: OpenSession::new(Arc::clone(&registry)),
+            open_session: OpenSession::new(Arc::clone(&registry), deps.budget),
             close_session: CloseSession::new(Arc::clone(&registry)),
             list_sessions: ListSessions::new(Arc::clone(&registry)),
             close_idle_sessions: CloseIdleSessions::new(registry),

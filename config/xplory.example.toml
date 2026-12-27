@@ -60,7 +60,6 @@ history_page_size = 50
 partial = 1
 fetch = 1
 browser = 5
-program = 5
 search = 1
 run = 1
 

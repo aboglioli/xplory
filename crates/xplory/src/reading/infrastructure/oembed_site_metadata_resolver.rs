@@ -6,8 +6,8 @@ use serde::Deserialize;
 use xplory_address::WebAddress;
 
 use crate::reading::domain::{
-    DocumentExtent, DocumentFetcher, DocumentRequest, MetadataSource, PageMetadata, ReadFailure,
-    RobotsRule, SiteMetadataResolver, Sourced,
+    DocumentFetcher, DocumentRequest, MetadataSource, PageMetadata, ReadFailure, RobotsRule,
+    SiteMetadataResolver, Sourced,
 };
 
 const NAME: &str = "oembed";
@@ -114,14 +114,10 @@ impl SiteMetadataResolver for OembedSiteMetadataResolver {
         let answer = self
             .fetcher
             .fetch(&DocumentRequest {
-                address: endpoint,
-                extent: DocumentExtent::Whole,
-                headers: Vec::new(),
-                cookies: Vec::new(),
                 timeout: Some(TIMEOUT),
                 max_bytes: Some(MAX_ANSWER_BYTES),
                 robots: RobotsRule::Ignore,
-                proxy: None,
+                ..DocumentRequest::whole(endpoint)
             })
             .await?;
         if !(200..300).contains(&answer.status) {
@@ -189,6 +185,7 @@ mod tests {
                 redirects: 0,
                 elapsed: Duration::ZERO,
                 is_truncated: false,
+                reuse: crate::reading::domain::Reuse::Anyone,
             })
         }
 

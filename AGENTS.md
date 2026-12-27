@@ -46,15 +46,23 @@ is the one place that chooses implementations and builds every context from sett
 
 ## Known exceptions
 
-- Caller headers in a browser page are written by request interception (`ScopedHeaders::reaching` decides per
-  destination), never by a page-wide extra-headers setting, which would send them to every third party.
+- What a caller sends belongs to one origin, the home of the read (`OriginScope`): the address asked for, or the start of
+  the crawl. `accept`, `accept-language` and `user-agent` are the only headers that leave it, in every adapter.
+- Caller headers in a browser page are written by request interception (`ScopedHeaders`), never by a page-wide extra-headers setting, which would send them to every third party.
 - A read request has four groups (`request`, `page`, `select`, `limits`) and `ReadStep` owns the table of what
   each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan` is built from `ReadNeeds`: `auto`
   keeps only the ways that meet every need, and a forced way that does not is a validation error naming the
   group. An option is never dropped silently; a new option declares which ways honour it in that table, and
   `GET /v1/capabilities` publishes it through `DescribeWays`.
 - Retention removes expired reads and their stored content without recording events: it is housekeeping, not
-  a change a consumer could act on.
+  a change a consumer could act on. Rows go first, in batches. Bodies go in a sweep that keeps every body a read still
+  names and every body stored or reused lately, so a crash or a failed removal leaves nothing that the next sweep misses.
+- Whoever spends holds the cost first: a use case asks `access::contract::Budget` for the most it may cost and settles what
+  it spent. A dropped `CostHold` settles too, so a client that leaves does not read for free. The API only reports costs.
+- A stored answer is found by a hash that carries whether the caller could render and, when the site sent something for
+  one caller only (`Reuse::SameCaller`), its key.
+- `timeout_ms` is one deadline for the whole read. A way that has no time left is skipped, and a thinner answer already
+  found is kept.
 - The daily cost ledger and the request limiter are counters, not aggregates, and record no events. The
   limiter lives in the memory of one process.
 - `reading` publishes `DestinationAdmission` and `browsing` consumes it, while `reading` renders through
@@ -74,7 +82,8 @@ is the one place that chooses implementations and builds every context from sett
 - A session read (`ReadOpenPage`) is not recorded, costs nothing beyond the session and returns its
   screenshot inline; a read stores its screenshot and answers the address that serves it.
 - Answers kept for an `Idempotency-Key` live in the memory of one process, for a day, and only for `/batch`,
-  `/crawl` and `/run`; a restart forgets them.
+  `/crawl` and `/run`; a restart forgets them, and the oldest leave when they fill 64 MiB. An answer too large to keep
+  is remembered without its body: repeating it is a conflict, never a second run.
 - Agents use the HTTP API through `skills/xplory/SKILL.md`; there is no Model Context Protocol endpoint.
 - `XPLORY_URL` and `XPLORY_KEY` belong to clients. The server ignores them when it reads its own `XPLORY_*` settings.
 - The `usage` object is added to JSON answers by the admission layer, and to the answer schemas of the
@@ -82,6 +91,7 @@ is the one place that chooses implementations and builds every context from sett
 - Every answer an API test receives is checked against the served description, and so is every body the server takes: a field that
   is not described fails the test that saw it (`crates/xplory-server/src/api/tests/contract.rs`).
 - A watch keeps its due notice in its own row and delivers it after the save, so a notice is sent at least once.
+  Sending settles only the check it told about: a newer notice that became due meanwhile stays due.
   Two servers on one database may both read a watched page; the version check keeps one of the two results.
 - `select.fields` has one form per shape: text, list of one, object. Do not add a second way to write the same thing.
 - A place that starts with `$` is a JSONPath and its root is the thing it is read in: the `data` part of a page, a JSON document,
@@ -104,7 +114,7 @@ is the one place that chooses implementations and builds every context from sett
 - The web interface is plain files in `crates/xplory-server/src/web`, embedded in the executable, with no build
   step and no dependency. It is a client of `/v1` like any other. Everything from a page is written as text, never
   as markup, and its content policy allows nothing from another origin.
-- A read through a program costs the fixed program cost, whatever the program reads.
+- A read through a program costs what its run cost, and `limits.max_cost` is refused with it: the run has its own limits.
 
 ## Naming
 

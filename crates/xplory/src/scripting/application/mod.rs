@@ -14,6 +14,7 @@ pub use programs::{
 pub use run_script::{RunScript, RunScriptCommand};
 pub use scripting_settings::ScriptingSettings;
 
+use crate::access::contract::Budget;
 use crate::kernel::{Clock, IdGenerator};
 use crate::scripting::domain::{
     ProgramHostProvider, ProgramRepository, ScriptRuntime, SourceTranslator, SourceVersioner,
@@ -27,6 +28,7 @@ pub struct ScriptingApplicationDeps {
     pub versioner: Arc<dyn SourceVersioner>,
     pub runtime: Arc<dyn ScriptRuntime>,
     pub hosts: Arc<dyn ProgramHostProvider>,
+    pub budget: Budget,
     pub ids: Arc<dyn IdGenerator>,
     pub clock: Arc<dyn Clock>,
     pub settings: ScriptingSettings,
@@ -48,6 +50,7 @@ impl ScriptingApplication {
                 Arc::clone(&deps.translator),
                 deps.runtime,
                 deps.hosts,
+                deps.budget,
                 deps.settings,
             ),
             save_program: SaveProgram::new(

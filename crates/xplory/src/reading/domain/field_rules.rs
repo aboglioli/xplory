@@ -17,6 +17,7 @@ pub struct FieldRule {
     place: FieldPlace,
     value: FieldValue,
     takes_all: bool,
+    is_optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -122,6 +123,7 @@ impl FieldRule {
             },
             value,
             takes_all: false,
+            is_optional: false,
         })
     }
 
@@ -146,6 +148,7 @@ impl FieldRule {
             place: FieldPlace::Data(path.to_owned()),
             value,
             takes_all: false,
+            is_optional: false,
         })
     }
 
@@ -164,6 +167,13 @@ impl FieldRule {
         })
     }
 
+    pub fn optional(self) -> Self {
+        Self {
+            is_optional: true,
+            ..self
+        }
+    }
+
     pub fn place(&self) -> &FieldPlace {
         &self.place
     }
@@ -176,6 +186,10 @@ impl FieldRule {
         self.takes_all
     }
 
+    pub fn is_optional(&self) -> bool {
+        self.is_optional
+    }
+
     fn canonical(&self) -> String {
         let value = match &self.value {
             FieldValue::Text => "text".to_owned(),
@@ -184,7 +198,10 @@ impl FieldRule {
             FieldValue::Markdown => "markdown".to_owned(),
             FieldValue::Object(fields) => fields.canonical(),
         };
-        format!("[{:?},{},{value}]", self.place, self.takes_all)
+        format!(
+            "[{:?},{},{},{value}]",
+            self.place, self.takes_all, self.is_optional
+        )
     }
 }
 

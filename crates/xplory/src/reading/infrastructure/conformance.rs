@@ -178,17 +178,21 @@ async fn record_scenarios(records: &dyn ReadRecordRepository) {
     assert_eq!(ids_of(&next), vec![resolved.id()]);
 
     let expired = records
-        .expire(clock.now() - TimeDelta::minutes(30))
+        .expire(clock.now() - TimeDelta::minutes(30), 10)
         .await
         .unwrap();
-    assert!(expired.is_empty());
+    assert_eq!(expired, 2);
     assert!(records.find(&resolved.id()).await.unwrap().is_none());
     assert!(records.find(&served.id()).await.unwrap().is_some());
-    let expired = records
-        .expire(clock.now() + TimeDelta::minutes(1))
-        .await
-        .unwrap();
-    assert_eq!(expired, vec![BodyDigest::new(&digest).unwrap()]);
+    let used = BodyDigest::new(&digest).unwrap();
+    let unused = BodyDigest::new(&"ef".repeat(32)).unwrap();
+    let asked = [used.clone(), unused];
+    assert_eq!(records.referenced(&asked).await.unwrap(), [used]);
+    let later = clock.now() + TimeDelta::minutes(1);
+    assert_eq!(records.expire(later, 1).await.unwrap(), 1);
+    assert!(records.expire(later, 10).await.unwrap() > 0);
+    assert_eq!(records.expire(later, 10).await.unwrap(), 0);
+    assert!(records.referenced(&asked).await.unwrap().is_empty());
     assert!(
         records
             .search(&of_key(None, None, 10))
@@ -229,13 +233,21 @@ async fn a_duplicate_read_conflicts(records: &dyn ReadRecordRepository) {
 }
 
 async fn body_scenarios(bodies: &dyn BodyStore) {
-    let digest = bodies.put(Bytes::from_static(b"hello")).await.unwrap();
+    let first = clock().now();
+    let hour = TimeDelta::hours(1);
+    let digest = bodies
+        .put(Bytes::from_static(b"hello"), first)
+        .await
+        .unwrap();
     assert_eq!(
         digest.as_str(),
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     );
     assert_eq!(
-        bodies.put(Bytes::from_static(b"hello")).await.unwrap(),
+        bodies
+            .put(Bytes::from_static(b"hello"), first + hour)
+            .await
+            .unwrap(),
         digest
     );
     assert_eq!(
@@ -244,8 +256,23 @@ async fn body_scenarios(bodies: &dyn BodyStore) {
     );
     let missing = BodyDigest::new(&"00".repeat(32)).unwrap();
     assert!(bodies.get(&missing).await.unwrap().is_none());
-    bodies.remove(&digest).await.unwrap();
-    bodies.remove(&digest).await.unwrap();
+    bodies.renew(&missing, first).await.unwrap();
+    assert!(bodies.collect_stale(first + hour).await.unwrap().is_empty());
+    assert!(!bodies.remove_stale(&digest, first + hour).await.unwrap());
+    bodies.renew(&digest, first + hour * 2).await.unwrap();
+    assert!(
+        !bodies
+            .remove_stale(&digest, first + hour * 2)
+            .await
+            .unwrap()
+    );
+    let limit = first + hour * 3;
+    assert_eq!(
+        bodies.collect_stale(limit).await.unwrap(),
+        std::slice::from_ref(&digest)
+    );
+    assert!(bodies.remove_stale(&digest, limit).await.unwrap());
+    assert!(!bodies.remove_stale(&digest, limit).await.unwrap());
     assert!(bodies.get(&digest).await.unwrap().is_none());
 }
 
@@ -261,6 +288,24 @@ async fn the_memory_adapters_conform() {
 async fn the_disk_body_store_conforms() {
     let root = std::env::temp_dir().join(format!("xplory-bodies-{}", Uuid::now_v7()));
     body_scenarios(&DiskBodyStore::new(&root)).await;
+    tokio::fs::remove_dir_all(&root).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_body_is_reported_and_repaired_by_the_next_put() {
+    let root = std::env::temp_dir().join(format!("xplory-bodies-{}", Uuid::now_v7()));
+    let bodies = DiskBodyStore::new(&root);
+    let body = Bytes::from_static(b"hello");
+    let digest = bodies.put(body.clone(), clock().now()).await.unwrap();
+    let name = digest.as_str();
+    let path = root.join(&name[..2]).join(&name[2..4]).join(name);
+    tokio::fs::write(&path, b"hel").await.unwrap();
+    assert_eq!(
+        bodies.get(&digest).await.unwrap_err().code(),
+        ErrorCode::Unavailable
+    );
+    bodies.put(body.clone(), clock().now()).await.unwrap();
+    assert_eq!(bodies.get(&digest).await.unwrap(), Some(body));
     tokio::fs::remove_dir_all(&root).await.unwrap();
 }
 

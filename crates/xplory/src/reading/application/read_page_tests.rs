@@ -8,14 +8,15 @@ use chrono::TimeDelta;
 use uuid::Uuid;
 use xplory_address::WebAddress;
 
-use crate::access::contract::{Caller, Capability, KeyId};
+use crate::access::contract::{Budget, Caller, Capability, Cost, KeyId};
+use crate::access::infrastructure::MemoryBudgetKeeper;
 use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{DomainError, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::domain::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode, FetchedDocument, MetadataSource,
     NetworkExchange, OpenPageSnapshot, PageMetadata, PageRenderer, ReadFailure, RenderRequest,
-    RenderedPage, SiteMetadataResolver, Sourced,
+    RenderedPage, Reuse, SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
     DisabledProgramReader, EncodingDocumentDecoder, HtmlDocumentExtractor, MemoryBodyStore,
@@ -28,6 +29,10 @@ const ARTICLE: &str = "<html><head><title>An article</title></head><body><articl
     <p>This paragraph is long enough to count as readable content for the sufficiency rule of the read plan, \
     because it has well over two hundred characters of visible text once the markup around it is removed and \
     the whitespace is collapsed into single spaces.</p></article></body></html>";
+const SCRIPTED_ARTICLE: &str = "<html><head><title>An article</title></head><body><article><h1>An article</h1>\
+    <p>This paragraph is long enough to count as readable content for the sufficiency rule of the read plan, \
+    because it has well over two hundred characters of visible text once the markup around it is removed and \
+    the whitespace is collapsed into single spaces.</p></article><script src=\"/price.js\"></script></body></html>";
 const SHELL: &str = "<html><head><title>App</title></head><body><div id=\"root\"></div>\
     <script src=\"/app.js\"></script></body></html>";
 const RENDERED: &str = "<html><head><title>App</title></head><body><main><h1>Rendered</h1>\
@@ -35,12 +40,17 @@ const RENDERED: &str = "<html><head><title>App</title></head><body><main><h1>Ren
 
 struct ScriptedFetcher {
     whole: std::result::Result<(u16, &'static str), ReadFailure>,
+    reuse: Reuse,
+    takes: Duration,
     requests: Mutex<Vec<DocumentRequest>>,
 }
 
 struct ScriptedRenderer {
     is_available: bool,
     status: u16,
+    page: &'static str,
+    is_truncated: bool,
+    takes: Duration,
     requests: Mutex<Vec<RenderRequest>>,
 }
 
@@ -51,6 +61,7 @@ impl DocumentFetcher for ScriptedFetcher {
         request: &DocumentRequest,
     ) -> std::result::Result<FetchedDocument, ReadFailure> {
         self.requests.lock().unwrap().push(request.clone());
+        tokio::time::sleep(self.takes).await;
         let (status, body) = self.whole.clone()?;
         Ok(FetchedDocument {
             final_address: request.address.clone(),
@@ -66,6 +77,7 @@ impl DocumentFetcher for ScriptedFetcher {
             redirects: 0,
             elapsed: Duration::from_millis(12),
             is_truncated: false,
+            reuse: self.reuse,
         })
     }
 
@@ -93,6 +105,7 @@ impl PageRenderer for ScriptedRenderer {
         request: &RenderRequest,
     ) -> std::result::Result<RenderedPage, ReadFailure> {
         self.requests.lock().unwrap().push(request.clone());
+        tokio::time::sleep(self.takes).await;
         if !self.is_available {
             return Err(ReadFailure::new(
                 FailureCode::RenderUnavailable,
@@ -113,7 +126,9 @@ impl PageRenderer for ScriptedRenderer {
                 ("set-cookie".to_owned(), "sid=1".to_owned()),
             ],
             redirects: 1,
-            content: RENDERED.to_owned(),
+            content: self.page.to_owned(),
+            is_truncated: self.is_truncated,
+            reuse: Reuse::SameCaller,
             screenshot: request
                 .should_capture_screenshot
                 .then(|| Bytes::from_static(b"png")),
@@ -143,6 +158,37 @@ struct Fixture {
     bodies: Arc<MemoryBodyStore>,
     clock: Arc<MemoryClock>,
     open_pages: Arc<MemoryOpenPageReader>,
+    budget: Arc<MemoryBudgetKeeper>,
+}
+
+struct Scene {
+    whole: std::result::Result<(u16, &'static str), ReadFailure>,
+    reuse: Reuse,
+    takes: Duration,
+    can_render: bool,
+    rendered_status: u16,
+    rendered: &'static str,
+    is_truncated: bool,
+    rendering_takes: Duration,
+    site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
+    budget: Option<u64>,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            whole: Ok((200, ARTICLE)),
+            reuse: Reuse::SameCaller,
+            takes: Duration::ZERO,
+            can_render: true,
+            rendered_status: 200,
+            rendered: RENDERED,
+            is_truncated: false,
+            rendering_takes: Duration::ZERO,
+            site_resolvers: Vec::new(),
+            budget: None,
+        }
+    }
 }
 
 struct DescribingSite {
@@ -195,45 +241,71 @@ fn fixture_with(
     rendered_status: u16,
     site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
 ) -> Fixture {
-    let events = Arc::new(MemoryEventLog::new());
-    let bodies = Arc::new(MemoryBodyStore::new());
-    let open_pages = Arc::new(MemoryOpenPageReader::default());
-    let clock = Arc::new(MemoryClock::at("2026-12-21T10:00:00Z".parse().unwrap()));
-    let fetcher = Arc::new(ScriptedFetcher {
+    Scene {
         whole,
-        requests: Mutex::new(Vec::new()),
-    });
-    let renderer = Arc::new(ScriptedRenderer {
-        is_available: can_render,
-        status: rendered_status,
-        requests: Mutex::new(Vec::new()),
-    });
-    let application = ReadingApplication::new(
-        ReadPageDeps {
-            fetcher: Arc::<ScriptedFetcher>::clone(&fetcher),
-            decoder: Arc::new(EncodingDocumentDecoder),
-            extractor: Arc::new(HtmlDocumentExtractor),
-            renderer: Arc::<ScriptedRenderer>::clone(&renderer),
-            programs: Arc::new(DisabledProgramReader),
-            site_resolvers,
-            records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
-            bodies: Arc::<MemoryBodyStore>::clone(&bodies),
-            fingerprinter: Arc::new(Sha256RequestFingerprinter),
-            open_pages: Arc::<MemoryOpenPageReader>::clone(&open_pages),
-            ids: Arc::new(UuidV7IdGenerator),
-            clock: Arc::<MemoryClock>::clone(&clock),
-            settings: ReadSettings::default(),
-        },
-        Duration::from_secs(30 * 24 * 3600),
-    );
-    Fixture {
-        application,
-        fetcher,
-        renderer,
-        events,
-        bodies,
-        clock,
-        open_pages,
+        can_render,
+        rendered_status,
+        site_resolvers,
+        ..Scene::default()
+    }
+    .staged()
+}
+
+impl Scene {
+    fn staged(self) -> Fixture {
+        let events = Arc::new(MemoryEventLog::new());
+        let bodies = Arc::new(MemoryBodyStore::new());
+        let open_pages = Arc::new(MemoryOpenPageReader::default());
+        let clock = Arc::new(MemoryClock::at("2026-12-21T10:00:00Z".parse().unwrap()));
+        let fetcher = Arc::new(ScriptedFetcher {
+            whole: self.whole,
+            reuse: self.reuse,
+            takes: self.takes,
+            requests: Mutex::new(Vec::new()),
+        });
+        let renderer = Arc::new(ScriptedRenderer {
+            is_available: self.can_render,
+            status: self.rendered_status,
+            page: self.rendered,
+            is_truncated: self.is_truncated,
+            takes: self.rendering_takes,
+            requests: Mutex::new(Vec::new()),
+        });
+        let budget = Arc::new(
+            self.budget
+                .map_or_else(MemoryBudgetKeeper::unlimited, |limit| {
+                    MemoryBudgetKeeper::limited_to(Cost::new(limit))
+                }),
+        );
+        let application = ReadingApplication::new(
+            ReadPageDeps {
+                fetcher: Arc::<ScriptedFetcher>::clone(&fetcher),
+                decoder: Arc::new(EncodingDocumentDecoder),
+                extractor: Arc::new(HtmlDocumentExtractor),
+                renderer: Arc::<ScriptedRenderer>::clone(&renderer),
+                programs: Arc::new(DisabledProgramReader),
+                site_resolvers: self.site_resolvers,
+                records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
+                bodies: Arc::<MemoryBodyStore>::clone(&bodies),
+                fingerprinter: Arc::new(Sha256RequestFingerprinter),
+                open_pages: Arc::<MemoryOpenPageReader>::clone(&open_pages),
+                ids: Arc::new(UuidV7IdGenerator),
+                clock: Arc::<MemoryClock>::clone(&clock),
+                budget: Budget::new(Arc::<MemoryBudgetKeeper>::clone(&budget)),
+                settings: ReadSettings::default(),
+            },
+            Duration::from_secs(30 * 24 * 3600),
+        );
+        Fixture {
+            application,
+            fetcher,
+            renderer,
+            events,
+            bodies,
+            clock,
+            open_pages,
+            budget,
+        }
     }
 }
 
@@ -280,6 +352,7 @@ fn command(want: &[&str], via: &str) -> ReadPageCommand {
         captures: Vec::new(),
         should_include_frames: false,
         proxy: None,
+        home: None,
     }
 }
 
@@ -1235,6 +1308,7 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
             address: WebAddress::new("https://example.com/after-login").unwrap(),
             markup: ARTICLE.to_owned(),
             picture: None,
+            is_truncated: false,
         },
     );
     let browsing = caller(&[Capability::Read, Capability::Render]);
@@ -1594,4 +1668,306 @@ async fn a_long_part_is_read_to_its_end_following_the_next_offset() {
         assert!(offset.is_none_or(|next| next > from));
     }
     assert_eq!(Some(pieces), whole.text);
+}
+
+async fn reading(fixture: &Fixture, command: ReadPageCommand) -> ReadDto {
+    fixture
+        .application
+        .read_page
+        .execute(command)
+        .await
+        .unwrap()
+}
+
+fn as_key(key: u128, capabilities: &[Capability], command: ReadPageCommand) -> ReadPageCommand {
+    ReadPageCommand {
+        caller: Caller::new(
+            KeyId::new(Uuid::from_u128(key)),
+            "agents".to_owned(),
+            capabilities.iter().copied().collect(),
+            BTreeSet::new(),
+        ),
+        ..command
+    }
+}
+
+#[tokio::test]
+async fn a_key_without_the_render_permission_never_gets_what_a_browser_read() {
+    let fixture = Scene {
+        whole: Ok((200, SHELL)),
+        reuse: Reuse::Anyone,
+        ..Scene::default()
+    }
+    .staged();
+    let renders = [Capability::Read, Capability::Render];
+    let rendered = reading(
+        &fixture,
+        as_key(1, &renders, command(&["markdown"], "auto")),
+    )
+    .await;
+    assert_eq!(rendered.via.as_deref(), Some("browser:scripted"));
+    for key in [1, 2] {
+        let plain = reading(
+            &fixture,
+            as_key(key, &[Capability::Read], command(&["markdown"], "auto")),
+        )
+        .await;
+        assert_eq!(plain.via.as_deref(), Some("fetch"));
+    }
+    assert_eq!(fixture.renderer.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn what_a_site_sent_to_one_key_is_not_reused_for_another() {
+    for (reuse, for_the_same_key, for_another_key) in [
+        (Reuse::Anyone, true, true),
+        (Reuse::SameCaller, true, false),
+        (Reuse::Nobody, false, false),
+    ] {
+        let fixture = Scene {
+            reuse,
+            ..Scene::default()
+        }
+        .staged();
+        let ask = |key| as_key(key, &[Capability::Read], command(&["text"], "auto"));
+        assert!(!reading(&fixture, ask(1)).await.cached);
+        assert_eq!(
+            reading(&fixture, ask(1)).await.cached,
+            for_the_same_key,
+            "{reuse:?}"
+        );
+        assert_eq!(
+            reading(&fixture, ask(2)).await.cached,
+            for_another_key,
+            "{reuse:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_smaller_byte_limit_is_not_answered_from_a_larger_read() {
+    let fixture = Scene::default().staged();
+    reading(&fixture, command(&["text"], "fetch")).await;
+    let mut smaller = command(&["text"], "fetch");
+    smaller.max_bytes = Some(2_000);
+    assert!(!reading(&fixture, smaller).await.cached);
+}
+
+#[tokio::test]
+async fn an_age_longer_than_time_itself_takes_any_stored_answer() {
+    let fixture = Scene::default().staged();
+    reading(&fixture, command(&["text"], "auto")).await;
+    let mut ancient = command(&["text"], "auto");
+    ancient.max_age_seconds = Some(u64::MAX);
+    assert!(reading(&fixture, ancient).await.cached);
+}
+
+#[tokio::test]
+async fn a_route_in_the_fragment_is_read_with_a_browser() {
+    let fixture = Scene::default().staged();
+    let mut routed = command(&["text"], "auto");
+    routed.url = "https://example.com/#/products/123".to_owned();
+    let read = reading(&fixture, routed).await;
+    assert_eq!(read.via.as_deref(), Some("browser:scripted"));
+    assert_eq!(read.url, "https://example.com/#/products/123");
+    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_missing_field_is_looked_for_in_the_browser_unless_it_is_optional() {
+    let fixture = Scene {
+        whole: Ok((200, SCRIPTED_ARTICLE)),
+        ..Scene::default()
+    }
+    .staged();
+    let needed = reading(
+        &fixture,
+        asking(serde_json::json!({ "select": { "fields": { "price": ".price" } } })),
+    )
+    .await;
+    assert_eq!(needed.via.as_deref(), Some("browser:scripted"));
+    let optional = reading(
+        &fixture,
+        asking(serde_json::json!({ "select": { "fields": {
+            "title": "h1",
+            "price": { "selector": ".price", "optional": true }
+        } } })),
+    )
+    .await;
+    assert_eq!(optional.via.as_deref(), Some("fetch"));
+    let content = optional.content.unwrap();
+    assert_eq!(content.fields.unwrap()["price"], serde_json::Value::Null);
+    assert!(content.notes.is_empty());
+}
+
+#[tokio::test]
+async fn a_rendered_page_cut_short_says_so() {
+    let fixture = Scene {
+        is_truncated: true,
+        ..Scene::default()
+    }
+    .staged();
+    let read = reading(&fixture, command(&["text"], "browser")).await;
+    let content = serde_json::to_value(read.content.unwrap()).unwrap();
+    assert_eq!(
+        content["notes"],
+        serde_json::json!([{ "option": "page", "code": "page_cut" }])
+    );
+}
+
+#[tokio::test]
+async fn a_damaged_answer_is_an_error_and_never_looks_like_an_absent_one() {
+    let fixture = Scene::default().staged();
+    let read = reading(&fixture, command(&["text"], "auto")).await;
+    fixture.bodies.damage_every_body();
+    let opened = fixture
+        .application
+        .get_read
+        .execute(GetReadQuery {
+            caller: caller(&[Capability::Read]),
+            read_id: read.id,
+        })
+        .await;
+    assert_eq!(opened.unwrap_err().code(), ErrorCode::Unavailable);
+    let again = reading(&fixture, command(&["text"], "auto")).await;
+    assert!(!again.cached);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_limit_covers_every_step_together() {
+    let fixture = Scene {
+        whole: Ok((200, SHELL)),
+        takes: Duration::from_millis(900),
+        rendering_takes: Duration::from_millis(900),
+        ..Scene::default()
+    }
+    .staged();
+    let mut hurried = command(&["text"], "auto");
+    hurried.timeout_ms = Some(1_500);
+    let started = tokio::time::Instant::now();
+    let read = reading(&fixture, hurried).await;
+    assert!(started.elapsed() <= Duration::from_millis(1_600));
+    assert!(read.ok);
+    assert_eq!(read.via.as_deref(), Some("fetch"));
+    assert_eq!(steps(&read)[1], pair("browser:scripted", "failed"));
+}
+
+#[tokio::test]
+async fn reads_at_the_same_time_never_spend_more_than_the_budget() {
+    let fixture = Scene {
+        budget: Some(1),
+        takes: Duration::from_millis(50),
+        ..Scene::default()
+    }
+    .staged();
+    let ask = || {
+        fixture.application.read_page.execute(as_key(
+            1,
+            &[Capability::Read],
+            command(&["text"], "fetch"),
+        ))
+    };
+    let (first, second, third) = tokio::join!(ask(), ask(), ask());
+    let refused = [first, second, third]
+        .into_iter()
+        .filter_map(Result::err)
+        .map(|error| error.code())
+        .collect::<Vec<_>>();
+    assert_eq!(refused, [ErrorCode::Limited, ErrorCode::Limited]);
+    assert_eq!(fixture.fetcher.requests.lock().unwrap().len(), 1);
+    assert_eq!(fixture.budget.spent(), Cost::new(1));
+}
+
+#[tokio::test]
+async fn what_a_read_did_not_use_returns_to_the_budget() {
+    let fixture = Scene {
+        budget: Some(100),
+        ..Scene::default()
+    }
+    .staged();
+    let read = reading(&fixture, command(&["text"], "auto")).await;
+    assert_eq!(read.cost, 1);
+    assert_eq!(fixture.budget.spent(), Cost::new(1));
+}
+
+#[tokio::test]
+async fn a_read_nobody_waits_for_still_pays_for_what_it_did() {
+    let fixture = Scene {
+        budget: Some(100),
+        takes: Duration::from_secs(60),
+        ..Scene::default()
+    }
+    .staged();
+    let abandoned = fixture
+        .application
+        .read_page
+        .execute(command(&["text"], "auto"));
+    let waited = tokio::time::timeout(Duration::from_millis(100), abandoned).await;
+    assert!(waited.is_err());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fixture.budget.spent(), Cost::new(1));
+}
+
+#[tokio::test]
+async fn a_crawl_reads_every_page_from_the_origin_it_started_at() {
+    let fixture = Scene {
+        whole: Ok((
+            200,
+            "<html><body><p>Links</p><a href=\"https://other.example/a\">Other</a></body></html>",
+        )),
+        can_render: false,
+        ..Scene::default()
+    }
+    .staged();
+    let request = serde_json::from_value(serde_json::json!({
+        "url": "https://example.com/start",
+        "read": { "request": { "headers": { "X-Api-Key": "secret" } } },
+        "follow": { "other_sites": true, "max_pages": 2 }
+    }))
+    .unwrap();
+    let crawl = fixture
+        .application
+        .crawl_site
+        .execute(caller(&[Capability::Read]), request)
+        .await
+        .unwrap();
+    assert_eq!(crawl.pages.len(), 2);
+    let requests = fixture.fetcher.requests.lock().unwrap();
+    assert_eq!(requests[1].address.as_str(), "https://other.example/a");
+    for request in requests.iter() {
+        assert!(
+            !request
+                .scope
+                .is_home(&WebAddress::new("https://other.example/a").unwrap())
+        );
+        assert!(
+            request
+                .scope
+                .is_home(&WebAddress::new("https://example.com/").unwrap())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_body_a_later_read_uses_again_outlives_the_first_read() {
+    let fixture = Scene {
+        reuse: Reuse::Nobody,
+        ..Scene::default()
+    }
+    .staged();
+    reading(&fixture, command(&["text"], "fetch")).await;
+    fixture.clock.advance(TimeDelta::days(20));
+    let later = reading(&fixture, command(&["text"], "fetch")).await;
+    fixture.clock.advance(TimeDelta::days(11));
+    assert_eq!(fixture.application.expire_reads.execute().await.unwrap(), 1);
+    let kept = fixture
+        .application
+        .get_read
+        .execute(GetReadQuery {
+            caller: caller(&[Capability::Read]),
+            read_id: later.id,
+        })
+        .await
+        .unwrap();
+    assert!(kept.content.is_some());
 }

@@ -1,3 +1,4 @@
+mod answer_reuse;
 mod disabled_page_renderer;
 mod disk_body_store;
 mod encoding_document_decoder;

@@ -123,7 +123,6 @@ async fn a_price_that_falls_below_the_limit_sends_one_notice() {
     let sent = fixture.phone.sent();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].text(), "Now: $ 99.999\nBefore: $ 120.000");
-    assert_eq!(fixture.owners.charged(), 3);
     assert_eq!(fixture.dto(id).await.last_number, Some(98_000.0));
     let topics = fixture.events.topics();
     assert_eq!(topics[0], "watch.created");

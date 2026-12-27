@@ -1,9 +1,10 @@
 mod act_for_key;
 mod admit_request;
 mod issue_key;
+mod keep_budget;
 mod key_dto;
 mod list_keys;
-mod record_cost;
+mod remaining_cost;
 mod revoke_key;
 
 use std::sync::Arc;
@@ -11,11 +12,13 @@ use std::sync::Arc;
 pub use act_for_key::ActForKey;
 pub use admit_request::{Admission, AdmitRequest, AdmitRequestCommand};
 pub use issue_key::{IssueKey, IssueKeyCommand};
+pub use keep_budget::KeepBudget;
 pub use key_dto::{IssuedKeyDto, KeyDto};
 pub use list_keys::ListKeys;
-pub use record_cost::{RecordCost, RecordCostCommand};
+pub use remaining_cost::RemainingCost;
 pub use revoke_key::{RevokeKey, RevokeKeyCommand};
 
+use crate::access::contract::Budget;
 use crate::access::domain::{
     BudgetLedger, KeyRepository, RequestLimiter, TokenGenerator, TokenHasher,
 };
@@ -37,7 +40,8 @@ pub struct AccessApplication {
     pub revoke_key: RevokeKey,
     pub list_keys: ListKeys,
     pub admit_request: AdmitRequest,
-    pub record_cost: RecordCost,
+    pub remaining_cost: RemainingCost,
+    pub budget: Budget,
 }
 
 impl AccessApplication {
@@ -57,14 +61,23 @@ impl AccessApplication {
             ),
             revoke_key: RevokeKey::new(Arc::clone(&deps.keys), Arc::clone(&deps.clock)),
             list_keys: ListKeys::new(Arc::clone(&deps.keys)),
+            remaining_cost: RemainingCost::new(
+                Arc::clone(&deps.keys),
+                Arc::clone(&deps.ledger),
+                Arc::clone(&deps.clock),
+            ),
+            budget: Budget::new(Arc::new(KeepBudget::new(
+                Arc::clone(&deps.keys),
+                Arc::clone(&deps.ledger),
+                Arc::clone(&deps.clock),
+            ))),
             admit_request: AdmitRequest::new(
                 deps.keys,
                 deps.hasher,
                 deps.limiter,
-                Arc::clone(&deps.ledger),
-                Arc::clone(&deps.clock),
+                deps.ledger,
+                deps.clock,
             ),
-            record_cost: RecordCost::new(deps.ledger, deps.clock),
         }
     }
 }
@@ -256,19 +269,67 @@ mod tests {
         };
         let admission = admit().await.unwrap();
         assert_eq!(admission.remaining_cost, Some(Cost::new(10)));
-        fixture
+        let mut hold = fixture
             .application
-            .record_cost
-            .execute(RecordCostCommand {
-                key_id: admission.caller.key_id(),
-                cost: Cost::new(10),
-            })
+            .budget
+            .hold_exactly(&admission.caller, Cost::new(10))
             .await
             .unwrap();
+        hold.spend(Cost::new(10));
+        assert_eq!(hold.settle().await, Cost::new(10));
         drop(admission);
         assert_eq!(admit().await.err().unwrap().code(), ErrorCode::Limited);
         fixture.clock.advance(TimeDelta::hours(14));
         assert_eq!(admit().await.unwrap().remaining_cost, Some(Cost::new(10)));
+    }
+
+    #[tokio::test]
+    async fn a_hold_never_takes_more_than_is_left_and_gives_back_what_was_not_spent() {
+        let fixture = fixture();
+        let issued = fixture
+            .application
+            .issue_key
+            .execute(command(10))
+            .await
+            .unwrap();
+        let caller = fixture
+            .application
+            .admit_request
+            .execute(AdmitRequestCommand {
+                token: issued.token,
+            })
+            .await
+            .unwrap()
+            .caller;
+        let budget = &fixture.application.budget;
+        let left = || fixture.application.remaining_cost.execute(&caller);
+        let mut first = budget
+            .hold(&caller, Cost::new(1), Cost::new(7))
+            .await
+            .unwrap();
+        let second = budget
+            .hold(&caller, Cost::new(1), Cost::new(7))
+            .await
+            .unwrap();
+        assert!(second.can_spend(Cost::new(3)));
+        assert!(!second.can_spend(Cost::new(4)));
+        assert_eq!(left().await.unwrap(), Some(Cost::FREE));
+        assert_eq!(
+            budget
+                .hold(&caller, Cost::new(1), Cost::new(1))
+                .await
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::Limited
+        );
+        first.spend(Cost::new(2));
+        assert_eq!(first.settle().await, Cost::new(2));
+        drop(second);
+        tokio::task::yield_now().await;
+        assert_eq!(left().await.unwrap(), Some(Cost::new(8)));
+        assert!(budget.hold_exactly(&caller, Cost::new(9)).await.is_err());
+        assert_eq!(left().await.unwrap(), Some(Cost::new(8)));
     }
 
     #[tokio::test]

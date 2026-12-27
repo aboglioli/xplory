@@ -2,10 +2,11 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::access::contract::{Caller, Capability};
-use crate::kernel::{DomainError, Listed, Result};
+use crate::kernel::{Clock, DomainError, Listed, Result};
 use crate::reading::contract::ReadId;
 use crate::reading::domain::{BodyStore, ReadOutcome, ReadRecordQuery, ReadRecordRepository};
 
+use super::content_archive::ContentArchive;
 use super::read_dto::{ReadContentDto, ReadDto};
 
 #[derive(Debug, Clone)]
@@ -24,7 +25,7 @@ pub struct ListReadsQuery {
 
 pub struct GetRead {
     records: Arc<dyn ReadRecordRepository>,
-    bodies: Arc<dyn BodyStore>,
+    archive: ContentArchive,
 }
 
 pub struct ListReads {
@@ -33,8 +34,15 @@ pub struct ListReads {
 }
 
 impl GetRead {
-    pub fn new(records: Arc<dyn ReadRecordRepository>, bodies: Arc<dyn BodyStore>) -> Self {
-        Self { records, bodies }
+    pub fn new(
+        records: Arc<dyn ReadRecordRepository>,
+        bodies: Arc<dyn BodyStore>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            records,
+            archive: ContentArchive::new(bodies, clock),
+        }
     }
 
     pub async fn execute(&self, query: GetReadQuery) -> Result<ReadDto> {
@@ -50,15 +58,10 @@ impl GetRead {
             })
             .ok_or_else(|| DomainError::not_found("read", id))?;
         let content = match record.content() {
-            Some(stored) => self
-                .bodies
-                .get(&stored.digest)
-                .await?
-                .and_then(|body| serde_json::from_slice::<ReadContentDto>(&body).ok())
-                .map(|content| ReadContentDto {
-                    trail: None,
-                    ..content
-                }),
+            Some(stored) => Some(ReadContentDto {
+                trail: None,
+                ..self.archive.open(stored).await?
+            }),
             None => None,
         };
         let read = ReadDto::new(&record, content);

@@ -183,11 +183,14 @@ impl ReadOpenPage {
             content: snapshot.markup,
             kind: DocumentKind::Markup,
         };
-        let extracted = self
+        let mut extracted = self
             .extractor
             .extract(&document, &read.extraction)
             .await
             .map_err(|failure| DomainError::validation("select", failure.detail()))?;
+        if snapshot.is_truncated {
+            extracted.note_the_page_was_cut();
+        }
         let mut content = ReadContentDto::of(extracted, read.offset, read.max_chars);
         content.screenshot = snapshot.picture.map(|picture| ScreenshotDto {
             media_type: "image/png".to_owned(),

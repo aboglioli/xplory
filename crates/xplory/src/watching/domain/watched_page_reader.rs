@@ -14,7 +14,6 @@ pub trait WatchedPageReader: Send + Sync {
 #[async_trait]
 pub trait WatchOwnerDirectory: Send + Sync {
     async fn caller(&self, owner: KeyId) -> Result<OwnerStanding>;
-    async fn charge(&self, owner: KeyId, cost: u64) -> Result<()>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

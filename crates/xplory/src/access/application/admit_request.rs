@@ -1,8 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{NaiveTime, TimeDelta};
-
 use crate::access::contract::{Caller, Cost};
 use crate::access::domain::{
     BudgetLedger, KeyRepository, KeyToken, RequestLimiter, RequestPermit, TokenHasher,
@@ -76,20 +74,16 @@ impl AdmitRequest {
             .ok_or_else(|| DomainError::unauthorized("the key is not valid"))?;
         let caller = key.authenticate(&self.hasher.hash(&token), now)?;
         let limits = key.limits();
-        let remaining_cost = if limits.daily_cost() == 0 {
-            None
-        } else {
-            let spent = self.ledger.spent(&key.id(), now.date_naive()).await?;
-            if spent.units() >= limits.daily_cost() {
-                let tomorrow = (now.date_naive() + TimeDelta::days(1))
-                    .and_time(NaiveTime::MIN)
-                    .and_utc();
-                return Err(DomainError::limited(
-                    format!("the daily budget of {} is spent", limits.daily_cost()),
-                    (tomorrow - now).to_std().unwrap_or(Duration::from_secs(60)),
-                ));
+        let budget = limits.daily_budget();
+        let remaining_cost = match budget.limit() {
+            None => None,
+            Some(_) => {
+                let spent = self.ledger.spent(&key.id(), now.date_naive()).await?;
+                if budget.is_spent(spent) {
+                    return Err(budget.refusal(Cost::FREE, now));
+                }
+                budget.remaining(spent)
             }
-            Some(Cost::new(limits.daily_cost() - spent.units()))
         };
         let permit = self.limiter.admit(&key.id(), limits, now)?;
         Ok(Admission {

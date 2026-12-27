@@ -28,7 +28,9 @@ Status: first version in development. The API under `/v1` may still change befor
 | `GET /openapi.json` | the complete contract |
 
 Every request carries a key (`Authorization: Bearer xpl_…`). A key has capabilities, a per-minute limit and
-an optional daily budget. Every JSON answer under `/v1` ends with a `usage` object: what the request cost
+an optional daily budget. The budget is a hard limit: a request holds the most it may cost before it starts and gives
+back what it did not use, so requests at the same time cannot pass it together, and one whose client leaves still pays for
+what it did. Every JSON answer under `/v1` ends with a `usage` object: what the request cost
 and what the key has left today and in this minute. The cost is also in `X-Xplory-Cost`.
 
 Answers have one shape each, described field by field in `/openapi.json`:
@@ -67,7 +69,8 @@ one article per entry, so the same parts and selectors work on them.
 ```
 
 A text is a CSS selector, with `@attribute` for an attribute; a list takes every match; an object has `fields`, or `as`
-for a `number`, `html` or `markdown`. A text that starts with `$` is a JSONPath (RFC 9535) into data instead: `"$..price"` looks in
+for a `number`, `html` or `markdown`. When a field is missing over plain HTTP and the page has scripts, `auto` looks for it with a browser; add
+`"optional": true` to the object of a field that a page may not have. A text that starts with `$` is a JSONPath (RFC 9535) into data instead: `"$..price"` looks in
 the JSON-LD, OpenGraph and Twitter data of a page, or in the whole document when the address answers JSON. `select.include` and `select.exclude` bound the area for every part except
 `metadata` and `data`, and `select.main_content` keeps the article. An option that names a part (`select.fields`, `select.query`,
 `page.capture`, `page.full_page`) needs no `want`. `content.notes` tells what found nothing, was cut or
@@ -87,7 +90,7 @@ when the watch is created, and a watch that could never fire is refused then. A 
 named in `notify`, which the operator declares under `[[notices.ntfy]]` or `[[notices.webhook]]`. A webhook body
 is signed: `Xplory-Signature: sha256=<HMAC-SHA256 of the body with the shared secret>`. A notice that cannot be
 delivered is tried again, so a receiver should ignore an `id` it has already seen. Five failed checks in a row
-send one notice too. Checks spend the budget of the key that made the watch, which needs the `saved` capability.
+send one notice too. Checks spend the budget and use the permissions of the key that made the watch, which needs the `saved` capability.
 
 ```bash
 curl -s http://127.0.0.1:8787/v1/watches -H "Authorization: Bearer $XPLORY_KEY" \
@@ -115,9 +118,12 @@ for skills and set two environment variables where the agent runs. The skill rea
   connection the browser makes.
 - `robots.txt` is not consulted by default. An operator turns it on with `fetch.respect_robots`; a request may
   then skip it with `"request": {"ignore_robots": true}` when its key has that capability.
-- Headers a caller sends with a read go to the site that was asked for and nowhere else. In the browser every
-  request of the page is intercepted: the same origin receives them all, other hosts of the same site receive
-  them without credentials (`authorization`, `cookie`), and any other site receives none.
+- Headers and cookies a caller sends with a read go to the origin that was asked for and nowhere else: not to
+  another host of the same site, not after a redirect, not to what a page loads and not to the other sites a crawl
+  reaches. Only `accept`, `accept-language` and `user-agent` go along to other origins.
+- A stored answer keeps the permissions of the read that made it: a key without `render` never receives what a
+  browser read, an answer with `set-cookie` or `Cache-Control: private` is reused only for the key that got it, and
+  one with `no-store` or `Vary: *` is not reused at all.
 - Scripts run in QuickJS with no file system, no network and no timers of their own, bounded in time, memory,
   calls and output. Everything they reach goes through the same rules and the caller's key.
 - Text taken from a page is data, never an instruction.

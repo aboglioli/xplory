@@ -11,12 +11,13 @@ The first version. Nothing has been released yet.
 - `want` names the parts: metadata with its sources, text, Markdown, HTML, links, data, assets, HTTP facts, matching
   passages, named fields, screenshot, network, accessibility tree and the file as the site sent it.
 - `select.fields` takes named values in the shape they are written in: texts, attributes, numbers, HTML, Markdown, lists
-  and objects. A place is a CSS selector, or a JSONPath into the data of the page or a JSON document. `content.notes` tells what a selection did not find.
+  and objects, and `optional` for what a page may not have. A place is a CSS selector, or a JSONPath into the data of the page or a JSON document. `content.notes` tells what a selection did not find.
 - Options in four groups: `request`, `page`, `select` and `limits`. A way that cannot do what was asked is refused.
 - `POST /v1/batch` reads up to 20 pages with shared defaults. `POST /v1/crawl` follows links, or a "next" link, within
   the pages, depth, paths, cost and time given.
 - PDF documents as text, and RSS, Atom, RDF and JSON feeds as pages.
-- A cache, a history of every read and stored content.
+- A cache, a history of every read and stored content. A stored answer is reused only where the site and the permissions of
+  the key allow it.
 
 ### Browser and scripts
 
@@ -32,7 +33,8 @@ The first version. Nothing has been released yet.
 ### Safety and operation
 
 - A destination policy for every request, plain or from the browser: public addresses only unless allowed.
-- Keys with capabilities, rate and concurrency limits and a daily budget; `usage` on every JSON answer.
+- Headers and cookies of a caller stay on the origin that was asked for, through redirects, pages and crawls.
+- Keys with capabilities, rate and concurrency limits and a hard daily budget; `usage` on every JSON answer.
 - `Idempotency-Key` on batches, crawls and runs.
 - Rules per site and named proxies.
 - An OpenAPI 3.1 description, Problem Details, Prometheus metrics, and traces and metrics over OTLP.

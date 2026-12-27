@@ -1,13 +1,20 @@
 use async_trait::async_trait;
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 
 use crate::kernel::{DomainError, Result};
 
 #[async_trait]
-pub trait BodyStore: Send + Sync {
-    async fn put(&self, body: Bytes) -> Result<BodyDigest>;
+pub trait BodyStore: StaleBodies {
+    async fn put(&self, body: Bytes, now: DateTime<Utc>) -> Result<BodyDigest>;
     async fn get(&self, digest: &BodyDigest) -> Result<Option<Bytes>>;
-    async fn remove(&self, digest: &BodyDigest) -> Result<()>;
+    async fn renew(&self, digest: &BodyDigest, now: DateTime<Utc>) -> Result<()>;
+}
+
+#[async_trait]
+pub trait StaleBodies: Send + Sync {
+    async fn collect_stale(&self, before: DateTime<Utc>) -> Result<Vec<BodyDigest>>;
+    async fn remove_stale(&self, digest: &BodyDigest, before: DateTime<Utc>) -> Result<bool>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

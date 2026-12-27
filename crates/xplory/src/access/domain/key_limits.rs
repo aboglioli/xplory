@@ -2,6 +2,8 @@ use std::num::NonZeroU32;
 
 use crate::kernel::{DomainError, Result};
 
+use super::daily_budget::DailyBudget;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyLimits {
     requests_per_minute: NonZeroU32,
@@ -32,6 +34,10 @@ impl KeyLimits {
 
     pub fn concurrent_requests(&self) -> u32 {
         self.concurrent_requests.get()
+    }
+
+    pub fn daily_budget(&self) -> DailyBudget {
+        DailyBudget::new(self.daily_cost)
     }
 
     pub fn daily_cost(&self) -> u64 {

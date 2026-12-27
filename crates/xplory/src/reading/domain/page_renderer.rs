@@ -5,8 +5,9 @@ use bytes::Bytes;
 use xplory_address::WebAddress;
 
 use crate::browsing::contract::{AccessibleNode, BlockedResource, PageAction, Viewport};
+use crate::kernel::OriginScope;
 
-use super::document_fetcher::{RequestCookie, RequestHeader};
+use super::document_fetcher::{RequestCookie, RequestHeader, Reuse};
 use super::read_failure::ReadFailure;
 
 #[async_trait]
@@ -19,6 +20,7 @@ pub trait PageRenderer: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct RenderRequest {
     pub address: WebAddress,
+    pub scope: OriginScope,
     pub headers: Vec<RequestHeader>,
     pub cookies: Vec<RequestCookie>,
     pub timeout: Duration,
@@ -44,6 +46,8 @@ pub struct RenderedPage {
     pub headers: Vec<(String, String)>,
     pub redirects: u32,
     pub content: String,
+    pub is_truncated: bool,
+    pub reuse: Reuse,
     pub screenshot: Option<Bytes>,
     pub network: Option<Vec<NetworkExchange>>,
     pub captured: Option<Vec<NetworkExchange>>,

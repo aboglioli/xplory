@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::access::contract::{Caller, Capability, Cost};
+use crate::access::contract::{Budget, Caller, Capability, Cost};
 use crate::kernel::{DomainError, Result};
 use crate::search::domain::{
     SearchFreshness, SearchRequest, SearchResult, SearchText, WebSearcher,
@@ -96,14 +96,21 @@ pub struct SearchResultDto {
 
 pub struct SearchWeb {
     searcher: Arc<dyn WebSearcher>,
+    budget: Budget,
     cost: Cost,
     default_limit: usize,
 }
 
 impl SearchWeb {
-    pub fn new(searcher: Arc<dyn WebSearcher>, cost: Cost, default_limit: usize) -> Self {
+    pub fn new(
+        searcher: Arc<dyn WebSearcher>,
+        budget: Budget,
+        cost: Cost,
+        default_limit: usize,
+    ) -> Self {
         Self {
             searcher,
+            budget,
             cost,
             default_limit,
         }
@@ -129,11 +136,21 @@ impl SearchWeb {
         if !self.searcher.can_search() {
             return Err(DomainError::unavailable("no search engine is configured"));
         }
-        let results = self.searcher.search(&request).await?;
+        let mut hold = self.budget.hold_exactly(&command.caller, self.cost).await?;
+        hold.spend(self.cost);
+        let results = match self.searcher.search(&request).await {
+            Ok(results) => results,
+            Err(error) => {
+                hold.take_back(self.cost);
+                hold.settle().await;
+                return Err(error);
+            }
+        };
+        let cost = hold.settle().await;
         Ok(SearchDto {
             query: request.text.as_str().to_owned(),
             provider: self.searcher.name().to_owned(),
-            cost: self.cost.units(),
+            cost: cost.units(),
             results: results.iter().map(SearchResultDto::from).collect(),
         })
     }

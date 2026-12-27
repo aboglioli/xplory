@@ -50,7 +50,7 @@ pub(crate) async fn open_session(
     Ok(charged(
         StatusCode::CREATED,
         &session,
-        state.session_cost.units(),
+        state.xplory.browsing.open_session.cost().units(),
     ))
 }
 

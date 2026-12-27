@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use xplory_address::WebAddress;
 
-use crate::access::contract::Caller;
+use crate::access::contract::{Caller, Cost};
 use crate::kernel::DomainError;
-use crate::reading::domain::{FailureCode, ProgramReader, ReadFailure};
+use crate::reading::domain::{FailureCode, ProgramAnswer, ProgramReader, ReadFailure};
 use crate::scripting::contract::{RunProgramCommand, ScriptingFacade};
 
 #[derive(Default)]
@@ -26,28 +26,25 @@ impl LocalProgramReader {
 
 #[async_trait]
 impl ProgramReader for LocalProgramReader {
-    async fn read(
-        &self,
-        program: &str,
-        address: &WebAddress,
-        caller: &Caller,
-    ) -> Result<Value, ReadFailure> {
-        let scripting = self
-            .scripting
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or_else(|| {
-                ReadFailure::new(FailureCode::ProgramFailed, "programs are not available")
-            })?;
-        let run = scripting
+    async fn read(&self, program: &str, address: &WebAddress, caller: &Caller) -> ProgramAnswer {
+        let Some(scripting) = self.scripting.get().and_then(Weak::upgrade) else {
+            return ProgramAnswer::refused(ReadFailure::new(
+                FailureCode::ProgramFailed,
+                "programs are not available",
+            ));
+        };
+        let run = match scripting
             .run_program(RunProgramCommand {
                 caller: caller.clone(),
                 program: program.to_owned(),
                 input: json!({ "url": address.as_str() }),
             })
             .await
-            .map_err(refused)?;
-        match (run.ok, run.failure) {
+        {
+            Ok(run) => run,
+            Err(error) => return ProgramAnswer::refused(refused(error)),
+        };
+        let outcome = match (run.ok, run.failure) {
             (true, _) => Ok(run.value.unwrap_or(Value::Null)),
             (false, Some(failure)) => Err(ReadFailure::new(
                 FailureCode::ProgramFailed,
@@ -57,6 +54,10 @@ impl ProgramReader for LocalProgramReader {
                 FailureCode::ProgramFailed,
                 "the program failed",
             )),
+        };
+        ProgramAnswer {
+            outcome,
+            cost: Cost::new(run.cost),
         }
     }
 }

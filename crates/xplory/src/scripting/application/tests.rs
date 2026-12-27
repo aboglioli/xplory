@@ -5,7 +5,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use crate::access::contract::{Caller, Capability, Cost, KeyId};
+use crate::access::contract::{Budget, Caller, Capability, Cost, KeyId};
+use crate::access::infrastructure::MemoryBudgetKeeper;
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::scripting::contract::{RunFailureCode, RunProgramCommand, ScriptingFacade};
@@ -114,6 +115,7 @@ fn fixture() -> Fixture {
             hosts: Arc::new(hosts),
             ids: Arc::new(UuidV7IdGenerator),
             clock: Arc::new(MemoryClock::at("2026-12-21T10:00:00Z".parse().unwrap())),
+            budget: Budget::new(Arc::new(MemoryBudgetKeeper::unlimited())),
             settings: ScriptingSettings::default(),
         }),
         events,

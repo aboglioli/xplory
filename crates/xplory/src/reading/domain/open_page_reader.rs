@@ -25,5 +25,6 @@ pub enum PagePicture {
 pub struct OpenPageSnapshot {
     pub address: WebAddress,
     pub markup: String,
+    pub is_truncated: bool,
     pub picture: Option<Bytes>,
 }

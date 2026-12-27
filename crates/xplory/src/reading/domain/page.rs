@@ -149,26 +149,23 @@ pub enum SelectionGap {
     NotANumber,
     NoArticle,
     Cut,
+    PageCut,
     NotMarkup,
 }
 
 impl ExtractedParts {
-    pub fn found_nothing_selected(&self) -> bool {
-        let is_missing = |option: &str| {
-            self.notes
-                .iter()
-                .any(|note| note.option == option && note.gap == SelectionGap::NoMatch)
-        };
-        let has_no_field = self
-            .fields
-            .as_ref()
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|fields| {
-                fields
-                    .keys()
-                    .all(|name| is_missing(&format!("select.fields.{name}")))
-            });
-        has_no_field || is_missing("select.include")
+    pub fn note_the_page_was_cut(&mut self) {
+        self.notes.push(SelectionNote {
+            option: "page".to_owned(),
+            gap: SelectionGap::PageCut,
+        });
+    }
+
+    pub fn is_missing_a_selection(&self) -> bool {
+        self.notes.iter().any(|note| {
+            note.gap == SelectionGap::NoMatch
+                && (note.option == "select.include" || note.option.starts_with("select.fields."))
+        })
     }
 }
 

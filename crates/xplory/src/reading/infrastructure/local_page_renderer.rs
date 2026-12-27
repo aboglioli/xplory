@@ -13,6 +13,8 @@ use crate::reading::domain::{
     FailureCode, NetworkExchange, PageRenderer, ReadFailure, RenderRequest, RenderedPage,
 };
 
+use super::answer_reuse::reuse_of;
+
 pub struct LocalPageRenderer {
     browsing: Arc<dyn BrowsingFacade>,
 }
@@ -39,6 +41,7 @@ impl PageRenderer for LocalPageRenderer {
             .browsing
             .render_page(RenderPageCommand {
                 url: request.address.as_str().to_owned(),
+                home_url: request.scope.home().as_str().to_owned(),
                 headers: request
                     .headers
                     .iter()
@@ -76,9 +79,11 @@ impl PageRenderer for LocalPageRenderer {
             final_address: WebAddress::new(&rendered.final_url)
                 .map_err(|_| malformed("an address that cannot be read"))?,
             status: rendered.status,
+            reuse: reuse_of(&rendered.headers),
             headers: rendered.headers,
             redirects: rendered.redirects,
             content: rendered.content,
+            is_truncated: rendered.is_truncated,
             screenshot: rendered
                 .screenshot_base64
                 .map(|image| STANDARD.decode(image).map(Bytes::from))
@@ -134,6 +139,8 @@ fn failure(error: DomainError) -> ReadFailure {
 mod tests {
     use std::net::IpAddr;
 
+    use crate::access::contract::Budget;
+    use crate::access::infrastructure::MemoryBudgetKeeper;
     use crate::browsing::application::{
         BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings,
     };
@@ -144,7 +151,7 @@ mod tests {
     use crate::browsing::infrastructure::{
         DisabledBrowserEngine, MemoryBrowserEngine, MemoryPageScript, MemoryProfileStore,
     };
-    use crate::kernel::{MemoryClock, UuidV7IdGenerator};
+    use crate::kernel::{MemoryClock, OriginScope, UuidV7IdGenerator};
     use crate::reading::domain::RequestHeader;
 
     use super::*;
@@ -184,6 +191,7 @@ mod tests {
                 guard: Arc::new(HostGuard),
                 ids: Arc::new(UuidV7IdGenerator),
                 clock: Arc::new(MemoryClock::at("2026-12-21T10:00:00Z".parse().unwrap())),
+                budget: Budget::new(Arc::new(MemoryBudgetKeeper::unlimited())),
                 settings: BrowsingSettings::default(),
             },
         )))
@@ -192,6 +200,7 @@ mod tests {
     fn request(url: &str) -> RenderRequest {
         RenderRequest {
             address: WebAddress::new(url).unwrap(),
+            scope: OriginScope::new(WebAddress::new(url).unwrap()),
             headers: vec![RequestHeader::new("accept-language", "es").unwrap()],
             cookies: Vec::new(),
             timeout: Duration::from_secs(5),

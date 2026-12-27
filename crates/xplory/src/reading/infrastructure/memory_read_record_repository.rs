@@ -9,8 +9,8 @@ use crate::event_log::MemoryEventLog;
 use crate::kernel::{DomainError, Result};
 use crate::reading::contract::ReadId;
 use crate::reading::domain::{
-    BodyDigest, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository, RequestHash,
-    RestoreReadRecord,
+    BodyDigest, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository, ReadRetention,
+    RequestHash, RestoreReadRecord,
 };
 
 pub struct MemoryReadRecordRepository {
@@ -118,32 +118,38 @@ impl ReadRecordRepository for MemoryReadRecordRepository {
         self.events.append(changes.events());
         Ok(())
     }
+}
 
-    async fn expire(&self, before: DateTime<Utc>) -> Result<Vec<BodyDigest>> {
-        let mut rows = self
+#[async_trait]
+impl ReadRetention for MemoryReadRecordRepository {
+    async fn expire(&self, before: DateTime<Utc>, limit: usize) -> Result<usize> {
+        let mut removed = 0;
+        self.rows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, ((_, _, _, recorded_at), _)| {
+                let is_expired = *recorded_at < before && removed < limit;
+                removed += usize::from(is_expired);
+                !is_expired
+            });
+        Ok(removed)
+    }
+
+    async fn referenced(&self, digests: &[BodyDigest]) -> Result<Vec<BodyDigest>> {
+        let rows = self
             .rows
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let digest_of = |outcome: &ReadOutcome| match outcome {
-            ReadOutcome::Resolved { content, .. }
-            | ReadOutcome::ServedFromCache { content, .. } => Some(content.digest.clone()),
-            ReadOutcome::Failed(_) => None,
-        };
-        let mut expired = Vec::new();
-        rows.retain(|_, ((_, outcome, _, recorded_at), _)| {
-            if *recorded_at >= before {
-                return true;
-            }
-            expired.extend(digest_of(outcome));
-            false
-        });
-        expired.sort();
-        expired.dedup();
-        expired.retain(|digest| {
-            !rows
-                .values()
-                .any(|((_, outcome, ..), _)| digest_of(outcome).as_ref() == Some(digest))
-        });
-        Ok(expired)
+        Ok(digests
+            .iter()
+            .filter(|digest| {
+                rows.values().any(|((_, outcome, ..), _)| match outcome {
+                    ReadOutcome::Resolved { content, .. }
+                    | ReadOutcome::ServedFromCache { content, .. } => content.digest == **digest,
+                    ReadOutcome::Failed(_) => false,
+                })
+            })
+            .cloned()
+            .collect())
     }
 }

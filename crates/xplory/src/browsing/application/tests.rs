@@ -1,14 +1,17 @@
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::TimeDelta;
 use serde_json::json;
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 use xplory_address::WebAddress;
 
-use crate::access::contract::{Caller, Capability, KeyId};
+use crate::access::contract::{Budget, Caller, Capability, KeyId};
+use crate::access::infrastructure::MemoryBudgetKeeper;
 use crate::browsing::contract::{
     PageAction, RenderPageCommand, SessionStep, SessionStepCommand, Viewport,
 };
@@ -99,8 +102,10 @@ fn fixture() -> Fixture {
         guard: Arc::new(RobotsGuard),
         ids: Arc::new(UuidV7IdGenerator),
         clock: Arc::<MemoryClock>::clone(&clock),
+        budget: Budget::new(Arc::new(MemoryBudgetKeeper::unlimited())),
         settings: BrowsingSettings {
             max_sessions_per_key: 2,
+            max_content_chars: 64,
             ..BrowsingSettings::default()
         },
     });
@@ -127,6 +132,7 @@ fn caller(key: u128, capabilities: &[Capability], profiles: &[&str]) -> Caller {
 fn render(url: &str) -> RenderPageCommand {
     RenderPageCommand {
         url: url.to_owned(),
+        home_url: url.to_owned(),
         headers: Vec::new(),
         cookies: Vec::new(),
         timeout_ms: 5000,
@@ -306,6 +312,125 @@ async fn a_profile_serves_one_page_at_a_time() {
             .await
             .is_ok()
     );
+}
+
+#[tokio::test]
+async fn an_opening_nobody_waits_for_frees_its_profile_and_its_tab() {
+    let fixture = fixture();
+    fixture
+        .profiles
+        .save(&ProfileName::new("shop").unwrap(), &[cookie("remembered")])
+        .await
+        .unwrap();
+    let owner = caller(1, &[Capability::Render, Capability::Profile], &["shop"]);
+    fixture.engine.hold_openings();
+    let abandoned = timeout(
+        Duration::from_millis(20),
+        fixture
+            .application
+            .open_session
+            .execute(owner, Some("shop".to_owned()), None),
+    )
+    .await;
+    assert!(abandoned.is_err());
+    fixture.engine.let_openings_through();
+    let mut command = render(PAGE);
+    command.profile = Some("shop".to_owned());
+    let mut is_free = false;
+    for _ in 0..100 {
+        let outcome = fixture
+            .application
+            .render_page
+            .execute(command.clone())
+            .await;
+        if outcome.is_ok() {
+            is_free = true;
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert!(is_free);
+    assert_eq!(fixture.engine.open_pages(), 0);
+}
+
+#[tokio::test]
+async fn sessions_still_opening_count_towards_the_limit_of_their_key() {
+    let fixture = fixture();
+    let owner = caller(1, &[Capability::Render], &[]);
+    fixture.engine.hold_openings();
+    let open = || {
+        fixture
+            .application
+            .open_session
+            .execute(owner.clone(), None, None)
+    };
+    let (first, second, third, ()) = tokio::join!(open(), open(), open(), async {
+        sleep(Duration::from_millis(20)).await;
+        fixture.engine.let_openings_through();
+    });
+    let outcomes = [first, second, third];
+    assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 2);
+    let refused = outcomes
+        .into_iter()
+        .find_map(std::result::Result::err)
+        .unwrap();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn a_page_cut_at_the_limit_says_so() {
+    let fixture = fixture();
+    let long = "https://shop.example/long";
+    fixture.engine.serve(
+        long,
+        MemoryPageScript {
+            status: 200,
+            content: "x".repeat(65),
+            ..MemoryPageScript::default()
+        },
+    );
+    let cut = fixture
+        .application
+        .render_page
+        .execute(render(long))
+        .await
+        .unwrap();
+    assert!(cut.is_truncated);
+    assert_eq!(cut.content.len(), 64);
+    let whole = fixture
+        .application
+        .render_page
+        .execute(render(PAGE))
+        .await
+        .unwrap();
+    assert!(!whole.is_truncated);
+}
+
+#[tokio::test]
+async fn cookies_written_for_another_origin_never_enter_the_page() {
+    let fixture = fixture();
+    let mut command = render(PAGE);
+    command.cookies = vec![("session".to_owned(), "abc".to_owned())];
+    fixture
+        .application
+        .render_page
+        .execute(command.clone())
+        .await
+        .unwrap();
+    command.home_url = "https://start.example/".to_owned();
+    fixture
+        .application
+        .render_page
+        .execute(command)
+        .await
+        .unwrap();
+    let openings: Vec<String> = fixture
+        .engine
+        .journal()
+        .into_iter()
+        .filter(|entry| entry.starts_with("open "))
+        .collect();
+    assert_eq!(openings, ["open cookies=1", "open cookies=0"]);
 }
 
 #[tokio::test]

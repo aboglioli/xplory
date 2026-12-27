@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use xplory_address::WebAddress;
+
 use crate::kernel::{DomainError, Result};
 
 use super::page::ExtractedParts;
@@ -38,6 +40,13 @@ pub struct ReadNeeds {
 pub struct ReadWay {
     step: ReadStep,
     by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserUse {
+    Unavailable,
+    Available,
+    Required,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,8 +264,26 @@ impl FromStr for ReadWay {
     }
 }
 
+impl BrowserUse {
+    pub fn of(address: &WebAddress, can_render: bool) -> Self {
+        match (can_render, address.has_route_in_fragment()) {
+            (false, _) => Self::Unavailable,
+            (true, false) => Self::Available,
+            (true, true) => Self::Required,
+        }
+    }
+
+    fn admits(self, step: ReadStep) -> bool {
+        match self {
+            Self::Unavailable => step != ReadStep::Browser,
+            Self::Available => true,
+            Self::Required => step == ReadStep::Browser,
+        }
+    }
+}
+
 impl ReadPlan {
-    pub fn new(via: &ReadVia, needs: &ReadNeeds, can_render: bool) -> Result<Self> {
+    pub fn new(via: &ReadVia, needs: &ReadNeeds, browser: BrowserUse) -> Result<Self> {
         let forced = |step: ReadStep| match needs.unmet_by(step) {
             Some((field, reason)) => Err(DomainError::validation(field, reason)),
             None => Ok(vec![step]),
@@ -270,16 +297,24 @@ impl ReadPlan {
                 let able: Vec<ReadStep> = [ReadStep::Partial, ReadStep::Fetch, ReadStep::Browser]
                     .into_iter()
                     .filter(|step| needs.unmet_by(*step).is_none())
-                    .filter(|step| can_render || *step != ReadStep::Browser)
                     .collect();
-                if able.is_empty() {
-                    forced(ReadStep::Browser)?
-                } else {
-                    able
+                let admitted: Vec<ReadStep> = able
+                    .iter()
+                    .copied()
+                    .filter(|step| browser.admits(*step))
+                    .collect();
+                match (admitted.is_empty(), browser) {
+                    (false, _) => admitted,
+                    (true, BrowserUse::Required) if !able.is_empty() => able,
+                    (true, _) => forced(ReadStep::Browser)?,
                 }
             }
         };
         Ok(Self(steps))
+    }
+
+    pub fn only_drives_a_page(&self) -> bool {
+        !self.0.is_empty() && self.0.iter().all(ReadStep::drives_a_page)
     }
 
     pub fn steps(&self) -> &[ReadStep] {
@@ -302,7 +337,7 @@ pub fn is_sufficient(parts: &RequestedParts, extracted: &ExtractedParts) -> bool
         ]
         .into_iter()
         .any(|part| parts.contains(part));
-    if signals.script_count > 0 && extracted.found_nothing_selected() {
+    if signals.script_count > 0 && extracted.is_missing_a_selection() {
         return false;
     }
     if wants_content
@@ -342,41 +377,86 @@ mod tests {
 
     #[test]
     fn auto_starts_at_the_cheapest_step_that_can_answer() {
-        let metadata = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Metadata]), true).unwrap();
+        let metadata = ReadPlan::new(
+            &ReadVia::Auto,
+            &wanting(&[Part::Metadata]),
+            BrowserUse::Available,
+        )
+        .unwrap();
         assert_eq!(
             metadata.steps(),
             [ReadStep::Partial, ReadStep::Fetch, ReadStep::Browser]
         );
-        let text = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Text]), true).unwrap();
+        let text = ReadPlan::new(
+            &ReadVia::Auto,
+            &wanting(&[Part::Text]),
+            BrowserUse::Available,
+        )
+        .unwrap();
         assert_eq!(text.steps(), [ReadStep::Fetch, ReadStep::Browser]);
-        let screenshot =
-            ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Screenshot]), true).unwrap();
+        let screenshot = ReadPlan::new(
+            &ReadVia::Auto,
+            &wanting(&[Part::Screenshot]),
+            BrowserUse::Available,
+        )
+        .unwrap();
         assert_eq!(screenshot.steps(), [ReadStep::Browser]);
     }
 
     #[test]
     fn auto_never_plans_the_browser_when_nothing_can_render() {
-        let plan = ReadPlan::new(&ReadVia::Auto, &wanting(&[Part::Text]), false).unwrap();
+        let plan = ReadPlan::new(
+            &ReadVia::Auto,
+            &wanting(&[Part::Text]),
+            BrowserUse::Unavailable,
+        )
+        .unwrap();
         assert_eq!(plan.steps(), [ReadStep::Fetch]);
     }
 
     #[test]
+    fn auto_goes_straight_to_the_browser_for_a_route_only_scripts_can_see() {
+        let use_for =
+            |text: &str, can_render| BrowserUse::of(&WebAddress::new(text).unwrap(), can_render);
+        let route = "https://example.com/#/products/123";
+        assert_eq!(use_for(route, false), BrowserUse::Unavailable);
+        assert_eq!(
+            use_for("https://example.com/#top", true),
+            BrowserUse::Available
+        );
+        let steps = |via| {
+            ReadPlan::new(&via, &wanting(&[Part::Text]), use_for(route, true))
+                .unwrap()
+                .steps()
+                .to_vec()
+        };
+        assert_eq!(steps(ReadVia::Auto), [ReadStep::Browser]);
+        assert_eq!(steps(ReadVia::Fetch), [ReadStep::Fetch]);
+        let file = ReadPlan::new(
+            &ReadVia::Auto,
+            &wanting(&[Part::File]),
+            use_for(route, true),
+        );
+        assert_eq!(file.unwrap().steps(), [ReadStep::Fetch]);
+    }
+
+    #[test]
     fn auto_goes_straight_to_the_browser_when_a_page_is_needed() {
-        for can_render in [true, false] {
+        for browser in [BrowserUse::Available, BrowserUse::Unavailable] {
             let needs = ReadNeeds::new(
                 parts(&[Part::Metadata, Part::Text]),
                 Some("page.actions"),
                 None,
             );
-            let plan = ReadPlan::new(&ReadVia::Auto, &needs, can_render).unwrap();
-            assert_eq!(plan.steps(), [ReadStep::Browser], "{can_render}");
+            let plan = ReadPlan::new(&ReadVia::Auto, &needs, browser).unwrap();
+            assert_eq!(plan.steps(), [ReadStep::Browser], "{browser:?}");
         }
     }
 
     #[test]
     fn auto_skips_the_head_when_content_is_selected() {
         let needs = ReadNeeds::new(parts(&[Part::Metadata]), None, Some("select.include"));
-        let plan = ReadPlan::new(&ReadVia::Auto, &needs, true).unwrap();
+        let plan = ReadPlan::new(&ReadVia::Auto, &needs, BrowserUse::Available).unwrap();
         assert_eq!(plan.steps(), [ReadStep::Fetch, ReadStep::Browser]);
         assert!(!needs.is_met_by_a_description());
         assert!(wanting(&[Part::Metadata]).is_met_by_a_description());
@@ -385,7 +465,11 @@ mod tests {
 
     #[test]
     fn an_explicit_step_that_cannot_answer_is_refused_naming_the_field() {
-        let field = |via: ReadVia, needs: ReadNeeds| match ReadPlan::new(&via, &needs, true) {
+        let field = |via: ReadVia, needs: ReadNeeds| match ReadPlan::new(
+            &via,
+            &needs,
+            BrowserUse::Available,
+        ) {
             Err(DomainError::Validation { field, .. }) => Some(field),
             _ => None,
         };
@@ -418,9 +502,13 @@ mod tests {
             Some("select.include")
         );
         assert_eq!(
-            ReadPlan::new(&ReadVia::Browser, &wanting(&[Part::Text]), false)
-                .unwrap()
-                .steps(),
+            ReadPlan::new(
+                &ReadVia::Browser,
+                &wanting(&[Part::Text]),
+                BrowserUse::Unavailable
+            )
+            .unwrap()
+            .steps(),
             [ReadStep::Browser]
         );
     }
@@ -438,7 +526,7 @@ mod tests {
             );
         }
         let both = wanting(&[Part::File, Part::Screenshot]);
-        assert!(ReadPlan::new(&ReadVia::Auto, &both, true).is_err());
+        assert!(ReadPlan::new(&ReadVia::Auto, &both, BrowserUse::Available).is_err());
         assert!(ReadStep::Site.answers(Part::Metadata));
         assert!(!ReadStep::Site.answers(Part::Http));
         assert!(ReadStep::Partial.answers(Part::Http));
@@ -504,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_with_scripts_where_no_selector_matched_is_not_enough() {
+    fn a_page_with_scripts_is_not_enough_while_a_selector_has_no_match() {
         let page = |script_count, missing: &[&str]| ExtractedParts {
             fields: Some(serde_json::json!({ "name": null, "price": null })),
             notes: missing
@@ -523,7 +611,9 @@ mod tests {
         };
         let fields = RequestedParts::only(Part::Fields);
         assert!(!is_sufficient(&fields, &page(1, &["name", "price"])));
-        assert!(is_sufficient(&fields, &page(1, &["price"])));
+        assert!(!is_sufficient(&fields, &page(1, &["price"])));
+        assert!(!is_sufficient(&fields, &page(1, &["offers.price"])));
+        assert!(is_sufficient(&fields, &page(1, &[])));
         assert!(is_sufficient(&fields, &page(0, &["name", "price"])));
     }
 

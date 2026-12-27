@@ -156,6 +156,7 @@ impl CrawlSite {
             ));
         }
         let deadline = Instant::now() + Duration::from_secs(seconds);
+        let home = start.clone();
         let mut frontier = CrawlFrontier::new(start, scope);
         let mut crawl = CrawlDto {
             cost: 0,
@@ -186,7 +187,7 @@ impl CrawlSite {
             let targets = frontier.take(PAGES_AT_ONCE);
             let reads = targets
                 .iter()
-                .map(|target| self.visit(&caller, target, &request.read, next));
+                .map(|target| self.visit(&caller, &home, target, &request.read, next));
             for (target, outcome) in targets.iter().zip(join_all(reads).await) {
                 let (read, landed_on, links) = match outcome {
                     Ok(visit) => visit,
@@ -218,6 +219,7 @@ impl CrawlSite {
     async fn visit(
         &self,
         caller: &Caller,
+        home: &WebAddress,
         target: &CrawlTarget,
         options: &ReadDefaults,
         next: Option<&str>,
@@ -232,6 +234,7 @@ impl CrawlSite {
             limits: options.limits.clone().unwrap_or_default(),
         };
         let command = ReadPageCommand {
+            home: Some(home.clone()),
             trail: Some(next.map_or(PageTrail::Links, |selector| {
                 PageTrail::Next(selector.to_owned())
             })),

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout_at};
 use xplory_address::WebAddress;
 
 use crate::browsing::contract::{PageAction, PageExchangeDto, RenderPageCommand, RenderedPageDto};
@@ -11,9 +11,10 @@ use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, DestinationGuard, PageOptions,
     ProfileName, ScopedHeaders,
 };
-use crate::kernel::{DomainError, Result};
+use crate::kernel::{DomainError, OriginScope, Result};
 
 use super::browsing_settings::BrowsingSettings;
+use super::kept_text::KeptText;
 use super::page_pool::{OpenPage, PagePool};
 
 pub struct RenderPage {
@@ -46,20 +47,36 @@ impl RenderPage {
     pub async fn execute(&self, command: RenderPageCommand) -> Result<RenderedPageDto> {
         let address = WebAddress::new(&command.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?;
+        let scope = OriginScope::new(
+            WebAddress::new(&command.home_url)
+                .map_err(|error| DomainError::validation("home_url", error.to_string()))?,
+        );
         let profile = command
             .profile
             .as_deref()
             .map(ProfileName::new)
             .transpose()?;
-        let deadline = Duration::from_millis(command.timeout_ms).min(self.settings.page_timeout);
+        let allowed = Duration::from_millis(command.timeout_ms).min(self.settings.page_timeout);
         let started = Instant::now();
-        self.guard
-            .admit_navigation(&address, command.should_obey_robots)
-            .await
-            .map_err(browse_error)?;
+        let deadline = started + allowed;
+        let took_too_long = || {
+            BrowseFailure::new(
+                BrowseFailureKind::Timeout,
+                format!("the page took longer than {} ms", allowed.as_millis()),
+            )
+        };
+        timeout_at(
+            deadline,
+            self.guard
+                .admit_navigation(&address, command.should_obey_robots),
+        )
+        .await
+        .unwrap_or_else(|_| Err(took_too_long()))
+        .map_err(browse_error)?;
         let cookies = command
             .cookies
             .iter()
+            .filter(|_| scope.is_home(&address))
             .map(|(name, value)| BrowserCookie {
                 name: name.clone(),
                 value: value.clone(),
@@ -76,8 +93,8 @@ impl RenderPage {
             .open(
                 PageOptions {
                     viewport: command.viewport,
-                    timeout: deadline,
-                    headers: ScopedHeaders::new(address.clone(), command.headers.clone()),
+                    timeout: allowed,
+                    headers: ScopedHeaders::new(scope, command.headers.clone()),
                     cookies,
                     blocked: command.blocked.clone(),
                     captures: command.captures.clone(),
@@ -86,17 +103,13 @@ impl RenderPage {
                     should_record_exchanges: command.should_record_network,
                 },
                 profile,
-                deadline,
+                deadline.saturating_duration_since(Instant::now()),
             )
             .await
             .map_err(browse_error)?;
-        let outcome = match timeout(deadline, self.drive(&open, &address, &command)).await {
-            Ok(outcome) => outcome,
-            Err(_) => Err(BrowseFailure::new(
-                BrowseFailureKind::Timeout,
-                format!("the page took longer than {} ms", deadline.as_millis()),
-            )),
-        };
+        let outcome = timeout_at(deadline, self.drive(&open, &address, &command))
+            .await
+            .unwrap_or_else(|_| Err(took_too_long()));
         let closed = open.close().await;
         let mut rendered = outcome.map_err(browse_error)?;
         closed.map_err(browse_error)?;
@@ -110,7 +123,7 @@ impl RenderPage {
         address: &WebAddress,
         command: &RenderPageCommand,
     ) -> BrowseResult<RenderedPageDto> {
-        let page = open.page();
+        let page = open.page()?;
         let landing = page.goto(address).await?;
         if let Some(selector) = &command.wait_for {
             page.perform(&PageAction::WaitFor {
@@ -121,12 +134,7 @@ impl RenderPage {
         for action in &command.actions {
             page.perform(action).await?;
         }
-        let content: String = page
-            .content()
-            .await?
-            .chars()
-            .take(self.settings.max_content_chars)
-            .collect();
+        let content = KeptText::within(page.content().await?, self.settings.max_content_chars);
         let screenshot_base64 = if command.should_capture_screenshot {
             Some(STANDARD.encode(page.screenshot(command.should_capture_full_page).await?))
         } else {
@@ -173,7 +181,8 @@ impl RenderPage {
             status: landing.status,
             headers: landing.headers,
             redirects: landing.redirects,
-            content,
+            content: content.text,
+            is_truncated: content.is_truncated,
             screenshot_base64,
             network,
             captured,

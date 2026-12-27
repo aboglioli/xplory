@@ -12,7 +12,6 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage};
 use tokio::net::TcpListener;
 use xplory::access::application::IssueKeyCommand;
-use xplory::access::contract::Cost;
 use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
 use xplory::watching::domain::DestinationName;
 use xplory::watching::infrastructure::WebhookSettings;
@@ -112,7 +111,6 @@ impl Server {
             xplory: Arc::clone(&xplory),
             is_auth_required,
             request_timeout: Duration::from_secs(30),
-            session_cost: Cost::new(5),
             metrics: Arc::new(Metrics::default()),
             idempotent: Arc::new(IdempotentAnswers::new(64 * 1024)),
         };

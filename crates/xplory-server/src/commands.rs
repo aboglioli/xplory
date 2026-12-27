@@ -6,7 +6,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::{MissedTickBehavior, interval};
 use xplory::Xplory;
 use xplory::access::application::{IssueKeyCommand, RevokeKeyCommand};
-use xplory::access::contract::{Caller, Capability, Cost};
+use xplory::access::contract::{Caller, Capability};
 use xplory::browsing::application::ImportProfileCommand;
 use xplory::postgres::PostgresDatabase;
 
@@ -40,7 +40,6 @@ async fn serve(config: Config) -> Result<(), String> {
         xplory: Arc::clone(&xplory),
         is_auth_required: config.auth.required,
         request_timeout: config.request_timeout(),
-        session_cost: Cost::new(config.costs.browser),
         metrics: Metrics::exported(),
         idempotent: Arc::new(IdempotentAnswers::new(config.server.max_body_bytes)),
     };

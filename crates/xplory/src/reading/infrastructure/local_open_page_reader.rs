@@ -62,6 +62,7 @@ impl OpenPageReader for LocalOpenPageReader {
         Ok(OpenPageSnapshot {
             address,
             markup: shown.content.unwrap_or_default(),
+            is_truncated: shown.is_truncated,
             picture,
         })
     }

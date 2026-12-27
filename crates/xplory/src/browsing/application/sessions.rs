@@ -1,15 +1,15 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
-use crate::access::contract::{Caller, Capability, KeyId};
+use crate::access::contract::{Budget, Caller, Capability, Cost, KeyId};
 use crate::browsing::contract::{
     SessionDto, SessionStep, SessionStepCommand, SessionStepDto, Viewport,
 };
@@ -20,6 +20,7 @@ use crate::browsing::domain::{
 use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 
 use super::browsing_settings::BrowsingSettings;
+use super::kept_text::KeptText;
 use super::page_pool::{OpenPage, PagePool};
 use super::render_page::browse_error;
 
@@ -53,7 +54,18 @@ pub struct SessionRegistry {
     ids: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
     settings: BrowsingSettings,
-    session_by_id: Mutex<HashMap<String, Arc<Session>>>,
+    book: Mutex<SessionBook>,
+}
+
+#[derive(Default)]
+struct SessionBook {
+    session_by_id: HashMap<String, Arc<Session>>,
+    opening_by_owner: HashMap<KeyId, usize>,
+}
+
+struct SessionPlace {
+    registry: Arc<SessionRegistry>,
+    owner: KeyId,
 }
 
 struct Session {
@@ -68,6 +80,7 @@ struct Session {
 
 pub struct OpenSession {
     registry: Arc<SessionRegistry>,
+    budget: Budget,
 }
 
 pub struct RunSessionStep {
@@ -104,23 +117,44 @@ impl SessionRegistry {
             ids,
             clock,
             settings,
-            session_by_id: Mutex::new(HashMap::new()),
+            book: Mutex::new(SessionBook::default()),
         }
     }
 
-    fn sessions(&self) -> Vec<Arc<Session>> {
-        self.session_by_id
+    fn book(&self) -> MutexGuard<'_, SessionBook> {
+        self.book
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .values()
-            .map(Arc::clone)
-            .collect()
+    }
+
+    fn reserve(self: &Arc<Self>, owner: KeyId) -> Result<SessionPlace> {
+        let mut book = self.book();
+        let opening = book.opening_by_owner.get(&owner).copied().unwrap_or(0);
+        let owned = opening
+            + book
+                .session_by_id
+                .values()
+                .filter(|session| session.owner == owner)
+                .count();
+        if owned >= self.settings.max_sessions_per_key {
+            return Err(DomainError::conflict(format!(
+                "this key already has {owned} open sessions; close one first"
+            )));
+        }
+        book.opening_by_owner.insert(owner, opening + 1);
+        Ok(SessionPlace {
+            registry: Arc::clone(self),
+            owner,
+        })
+    }
+
+    fn sessions(&self) -> Vec<Arc<Session>> {
+        self.book().session_by_id.values().map(Arc::clone).collect()
     }
 
     fn find(&self, caller: &Caller, session_id: &str) -> Result<Arc<Session>> {
-        self.session_by_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.book()
+            .session_by_id
             .get(session_id)
             .filter(|session| session.owner == caller.key_id() || caller.can(Capability::Admin))
             .map(Arc::clone)
@@ -128,10 +162,28 @@ impl SessionRegistry {
     }
 
     fn forget(&self, session_id: &str) -> Option<Arc<Session>> {
-        self.session_by_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(session_id)
+        self.book().session_by_id.remove(session_id)
+    }
+}
+
+impl SessionPlace {
+    fn fill(self, session: Arc<Session>) {
+        self.registry
+            .book()
+            .session_by_id
+            .insert(session.id.clone(), session);
+    }
+}
+
+impl Drop for SessionPlace {
+    fn drop(&mut self) {
+        let mut book = self.registry.book();
+        if let Some(opening) = book.opening_by_owner.get_mut(&self.owner) {
+            *opening -= 1;
+            if *opening == 0 {
+                book.opening_by_owner.remove(&self.owner);
+            }
+        }
     }
 }
 
@@ -180,8 +232,12 @@ impl Session {
 }
 
 impl OpenSession {
-    pub fn new(registry: Arc<SessionRegistry>) -> Self {
-        Self { registry }
+    pub fn new(registry: Arc<SessionRegistry>, budget: Budget) -> Self {
+        Self { registry, budget }
+    }
+
+    pub fn cost(&self) -> Cost {
+        self.registry.settings.session_cost
     }
 
     pub async fn execute(
@@ -198,17 +254,10 @@ impl OpenSession {
             })
             .transpose()?;
         let registry = &self.registry;
-        let owned = registry
-            .sessions()
-            .iter()
-            .filter(|session| session.owner == caller.key_id())
-            .count();
-        if owned >= registry.settings.max_sessions_per_key {
-            return Err(DomainError::conflict(format!(
-                "this key already has {owned} open sessions; close one first"
-            )));
-        }
-        let open = registry
+        let place = registry.reserve(caller.key_id())?;
+        let mut hold = self.budget.hold_exactly(&caller, self.cost()).await?;
+        hold.spend(self.cost());
+        let opened = registry
             .pool
             .open(
                 PageOptions {
@@ -225,8 +274,16 @@ impl OpenSession {
                 profile.clone(),
                 registry.settings.page_timeout,
             )
-            .await
-            .map_err(browse_error)?;
+            .await;
+        let open = match opened {
+            Ok(open) => open,
+            Err(failure) => {
+                hold.take_back(self.cost());
+                hold.settle().await;
+                return Err(browse_error(failure));
+            }
+        };
+        hold.settle().await;
         let now = registry.clock.now();
         let session = Arc::new(Session {
             id: registry.ids.generate().to_string(),
@@ -237,11 +294,7 @@ impl OpenSession {
             url: Mutex::new(None),
             open: AsyncMutex::new(Some(open)),
         });
-        registry
-            .session_by_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(session.id.clone(), Arc::clone(&session));
+        place.fill(Arc::clone(&session));
         Ok(session.dto())
     }
 }
@@ -277,12 +330,13 @@ impl RunSessionStep {
     }
 
     async fn run(&self, open: &OpenPage, step: &SessionStep) -> BrowseResult<SessionStepDto> {
-        let page = open.page();
+        let page = open.page()?;
         let mut answer = SessionStepDto {
             url: None,
             status: None,
             value: None,
             content: None,
+            is_truncated: false,
             screenshot_base64: None,
         };
         match step {
@@ -301,23 +355,21 @@ impl RunSessionStep {
                 answer.value = Some(page.evaluate(script, argument).await?)
             }
             SessionStep::Content => {
-                answer.content = Some(
-                    page.content()
-                        .await?
-                        .chars()
-                        .take(self.registry.settings.max_content_chars)
-                        .collect(),
+                let kept = KeptText::within(
+                    page.content().await?,
+                    self.registry.settings.max_content_chars,
                 );
+                answer.is_truncated = kept.is_truncated;
+                answer.content = Some(kept.text);
             }
             SessionStep::Text => {
                 let text = page.evaluate(TEXT_SCRIPT, &Value::Null).await?;
-                answer.content = Some(
-                    text.as_str()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(self.registry.settings.max_content_chars)
-                        .collect(),
+                let kept = KeptText::within(
+                    text.as_str().unwrap_or_default().to_owned(),
+                    self.registry.settings.max_content_chars,
                 );
+                answer.is_truncated = kept.is_truncated;
+                answer.content = Some(kept.text);
             }
             SessionStep::Find { text } => {
                 answer.value = Some(page.evaluate(FIND_SCRIPT, &json!(text)).await?)
@@ -446,9 +498,9 @@ impl CloseIdleSessions {
 
     pub async fn execute(&self) -> Result<usize> {
         let registry = &self.registry;
-        let idle_time =
-            TimeDelta::from_std(registry.settings.session_idle_time).unwrap_or(TimeDelta::MAX);
-        let limit = registry.clock.now() - idle_time;
+        let limit = registry
+            .clock
+            .before_now(registry.settings.session_idle_time);
         let mut closed = 0;
         for session in registry.sessions() {
             if session.last_used_at() > limit {

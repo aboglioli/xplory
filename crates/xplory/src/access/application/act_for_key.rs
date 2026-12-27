@@ -1,9 +1,8 @@
 use std::sync::Arc;
-use std::time::Duration;
 
-use crate::access::contract::{Caller, KeyId};
+use crate::access::contract::{Caller, Cost, KeyId};
 use crate::access::domain::{BudgetLedger, KeyRepository};
-use crate::kernel::{Clock, DomainError, Result};
+use crate::kernel::{Clock, Result};
 
 pub struct ActForKey {
     keys: Arc<dyn KeyRepository>,
@@ -28,14 +27,11 @@ impl ActForKey {
         let now = self.clock.now();
         let key = self.keys.get(&key_id).await?;
         let caller = key.caller_at(now)?;
-        let daily_cost = key.limits().daily_cost();
-        if daily_cost > 0
-            && self.ledger.spent(&key_id, now.date_naive()).await?.units() >= daily_cost
+        let budget = key.limits().daily_budget();
+        if budget.limit().is_some()
+            && budget.is_spent(self.ledger.spent(&key_id, now.date_naive()).await?)
         {
-            return Err(DomainError::limited(
-                format!("the daily budget of {daily_cost} is spent"),
-                Duration::from_secs(3600),
-            ));
+            return Err(budget.refusal(Cost::FREE, now));
         }
         Ok(caller)
     }

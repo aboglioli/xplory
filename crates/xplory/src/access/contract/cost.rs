@@ -20,6 +20,10 @@ impl Cost {
         self.0
     }
 
+    pub fn less(self, other: Self) -> Self {
+        Self(self.0.saturating_sub(other.0))
+    }
+
     pub fn is_free(&self) -> bool {
         self.0 == 0
     }

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use xplory_address::WebAddress;
 
 use crate::browsing::contract::{AccessibleNode, PageAction};
@@ -25,6 +26,7 @@ pub struct MemoryBrowserEngine {
     script_by_address: Mutex<HashMap<String, MemoryPageScript>>,
     journal: Arc<Mutex<Vec<String>>>,
     open_pages: Arc<Mutex<usize>>,
+    are_openings_held: watch::Sender<bool>,
 }
 
 struct MemoryBrowserPage {
@@ -52,6 +54,14 @@ impl MemoryBrowserEngine {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(address.to_owned(), script);
+    }
+
+    pub fn hold_openings(&self) {
+        self.are_openings_held.send_replace(true);
+    }
+
+    pub fn let_openings_through(&self) {
+        self.are_openings_held.send_replace(false);
     }
 
     pub fn journal(&self) -> Vec<String> {
@@ -102,6 +112,11 @@ impl BrowserEngine for MemoryBrowserEngine {
     }
 
     async fn open(&self, options: &PageOptions) -> BrowseResult<Box<dyn BrowserPage>> {
+        let _ = self
+            .are_openings_held
+            .subscribe()
+            .wait_for(|is_held| !is_held)
+            .await;
         *self
             .open_pages
             .lock()

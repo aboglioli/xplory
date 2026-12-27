@@ -157,7 +157,8 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::net::TcpListener;
 
-    use crate::access::contract::{Caller, Capability, Cost};
+    use crate::access::contract::{Budget, Caller, Capability, Cost};
+    use crate::access::infrastructure::MemoryBudgetKeeper;
     use crate::kernel::ErrorCode;
     use crate::search::application::{SearchWeb, SearchWebCommand};
     use crate::search::infrastructure::DisabledWebSearcher;
@@ -207,11 +208,43 @@ mod tests {
         }
     }
 
+    fn unlimited() -> Budget {
+        Budget::new(Arc::new(MemoryBudgetKeeper::unlimited()))
+    }
+
+    #[tokio::test]
+    async fn a_search_the_budget_cannot_pay_never_reaches_the_engine() {
+        let (address, seen) = engine().await;
+        let keeper = Arc::new(MemoryBudgetKeeper::limited_to(Cost::new(3)));
+        let search = SearchWeb::new(
+            Arc::new(SearxngWebSearcher::new(&address, Duration::from_secs(5)).unwrap()),
+            Budget::new(Arc::<MemoryBudgetKeeper>::clone(&keeper)),
+            Cost::new(2),
+            10,
+        );
+        let mut keyed = command(1);
+        keyed.caller = Caller::new(
+            crate::access::contract::KeyId::new(uuid::Uuid::from_u128(1)),
+            "searcher".to_owned(),
+            [Capability::Search].into_iter().collect(),
+            Default::default(),
+        );
+        search.execute(keyed.clone()).await.unwrap();
+        let asked = seen.lock().unwrap().len();
+        assert_eq!(
+            search.execute(keyed).await.unwrap_err().code(),
+            ErrorCode::Limited
+        );
+        assert_eq!(seen.lock().unwrap().len(), asked);
+        assert_eq!(keeper.spent(), Cost::new(2));
+    }
+
     #[tokio::test]
     async fn results_are_cleaned_deduplicated_and_paged_until_the_limit() {
         let (address, seen) = engine().await;
         let search = SearchWeb::new(
             Arc::new(SearxngWebSearcher::new(&address, Duration::from_secs(5)).unwrap()),
+            unlimited(),
             Cost::new(2),
             10,
         );
@@ -248,6 +281,7 @@ mod tests {
         let (address, seen) = engine().await;
         let search = SearchWeb::new(
             Arc::new(SearxngWebSearcher::new(&address, Duration::from_secs(5)).unwrap()),
+            unlimited(),
             Cost::new(2),
             10,
         );
@@ -260,6 +294,7 @@ mod tests {
         let (address, _) = engine().await;
         let search = SearchWeb::new(
             Arc::new(SearxngWebSearcher::new(&address, Duration::from_secs(5)).unwrap()),
+            unlimited(),
             Cost::new(2),
             10,
         );
@@ -296,6 +331,7 @@ mod tests {
             Arc::new(
                 SearxngWebSearcher::new("http://127.0.0.1:1", Duration::from_secs(2)).unwrap(),
             ),
+            unlimited(),
             Cost::new(2),
             10,
         );
@@ -303,7 +339,7 @@ mod tests {
             unreachable.execute(command(3)).await.unwrap_err().code(),
             ErrorCode::Unavailable
         );
-        let disabled = SearchWeb::new(Arc::new(DisabledWebSearcher), Cost::new(2), 10);
+        let disabled = SearchWeb::new(Arc::new(DisabledWebSearcher), unlimited(), Cost::new(2), 10);
         assert!(!disabled.is_available());
         assert_eq!(
             disabled.execute(command(3)).await.unwrap_err().code(),

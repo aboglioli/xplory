@@ -2,8 +2,10 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
+use tracing::warn;
 
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserEngine, BrowserPage, PageOptions,
@@ -18,13 +20,21 @@ pub struct PagePool {
     busy_profiles: Arc<Mutex<HashSet<ProfileName>>>,
 }
 
-#[must_use = "dropping an open page without closing it leaves its tab open in the browser"]
+#[must_use = "dropping an open page without closing it does not save its profile"]
 pub struct OpenPage {
-    page: Box<dyn BrowserPage>,
-    profile: Option<ProfileName>,
+    held: Option<HeldPage>,
     profiles: Arc<dyn ProfileStore>,
-    busy_profiles: Arc<Mutex<HashSet<ProfileName>>>,
+}
+
+struct HeldPage {
+    page: Box<dyn BrowserPage>,
+    lease: Option<ProfileLease>,
     _slot: OwnedSemaphorePermit,
+}
+
+struct ProfileLease {
+    name: ProfileName,
+    busy_profiles: Arc<Mutex<HashSet<ProfileName>>>,
 }
 
 impl PagePool {
@@ -74,7 +84,10 @@ impl PagePool {
                     "the browser is shutting down",
                 )
             })?;
-        if let Some(name) = &profile {
+        let lease = profile
+            .map(|name| ProfileLease::take(name, &self.busy_profiles))
+            .transpose()?;
+        if let Some(ProfileLease { name, .. }) = &lease {
             let stored = self
                 .profiles
                 .load(name)
@@ -86,69 +99,106 @@ impl PagePool {
                         format!("the profile {name} does not exist"),
                     )
                 })?;
-            let mut busy = self
-                .busy_profiles
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !busy.insert(name.clone()) {
-                return Err(BrowseFailure::new(
-                    BrowseFailureKind::ProfileBusy,
-                    format!("the profile {name} is in use by another page"),
-                ));
-            }
             options.cookies.extend(stored);
         }
-        match self.engine.open(&options).await {
-            Ok(page) => Ok(OpenPage {
-                page,
-                profile,
-                profiles: Arc::clone(&self.profiles),
-                busy_profiles: Arc::clone(&self.busy_profiles),
-                _slot: slot,
-            }),
-            Err(failure) => {
-                if let Some(name) = &profile {
-                    self.busy_profiles
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .remove(name);
-                }
-                Err(failure)
-            }
-        }
+        let engine = Arc::clone(&self.engine);
+        let profiles = Arc::clone(&self.profiles);
+        let opening = tokio::spawn(async move {
+            let page = engine.open(&options).await?;
+            Ok(OpenPage {
+                held: Some(HeldPage {
+                    page,
+                    lease,
+                    _slot: slot,
+                }),
+                profiles,
+            })
+        });
+        opening.await.unwrap_or_else(|_| {
+            Err(BrowseFailure::new(
+                BrowseFailureKind::Unavailable,
+                "the browser failed while opening a page",
+            ))
+        })
     }
 }
 
 impl OpenPage {
-    pub fn page(&self) -> &dyn BrowserPage {
-        &*self.page
+    pub fn page(&self) -> BrowseResult<&dyn BrowserPage> {
+        self.held
+            .as_ref()
+            .map(|held| &*held.page)
+            .ok_or_else(|| BrowseFailure::new(BrowseFailureKind::Unavailable, "the page is closed"))
     }
 
-    pub fn profile(&self) -> Option<&ProfileName> {
-        self.profile.as_ref()
+    pub async fn close(mut self) -> BrowseResult<()> {
+        let saved = self.save_profile().await;
+        let closed = self.page()?.close().await;
+        self.held = None;
+        saved.and(closed)
     }
 
-    pub async fn close(self) -> BrowseResult<()> {
-        if let Some(name) = &self.profile
-            && let Ok(cookies) = self.page.cookies().await
-        {
-            self.profiles
-                .save(name, &cookies)
-                .await
-                .map_err(unavailable)?;
-        }
-        self.page.close().await
+    async fn save_profile(&self) -> BrowseResult<()> {
+        let Some(HeldPage {
+            page,
+            lease: Some(lease),
+            ..
+        }) = &self.held
+        else {
+            return Ok(());
+        };
+        let Ok(cookies) = page.cookies().await else {
+            return Ok(());
+        };
+        self.profiles
+            .save(&lease.name, &cookies)
+            .await
+            .map_err(unavailable)
     }
 }
 
 impl Drop for OpenPage {
     fn drop(&mut self) {
-        if let Some(name) = &self.profile {
-            self.busy_profiles
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(name);
+        if let Some(held) = self.held.take()
+            && let Ok(runtime) = Handle::try_current()
+        {
+            runtime.spawn(async move {
+                if let Err(failure) = held.page.close().await {
+                    warn!(%failure, "an abandoned page could not be closed");
+                }
+            });
         }
+    }
+}
+
+impl ProfileLease {
+    fn take(
+        name: ProfileName,
+        busy_profiles: &Arc<Mutex<HashSet<ProfileName>>>,
+    ) -> BrowseResult<Self> {
+        let is_free = busy_profiles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(name.clone());
+        if !is_free {
+            return Err(BrowseFailure::new(
+                BrowseFailureKind::ProfileBusy,
+                format!("the profile {name} is in use by another page"),
+            ));
+        }
+        Ok(Self {
+            name,
+            busy_profiles: Arc::clone(busy_profiles),
+        })
+    }
+}
+
+impl Drop for ProfileLease {
+    fn drop(&mut self) {
+        self.busy_profiles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.name);
     }
 }
 

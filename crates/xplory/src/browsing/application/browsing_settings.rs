@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use crate::access::contract::Cost;
+
 #[derive(Debug, Clone)]
 pub struct BrowsingSettings {
     pub max_pages: usize,
@@ -7,6 +9,7 @@ pub struct BrowsingSettings {
     pub session_idle_time: Duration,
     pub max_sessions_per_key: usize,
     pub max_content_chars: usize,
+    pub session_cost: Cost,
 }
 
 impl Default for BrowsingSettings {
@@ -17,6 +20,7 @@ impl Default for BrowsingSettings {
             session_idle_time: Duration::from_secs(30 * 60),
             max_sessions_per_key: 4,
             max_content_chars: 2_000_000,
+            session_cost: Cost::new(5),
         }
     }
 }

@@ -23,6 +23,7 @@ use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
     DestinationGuard, PageOptions, ScopedHeaders,
 };
+use crate::kernel::OriginScope;
 
 use super::{CdpBrowserEngine, CdpSettings, PolicyForwardProxy};
 
@@ -150,7 +151,8 @@ async fn stage() -> Stage {
         .route("/inner", get(|| async { Html(INNER) }))
         .route(
             "/data.json",
-            get(|| async { ([("content-type", "application/json")], r#"{"price":100}"#) }),
+            get(|| async { ([("content-type", "application/json")], r#"{"price":100}"#) })
+                .post(|| async { ([("content-type", "application/json")], r#"{"price":100}"#) }),
         )
         .route(
             "/pixel.png",
@@ -264,7 +266,7 @@ fn options(
         },
         timeout: Duration::from_secs(20),
         headers: ScopedHeaders::new(
-            home.clone(),
+            OriginScope::new(home.clone()),
             vec![
                 ("x-extra".to_owned(), "from-xplory".to_owned()),
                 ("authorization".to_owned(), "Bearer secret".to_owned()),
@@ -393,10 +395,7 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
             Some("Bearer secret".to_owned())
         )
     );
-    assert_eq!(
-        sent_to("cdn.site.test"),
-        (Some("from-xplory".to_owned()), None)
-    );
+    assert_eq!(sent_to("cdn.site.test"), (None, None));
     assert_eq!(sent_to("other.test"), (None, None));
 
     let screenshot = page.screenshot(true).await.unwrap();
@@ -576,7 +575,7 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     light.goto(&home).await.unwrap();
     light
         .evaluate(
-            "() => fetch('/data.json').then((r) => r.json())",
+            "() => fetch('/data.json', { method: 'POST' }).then((r) => r.json())",
             &Value::Null,
         )
         .await
@@ -591,6 +590,7 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     }
     assert_eq!(captured.len(), 1, "{captured:?}");
     assert!(captured[0].address.ends_with("/data.json"));
+    assert_eq!(captured[0].method, "POST");
     assert_eq!(captured[0].body.as_deref(), Some(r#"{"price":100}"#));
     assert_eq!(
         captured[0].content_type.as_deref(),

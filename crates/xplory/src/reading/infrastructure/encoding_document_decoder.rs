@@ -104,6 +104,7 @@ mod tests {
             redirects: 0,
             elapsed: Duration::ZERO,
             is_truncated: false,
+            reuse: crate::reading::domain::Reuse::Anyone,
         }
     }
 

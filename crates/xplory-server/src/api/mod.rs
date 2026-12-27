@@ -28,7 +28,6 @@ use axum::{Json, Router};
 use opentelemetry::global;
 use serde::Serialize;
 use xplory::Xplory;
-use xplory::access::contract::Cost;
 
 pub(crate) use idempotency::IdempotentAnswers;
 pub(crate) use problem::Problem;
@@ -40,7 +39,6 @@ pub(crate) struct ApiState {
     pub(crate) xplory: Arc<Xplory>,
     pub(crate) is_auth_required: bool,
     pub(crate) request_timeout: Duration,
-    pub(crate) session_cost: Cost,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) idempotent: Arc<IdempotentAnswers>,
 }

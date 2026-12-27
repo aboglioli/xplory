@@ -1,4 +1,5 @@
 mod admit_destination;
+mod content_archive;
 mod crawl_site;
 mod describe_ways;
 mod expire_reads;
@@ -70,8 +71,16 @@ impl ReadingApplication {
         );
         let read_page = Arc::new(ReadPage::new(deps));
         Self {
-            get_read: GetRead::new(Arc::clone(&records), Arc::clone(&bodies)),
-            get_attachment: GetAttachment::new(Arc::clone(&records), Arc::clone(&bodies)),
+            get_read: GetRead::new(
+                Arc::clone(&records),
+                Arc::clone(&bodies),
+                Arc::clone(&clock),
+            ),
+            get_attachment: GetAttachment::new(
+                Arc::clone(&records),
+                Arc::clone(&bodies),
+                Arc::clone(&clock),
+            ),
             list_reads: ListReads::new(Arc::clone(&records), history_page_size),
             expire_reads: ExpireReads::new(records, bodies, clock, retention),
             describe_ways,

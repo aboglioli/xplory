@@ -146,6 +146,11 @@ impl WebAddress {
         self.0.fragment()
     }
 
+    pub fn has_route_in_fragment(&self) -> bool {
+        self.fragment()
+            .is_some_and(|fragment| fragment.starts_with('/') || fragment.starts_with("!/"))
+    }
+
     pub fn is_insecure(&self) -> bool {
         self.0.scheme() == "http"
     }
@@ -317,6 +322,16 @@ mod tests {
     fn the_cache_key_drops_the_fragment_and_keeps_the_query() {
         let address = WebAddress::new("https://example.com/p?b=2&a=1#section").unwrap();
         assert_eq!(address.cache_key(), "https://example.com/p?b=2&a=1");
+    }
+
+    #[test]
+    fn a_fragment_that_is_a_path_names_a_route_and_a_section_does_not() {
+        let is_route = |text: &str| WebAddress::new(text).unwrap().has_route_in_fragment();
+        assert!(is_route("https://example.com/#/products/123"));
+        assert!(is_route("https://example.com/#!/products/123"));
+        assert!(!is_route("https://example.com/#section"));
+        assert!(!is_route("https://example.com/#"));
+        assert!(!is_route("https://example.com/"));
     }
 
     #[test]

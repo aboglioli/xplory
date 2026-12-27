@@ -17,7 +17,7 @@ mod requested_parts;
 mod site_metadata_resolver;
 mod site_rules;
 
-pub use body_store::{BodyDigest, BodyStore};
+pub use body_store::{BodyDigest, BodyStore, StaleBodies};
 pub use crawl_frontier::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
 pub use destination_policy::{DestinationPolicy, PrivateAllowance};
 pub use document_extractor::{
@@ -26,7 +26,7 @@ pub use document_extractor::{
 };
 pub use document_fetcher::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FetchedDocument, RequestCookie,
-    RequestHeader, RobotsRule,
+    RequestHeader, Reuse, RobotsRule,
 };
 pub use field_rules::{FieldPlace, FieldRule, FieldRules, FieldValue};
 pub use host_resolver::HostResolver;
@@ -36,12 +36,12 @@ pub use page::{
     ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
 };
 pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPage};
-pub use program_reader::ProgramReader;
+pub use program_reader::{ProgramAnswer, ProgramReader};
 pub use read_failure::{FailureCode, ReadFailure};
-pub use read_plan::{ReadNeeds, ReadPlan, ReadStep, ReadVia, ReadWay, is_sufficient};
+pub use read_plan::{BrowserUse, ReadNeeds, ReadPlan, ReadStep, ReadVia, ReadWay, is_sufficient};
 pub use read_record::{
     ReadEffort, ReadIntent, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository,
-    RequestHash, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
+    ReadRetention, RequestHash, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
 };
 pub use request_fingerprinter::RequestFingerprinter;
 pub use requested_parts::{Part, RequestedParts};

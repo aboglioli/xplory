@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
-use crate::access::contract::{Caller, Capability};
+use crate::access::contract::{Budget, Caller, Capability};
 use crate::kernel::{DomainError, Result};
 use crate::scripting::contract::{ProgramReferenceDto, RunDto, RunFailureCode, RunFailureDto};
 use crate::scripting::domain::{
@@ -28,6 +28,7 @@ pub struct RunScript {
     translator: Arc<dyn SourceTranslator>,
     runtime: Arc<dyn ScriptRuntime>,
     hosts: Arc<dyn ProgramHostProvider>,
+    budget: Budget,
     settings: ScriptingSettings,
     running: Semaphore,
 }
@@ -38,6 +39,7 @@ impl RunScript {
         translator: Arc<dyn SourceTranslator>,
         runtime: Arc<dyn ScriptRuntime>,
         hosts: Arc<dyn ProgramHostProvider>,
+        budget: Budget,
         settings: ScriptingSettings,
     ) -> Self {
         Self {
@@ -45,6 +47,7 @@ impl RunScript {
             translator,
             runtime,
             hosts,
+            budget,
             settings,
             running: Semaphore::new(settings.max_concurrent_runs.max(1)),
         }
@@ -87,12 +90,17 @@ impl RunScript {
                 ));
             }
         };
+        let mut hold = self
+            .budget
+            .hold_exactly(&command.caller, self.settings.run_cost)
+            .await?;
+        hold.spend(self.settings.run_cost);
         let runnable = match self.translator.translate(&source) {
             Ok(runnable) => runnable,
             Err(failure) => {
                 return Ok(failed(
                     &failure,
-                    self.settings.run_cost.units(),
+                    hold.settle().await.units(),
                     0,
                     0,
                     self.runtime.name().to_owned(),
@@ -124,7 +132,7 @@ impl RunScript {
                 Arc::clone(&host),
             )
             .await;
-        let cost = (self.settings.run_cost + host.finish().await).units();
+        let cost = (host.finish().await + hold.settle().await).units();
         let runtime = self.runtime.name().to_owned();
         Ok(match outcome {
             Ok(outcome) => RunDto {

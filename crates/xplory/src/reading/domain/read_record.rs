@@ -15,7 +15,7 @@ use super::read_plan::{ReadStep, ReadVia, ReadWay};
 use super::requested_parts::RequestedParts;
 
 #[async_trait]
-pub trait ReadRecordRepository: Send + Sync {
+pub trait ReadRecordRepository: ReadRetention {
     async fn find(&self, id: &ReadId) -> Result<Option<ReadRecord>>;
     async fn find_fresh(
         &self,
@@ -24,7 +24,12 @@ pub trait ReadRecordRepository: Send + Sync {
     ) -> Result<Option<ReadRecord>>;
     async fn search(&self, query: &ReadRecordQuery) -> Result<Vec<ReadRecord>>;
     async fn save(&self, record: &mut ReadRecord) -> Result<()>;
-    async fn expire(&self, before: DateTime<Utc>) -> Result<Vec<BodyDigest>>;
+}
+
+#[async_trait]
+pub trait ReadRetention: Send + Sync {
+    async fn expire(&self, before: DateTime<Utc>, limit: usize) -> Result<usize>;
+    async fn referenced(&self, digests: &[BodyDigest]) -> Result<Vec<BodyDigest>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
