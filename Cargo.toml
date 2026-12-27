@@ -29,6 +29,7 @@ futures = "0.3"
 hex = "0.4"
 hmac = "0.13"
 htmd = "0.8"
+jsonschema = { version = "0.67", default-features = false }
 rand = "0.10"
 rquickjs = "0.15"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "gzip", "brotli", "stream", "json", "query"] }
@@ -46,6 +47,8 @@ uuid = { version = "1", features = ["v7", "serde"] }
 psl = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_json_path = "0.7.2"
+serde_path_to_error = "0.1"
 swc_common = "28"
 swc_ts_fast_strip = "62"
 testcontainers = "0.29"

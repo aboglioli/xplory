@@ -23,9 +23,12 @@ pub struct RunProgramCommand {
 /// why and the HTTP status of this answer is still 200.
 pub struct RunDto {
     pub ok: bool,
-    /// What the function returned, as JSON.
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    /// What the function returned, as JSON; `null` when it returned nothing. Absent when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Value>))]
     pub value: Option<Value>,
+    /// Present when `ok` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<RunFailureDto>,
     /// What the script wrote with `console.log`.
     pub logs: Vec<String>,
@@ -38,6 +41,7 @@ pub struct RunDto {
     #[cfg_attr(feature = "openapi", schema(example = "quickjs"))]
     pub runtime: String,
     /// The stored program that ran, when the run named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<ProgramReferenceDto>,
 }
 

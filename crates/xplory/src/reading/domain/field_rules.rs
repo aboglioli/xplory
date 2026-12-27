@@ -7,16 +7,25 @@ const MAX_DEPTH: usize = 3;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_SELECTOR_CHARS: usize = 500;
 const ELEMENT_ITSELF: &str = ":scope";
+const DATA_ROOT: char = '$';
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldRules(BTreeMap<String, FieldRule>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldRule {
-    selector: Option<String>,
-    attribute: Option<String>,
+    place: FieldPlace,
     value: FieldValue,
     takes_all: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FieldPlace {
+    Element {
+        selector: Option<String>,
+        attribute: Option<String>,
+    },
+    Data(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -53,6 +62,18 @@ impl FieldRules {
         self.0.iter().map(|(name, rule)| (name.as_str(), rule))
     }
 
+    pub fn reads_elements(&self) -> bool {
+        self.0
+            .values()
+            .any(|rule| matches!(rule.place, FieldPlace::Element { .. }))
+    }
+
+    pub fn reads_data(&self) -> bool {
+        self.0
+            .values()
+            .any(|rule| matches!(rule.place, FieldPlace::Data(_)))
+    }
+
     pub fn canonical(&self) -> String {
         let fields: Vec<String> = self
             .0
@@ -77,6 +98,9 @@ impl FieldRules {
 
 impl FieldRule {
     pub fn new(place: &str, value: FieldValue) -> Result<Self> {
+        if place.trim_start().starts_with(DATA_ROOT) {
+            return Self::in_data(place.trim(), value);
+        }
         let (selector, attribute) = split_attribute(place);
         if selector.is_none() && attribute.is_none()
             || selector
@@ -92,8 +116,34 @@ impl FieldRule {
             ));
         }
         Ok(Self {
-            selector,
-            attribute,
+            place: FieldPlace::Element {
+                selector,
+                attribute,
+            },
+            value,
+            takes_all: false,
+        })
+    }
+
+    fn in_data(path: &str, value: FieldValue) -> Result<Self> {
+        if path.len() > MAX_SELECTOR_CHARS {
+            return Err(invalid("has an oversized path"));
+        }
+        match &value {
+            FieldValue::Html | FieldValue::Markdown => {
+                return Err(invalid(
+                    "a value of the data comes back as it is; it is not html or markdown",
+                ));
+            }
+            FieldValue::Object(fields) if fields.reads_elements() => {
+                return Err(invalid(
+                    "holds only data, so every field inside it is a path that starts with $",
+                ));
+            }
+            _ => {}
+        }
+        Ok(Self {
+            place: FieldPlace::Data(path.to_owned()),
             value,
             takes_all: false,
         })
@@ -103,7 +153,7 @@ impl FieldRule {
         if self.takes_all {
             return Err(invalid("a list cannot hold another list"));
         }
-        if self.selector.is_none() {
+        if matches!(self.place, FieldPlace::Element { selector: None, .. }) {
             return Err(invalid(
                 "a list needs a selector that can match more than the element itself",
             ));
@@ -114,12 +164,8 @@ impl FieldRule {
         })
     }
 
-    pub fn selector(&self) -> Option<&str> {
-        self.selector.as_deref()
-    }
-
-    pub fn attribute(&self) -> Option<&str> {
-        self.attribute.as_deref()
+    pub fn place(&self) -> &FieldPlace {
+        &self.place
     }
 
     pub fn value(&self) -> &FieldValue {
@@ -138,10 +184,7 @@ impl FieldRule {
             FieldValue::Markdown => "markdown".to_owned(),
             FieldValue::Object(fields) => fields.canonical(),
         };
-        format!(
-            "[{:?},{:?},{},{value}]",
-            self.selector, self.attribute, self.takes_all
-        )
+        format!("[{:?},{},{value}]", self.place, self.takes_all)
     }
 }
 
@@ -201,9 +244,43 @@ mod tests {
             ),
             ("a[href*='@x']@title", Some("a[href*='@x']"), Some("title")),
         ] {
-            let rule = text(place);
-            assert_eq!((rule.selector(), rule.attribute()), (selector, attribute));
+            assert_eq!(
+                text(place).place(),
+                &FieldPlace::Element {
+                    selector: selector.map(str::to_owned),
+                    attribute: attribute.map(str::to_owned),
+                },
+                "{place}"
+            );
         }
+    }
+
+    #[test]
+    fn a_place_that_starts_with_a_dollar_is_a_path_into_the_data() {
+        let path = "$..[?@['@type'] == 'Product'].name";
+        assert_eq!(
+            text(&format!(" {path} ")).place(),
+            &FieldPlace::Data(path.to_owned())
+        );
+        assert_eq!(
+            text("[data-price^='$']").place(),
+            &FieldPlace::Element {
+                selector: Some("[data-price^='$']".to_owned()),
+                attribute: None,
+            }
+        );
+        assert!(FieldRule::new("$.price", FieldValue::Number).is_ok());
+        assert!(text("$..tag").every_match().is_ok());
+        for value in [
+            FieldValue::Html,
+            FieldValue::Markdown,
+            FieldValue::Object(holding("name", text("h3"))),
+        ] {
+            assert!(FieldRule::new("$.offers", value).is_err());
+        }
+        let inside = FieldValue::Object(holding("name", text("$.name")));
+        assert!(FieldRule::new("$.offers", inside.clone()).is_ok());
+        assert!(FieldRule::new("script#state", inside).is_ok());
     }
 
     #[test]
@@ -242,7 +319,7 @@ mod tests {
         let every = |place: &str| text(place).every_match().unwrap();
         let number = FieldRule::new("h1", FieldValue::Number).unwrap();
         assert_eq!(text("h1").canonical(), text("h1").canonical());
-        for other in [text("h2"), text("h1@id"), every("h1"), number] {
+        for other in [text("h2"), text("h1@id"), text("$.h1"), every("h1"), number] {
             assert_ne!(text("h1").canonical(), other.canonical());
         }
     }

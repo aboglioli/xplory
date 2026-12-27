@@ -70,7 +70,11 @@ impl CreateWatch {
             &*self.ids,
             &*self.clock,
         )?;
-        let seen = self.pages.observe(&caller, &watch.plan().request).await?;
+        let seen = self
+            .pages
+            .observe(&caller, &watch.plan().request)
+            .await
+            .map_err(|error| error.within("read"))?;
         let observation = seen.outcome.map_err(|detail| {
             DomainError::validation(
                 "url",

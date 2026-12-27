@@ -55,6 +55,19 @@ impl DomainError {
         }
     }
 
+    pub fn is_about(&self, name: &str) -> bool {
+        matches!(self, Self::Validation { field, .. } if field == name)
+    }
+
+    pub fn within(self, group: &str) -> Self {
+        match self {
+            Self::Validation { field, message } if field != "url" => {
+                Self::validation(format!("{group}.{field}"), message)
+            }
+            other => other,
+        }
+    }
+
     pub fn not_found(resource: impl Into<String>, id: impl fmt::Display) -> Self {
         Self::NotFound {
             resource: resource.into(),

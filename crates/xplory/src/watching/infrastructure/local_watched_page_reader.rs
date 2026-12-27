@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -5,7 +6,9 @@ use serde_json::{Value, from_value, to_value};
 
 use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result};
-use crate::reading::application::{ReadContentDto, ReadPageRequest, ReadingApplication};
+use crate::reading::application::{
+    MetadataDto, ReadContentDto, ReadPageRequest, ReadingApplication,
+};
 use crate::watching::domain::{Observation, PageObservation, WatchedPageReader};
 
 pub struct LocalWatchedPageReader {
@@ -57,6 +60,10 @@ fn watched(content: ReadContentDto) -> Option<Observation> {
         .or_else(|| {
             content
                 .metadata
+                .map(|metadata| MetadataDto {
+                    sources: BTreeMap::new(),
+                    ..metadata
+                })
                 .and_then(|metadata| to_value(metadata).ok())
                 .map(|metadata| Observation::of_value(&metadata))
         })

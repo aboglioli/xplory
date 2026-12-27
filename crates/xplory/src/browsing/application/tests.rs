@@ -151,7 +151,6 @@ fn step(caller: &Caller, session_id: &str, step: SessionStep) -> SessionStepComm
         caller: caller.clone(),
         session_id: session_id.to_owned(),
         step,
-        should_ignore_robots: false,
     }
 }
 
@@ -178,7 +177,7 @@ async fn a_page_is_rendered_after_its_actions_and_its_tab_is_closed() {
     assert_eq!(rendered.screenshot_base64.as_deref(), Some("cG5n"));
     assert_eq!(rendered.network.unwrap()[0].url, PAGE);
     assert_eq!(
-        rendered.accessibility.unwrap(),
+        json!(rendered.accessibility.unwrap()),
         json!([{ "role": "document" }])
     );
     assert_eq!(fixture.engine.open_pages(), 0);
@@ -327,6 +326,7 @@ async fn a_session_keeps_its_page_between_steps() {
     };
     let landed = run(SessionStep::Goto {
         url: PAGE.to_owned(),
+        ignore_robots: false,
     })
     .await
     .unwrap();
@@ -382,6 +382,7 @@ async fn a_session_keeps_its_page_between_steps() {
     );
     let refused = run(SessionStep::Goto {
         url: "https://shop.example/private/a".to_owned(),
+        ignore_robots: false,
     })
     .await
     .unwrap_err();

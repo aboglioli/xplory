@@ -6,7 +6,7 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::PageAction;
+use crate::browsing::contract::{AccessibleNode, PageAction};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
     Landing, PageExchange, PageOptions,
@@ -208,8 +208,12 @@ impl BrowserPage for MemoryBrowserPage {
         Ok(Bytes::from_static(b"png"))
     }
 
-    async fn accessibility(&self) -> BrowseResult<Value> {
-        Ok(json!([{ "role": "document" }]))
+    async fn accessibility(&self) -> BrowseResult<Vec<AccessibleNode>> {
+        Ok(vec![AccessibleNode {
+            role: "document".to_owned(),
+            name: None,
+            value: None,
+        }])
     }
 
     async fn exchanges(&self) -> Vec<PageExchange> {

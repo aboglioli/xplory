@@ -130,10 +130,6 @@ impl LocalProgramHost {
             return Err("validation: a step is an object".to_owned());
         };
         let session_id = session_of(&mut fields)?;
-        let should_ignore_robots = fields
-            .remove("ignore_robots")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
         let step: SessionStep = parsed(Value::Object(fields))?;
         let outcome = self
             .browsing
@@ -142,7 +138,6 @@ impl LocalProgramHost {
                 caller: self.caller.clone(),
                 session_id,
                 step,
-                should_ignore_robots,
             })
             .await
             .map_err(refusal)?;
@@ -200,7 +195,7 @@ fn session_of(fields: &mut Map<String, Value>) -> Result<String, String> {
 }
 
 fn parsed<T: for<'de> Deserialize<'de>>(argument: Value) -> Result<T, String> {
-    serde_json::from_value(argument).map_err(|error| format!("validation: {error}"))
+    serde_path_to_error::deserialize(argument).map_err(|error| format!("validation: {error}"))
 }
 
 fn answer<T: serde::Serialize>(value: &T) -> Result<Value, String> {

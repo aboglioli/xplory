@@ -403,10 +403,8 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     assert_eq!(&screenshot[..8], b"\x89PNG\r\n\x1a\n");
     let tree = page.accessibility().await.unwrap();
     assert!(
-        tree.as_array()
-            .unwrap()
-            .iter()
-            .any(|node| node["role"] == "button" && node["name"] == "Go")
+        tree.iter()
+            .any(|node| node.role == "button" && node.name.as_deref() == Some("Go"))
     );
     let exchanges = page.exchanges().await;
     assert!(
@@ -516,13 +514,13 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
     .await
     .unwrap();
     assert_eq!(text_of(&*driven, "h1").await, json!("Second"));
-    act(PageAction::GoBack).await.unwrap();
+    act(PageAction::GoBack {}).await.unwrap();
     act(PageAction::WaitFor {
         selector: "#late".to_owned(),
     })
     .await
     .unwrap();
-    act(PageAction::Reload).await.unwrap();
+    act(PageAction::Reload {}).await.unwrap();
     assert_eq!(text_of(&*driven, "#out").await, json!(""));
     let fill = |selector: &str, value: &str| PageAction::Fill {
         selector: selector.to_owned(),
@@ -549,7 +547,7 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
         text_of(&*driven, "#sent").await,
         json!("who=Ada&size=l&pay=cash&memo=ring+twice")
     );
-    act(PageAction::GoBack).await.unwrap();
+    act(PageAction::GoBack {}).await.unwrap();
 
     let unknown = act(PageAction::Click {
         selector: "text=nothing says this".to_owned(),

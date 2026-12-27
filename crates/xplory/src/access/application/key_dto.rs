@@ -16,8 +16,10 @@ pub struct KeyDto {
     pub concurrent_requests: u32,
     /// Cost units a day; 0 means no limit.
     pub daily_cost: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
     pub issued_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<String>,
 }
 

@@ -2,10 +2,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use serde_json::Value;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
+use crate::browsing::contract::{AccessibleNode, BlockedResource, PageAction, Viewport};
 
 use super::document_fetcher::{RequestCookie, RequestHeader};
 use super::read_failure::ReadFailure;
@@ -48,7 +47,7 @@ pub struct RenderedPage {
     pub screenshot: Option<Bytes>,
     pub network: Option<Vec<NetworkExchange>>,
     pub captured: Option<Vec<NetworkExchange>>,
-    pub accessibility: Option<Value>,
+    pub accessibility: Option<Vec<AccessibleNode>>,
     pub elapsed: Duration,
 }
 

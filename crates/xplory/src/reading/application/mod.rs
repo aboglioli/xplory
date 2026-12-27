@@ -27,10 +27,9 @@ pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
 pub use read_dto::{
     AssetDto, AssetKindDto, DataDto, ExchangeDto, FailureCodeDto, FailureDto, FileDto, HeaderDto,
     HttpDto, LinkDto, LinkKindDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto,
-    SelectionGapDto, SelectionNoteDto, SourcedDto, StepOutcomeDto, TraceStepDto, TruncatedPartDto,
-    WantedPart,
+    SelectionGapDto, SelectionNoteDto, StepOutcomeDto, TraceStepDto, TruncatedPartDto, WantedPart,
 };
-pub use read_open_page::{OpenPageDto, ReadOpenPage, ReadOpenPageCommand, ReadOpenPageRequest};
+pub use read_open_page::{OpenPageDto, OpenPageRead, ReadOpenPage, ReadOpenPageCommand};
 pub use read_page::{
     FieldKind, FieldRuleSpec, FieldSpec, LimitOptions, PageOptions, ReadPage, ReadPageCommand,
     ReadPageDeps, ReadPageRequest, RequestOptions, SelectOptions,

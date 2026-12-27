@@ -2,15 +2,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::Router;
 use axum::http::HeaderMap;
 use axum::response::Html;
 use axum::routing::{get, post};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
-use testcontainers::GenericImage;
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
+use testcontainers::{ContainerAsync, GenericImage};
 use tokio::net::TcpListener;
 use xplory::access::application::IssueKeyCommand;
 use xplory::access::contract::Cost;
@@ -20,6 +19,13 @@ use xplory::watching::infrastructure::WebhookSettings;
 use xplory::{BrowserSettings, Xplory, XplorySettings};
 
 use super::{ApiState, IdempotentAnswers, Metrics, router};
+
+mod browsing;
+mod contract;
+mod jobs;
+mod reading;
+mod refusals;
+mod site;
 
 const ARTICLE: &str = r#"<!doctype html><html lang="en"><head><title>Nova headphones</title>
 <meta name="description" content="Wireless headphones with a long battery">
@@ -44,6 +50,13 @@ impl Server {
     }
 
     async fn start_with(is_auth_required: bool, browser: Option<BrowserSettings>) -> Self {
+        Self::start_shaped(is_auth_required, |settings, _| settings.browser = browser).await
+    }
+
+    async fn start_shaped(
+        is_auth_required: bool,
+        shape: impl FnOnce(&mut XplorySettings, &str),
+    ) -> Self {
         let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site_port = site.local_addr().unwrap().port();
         let price = Arc::new(AtomicU32::new(120));
@@ -56,7 +69,7 @@ impl Server {
                     .repeat(4)
             ))
         };
-        let pages = Router::new()
+        let pages = site::pages()
             .route("/nova", get(|| async { Html(ARTICLE) }))
             .route("/docs/", get(move || async move {
                 guide("Start", r#"<a href="/docs/install">Install</a> <a href="/docs/use#top">Use</a> <a href="/nova">Shop</a>"#)
@@ -85,7 +98,6 @@ impl Server {
                 vec![site_port],
             )
             .unwrap(),
-            browser,
             webhooks: vec![WebhookSettings {
                 name: DestinationName::new("hook").unwrap(),
                 address: format!("http://127.0.0.1:{site_port}/hook"),
@@ -94,6 +106,7 @@ impl Server {
             ..XplorySettings::default()
         };
         settings.fetch.per_host_pause = Duration::ZERO;
+        shape(&mut settings, &format!("http://127.0.0.1:{site_port}"));
         let xplory = Arc::new(Xplory::start(settings).await.unwrap());
         let state = ApiState {
             xplory: Arc::clone(&xplory),
@@ -118,6 +131,30 @@ impl Server {
             client: Client::new(),
             xplory,
         }
+    }
+
+    async fn start_with_a_browser() -> (ContainerAsync<GenericImage>, Self) {
+        let chromium = GenericImage::new("docker.io/chromedp/headless-shell", "162.0.8222.0")
+            .with_exposed_port(9222.tcp())
+            .with_wait_for(WaitFor::seconds(2))
+            .start()
+            .await
+            .expect("the Chromium test container starts");
+        let devtools = chromium.get_host_port_ipv4(9222).await.unwrap();
+        let proxy_port = std::net::TcpListener::bind("0.0.0.0:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let browser = BrowserSettings {
+            endpoint: format!("http://127.0.0.1:{devtools}"),
+            proxy_listen: format!("0.0.0.0:{proxy_port}").parse().unwrap(),
+            proxy_address: Some(format!("host.containers.internal:{proxy_port}")),
+            user_agent: None,
+            connect_timeout: Duration::from_secs(20),
+            command_timeout: Duration::from_secs(30),
+        };
+        (chromium, Self::start_with(true, Some(browser)).await)
     }
 
     async fn key(
@@ -150,14 +187,36 @@ impl Server {
         key: Option<&str>,
         body: Option<Value>,
     ) -> Response {
-        let mut request = self.client.request(method, format!("{}{path}", self.api));
+        let mut request = self
+            .client
+            .request(method.clone(), format!("{}{path}", self.api));
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }
-        if let Some(body) = body {
-            request = request.json(&body);
+        if let Some(body) = &body {
+            request = request.json(body);
         }
-        request.send().await.unwrap()
+        let response = request.send().await.unwrap();
+        let (status, headers) = (response.status(), response.headers().clone());
+        let bytes = response.bytes().await.unwrap();
+        let media_type = headers
+            .get("content-type")
+            .map(|value| value.to_str().unwrap());
+        contract::check_answer(&method, path, status, media_type, &bytes);
+        if let Some(body) = &body
+            && status.is_success()
+            && !String::from_utf8_lossy(&bytes).contains(r#""code":"validation""#)
+        {
+            let violations = contract::request_violations(&method, path, body);
+            assert!(
+                violations.is_empty(),
+                "{method} {path} takes a body its schema does not allow: {violations:#?}\n{body:#}"
+            );
+        }
+        let mut answer = axum::http::Response::new(bytes);
+        *answer.status_mut() = status;
+        *answer.headers_mut() = headers;
+        Response::from(answer)
     }
 
     async fn post(&self, path: &str, key: &str, body: Value) -> (StatusCode, Value) {
@@ -235,10 +294,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
         json!({ "cost": 1, "remaining_requests": 59, "resets_in_seconds": 60 })
     );
     assert_eq!(read["via"], "fetch");
-    assert_eq!(
-        read["content"]["metadata"]["title"]["value"],
-        "Nova headphones"
-    );
+    assert_eq!(read["content"]["metadata"]["title"], "Nova headphones");
     assert!(
         read["content"]["markdown"]
             .as_str()
@@ -416,7 +472,7 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
     let server = Server::start(true).await;
     let key = server.key(&["read", "run", "programs"], 120, 0).await;
     let url = format!("{}/nova", server.site);
-    let source = "async (xplory: Xplory, input: { url: string }) => {\n  const page = await xplory.read(input.url, { want: ['metadata', 'data'] });\n  const refused = await xplory.read('http://10.0.0.1/');\n  console.log('read', page.ok, refused.failure.code);\n  return { title: page.content.metadata.title.value, refused: refused.failure.code };\n}";
+    let source = "async (xplory: Xplory, input: { url: string }) => {\n  const page = await xplory.read(input.url, { want: ['metadata', 'data'] });\n  const refused = await xplory.read('http://10.0.0.1/');\n  console.log('read', page.ok, refused.failure.code);\n  return { title: page.content.metadata.title, refused: refused.failure.code };\n}";
 
     let response = server
         .call(
@@ -753,8 +809,7 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         "/v1/search",
         "/v1/run",
         "/v1/programs/{name}",
-        "/v1/sessions/{id}/steps",
-        "/v1/sessions/{id}/read",
+        "/v1/sessions/{id}",
         "/v1/run/api",
         "/v1/reads/{id}/screenshot",
         "/v1/keys",
@@ -769,9 +824,8 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         "RunDto",
         "ProgramDto",
         "SessionStepRequest",
-        "SessionStepAnswerDto",
-        "OpenPageDto",
-        "ReadOpenPageRequest",
+        "DriveSessionRequest",
+        "DrivenSessionDto",
         "ProfileCookiesRequest",
         "ProfileCookie",
         "UsageDto",
@@ -815,30 +869,7 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
 
 #[tokio::test]
 async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
-    let chromium = GenericImage::new("docker.io/chromedp/headless-shell", "162.0.8222.0")
-        .with_exposed_port(9222.tcp())
-        .with_wait_for(WaitFor::seconds(2))
-        .start()
-        .await
-        .expect("the Chromium test container starts");
-    let devtools = chromium.get_host_port_ipv4(9222).await.unwrap();
-    let proxy_port = std::net::TcpListener::bind("0.0.0.0:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let server = Server::start_with(
-        true,
-        Some(BrowserSettings {
-            endpoint: format!("http://127.0.0.1:{devtools}"),
-            proxy_listen: format!("0.0.0.0:{proxy_port}").parse().unwrap(),
-            proxy_address: Some(format!("host.containers.internal:{proxy_port}")),
-            user_agent: None,
-            connect_timeout: Duration::from_secs(20),
-            command_timeout: Duration::from_secs(30),
-        }),
-    )
-    .await;
+    let (_chromium, server) = Server::start_with_a_browser().await;
     let key = server.key(&["read", "render", "run"], 240, 0).await;
     let url = format!("{}/nova", server.site);
     assert_eq!(server.get("/v1/capabilities", &key).await.1["render"], true);
@@ -856,10 +887,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
     assert_eq!(rendered["via"], "browser:cdp");
     assert_eq!(rendered["trace"][0]["step"], "browser:cdp");
     assert_eq!(rendered["cost"], 5);
-    assert_eq!(
-        rendered["content"]["metadata"]["title"]["value"],
-        "Nova headphones"
-    );
+    assert_eq!(rendered["content"]["metadata"]["title"], "Nova headphones");
     assert!(
         rendered["content"]["text"]
             .as_str()
@@ -900,73 +928,118 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
     assert_eq!(opened.status(), StatusCode::CREATED);
     assert_eq!(opened.headers()["x-xplory-cost"], "5");
     let session: Value = opened.json().await.unwrap();
-    let steps = format!("/v1/sessions/{}/steps", session["id"].as_str().unwrap());
-    let (status, landed) = server
-        .post(&steps, &key, json!({ "step": "goto", "url": url }))
+    let path = format!("/v1/sessions/{}", session["id"].as_str().unwrap());
+    let (status, driven) = server
+        .post(
+            &path,
+            &key,
+            json!({
+                "steps": [
+                    { "do": "goto", "url": url },
+                    { "do": "evaluate", "script": "(s) => document.querySelector(s).textContent", "argument": "h1" },
+                    { "do": "scroll_to_bottom" },
+                    { "do": "find", "text": "Full specifications" },
+                ],
+                "want": ["metadata", "text", "screenshot"],
+                "select": { "fields": { "heading": "h1", "price": "$..price" } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{driven}");
+    assert_eq!(driven["url"], url);
+    assert_eq!(
+        driven["steps"],
+        json!([
+            { "status": 200 },
+            { "value": "Nova headphones" },
+            {},
+            { "value": [{ "selector": "a", "tag": "a", "text": "Full specifications", "href": format!("{}/specs", server.site) }] },
+        ])
+    );
+    let content = &driven["content"];
+    assert_eq!(content["metadata"]["title"], "Nova headphones");
+    assert_eq!(
+        content["fields"],
+        json!({ "heading": "Nova headphones", "price": "120" })
+    );
+    assert!(content["text"].as_str().unwrap().contains("thirty hours"));
+    assert!(content["screenshot"]["bytes"].as_u64().unwrap() > 1000);
+    assert!(content["screenshot"]["base64"].is_string());
+
+    let (_, acted) = server
+        .post(
+            &path,
+            &key,
+            json!({ "steps": [{ "do": "wait", "milliseconds": 10 }] }),
+        )
         .await;
     assert_eq!(
-        (status, landed["status"].as_u64()),
-        (StatusCode::OK, Some(200)),
-        "{landed}"
+        (&acted["url"], &acted["steps"]),
+        (&json!(url), &json!([{}]))
     );
-    let (_, heading) = server
-        .post(&steps, &key, json!({ "step": "evaluate", "script": "(s) => document.querySelector(s).textContent", "argument": "h1" }))
+    assert!(acted.get("content").is_none());
+    let (_, shown) = server.post(&path, &key, json!({})).await;
+    assert!(shown.get("steps").is_none());
+    assert!(shown["content"]["markdown"].is_string());
+    assert!(shown["content"]["metadata"].is_object());
+
+    for (body, status, field) in [
+        (
+            json!({ "want": ["network"] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "want",
+        ),
+        (
+            json!({ "steps": [{ "do": "dance" }] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "steps[0]",
+        ),
+        (
+            json!({ "steps": [{ "do": "reload", "now": true }] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "steps[0]",
+        ),
+        (
+            json!({ "steps": [{ "do": "reload" }, { "do": "goto", "url": "nowhere" }] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "steps[1].url",
+        ),
+        (
+            json!({ "steps": [{ "do": "wait", "milliseconds": 1 }, { "do": "evaluate", "script": "() => missing" }] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "steps[1]",
+        ),
+        (
+            json!({ "steps": [{ "do": "evaluate", "script": "() => { document.title = 'Changed'; }" }], "select": { "query": " " } }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "select.query",
+        ),
+    ] {
+        let (answered, problem) = server.post(&path, &key, body).await;
+        assert_eq!(answered, status, "{problem}");
+        assert_eq!(problem["errors"][0]["field"], field, "{problem}");
+    }
+    let (_, title) = server
+        .post(&path, &key, json!({ "want": ["metadata"] }))
         .await;
-    assert_eq!(heading["value"], "Nova headphones");
-    let (status, _) = server
-        .post(
-            &steps,
-            &key,
-            json!({ "step": "act", "actions": [{ "action": "click", "selector": "#missing" }] }),
-        )
-        .await;
-    assert_ne!(status, StatusCode::OK);
-    let (status, stayed) = server
-        .post(
-            &steps,
-            &key,
-            json!({ "step": "act", "actions": [{ "action": "scroll_to_bottom" }, { "action": "wait", "milliseconds": 10 }] }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{stayed}");
-    assert_eq!(stayed["url"], url);
-    let reading = format!("/v1/sessions/{}/read", session["id"].as_str().unwrap());
-    let (status, page) = server
-        .post(
-            &reading,
-            &key,
-            json!({ "want": ["metadata", "text", "screenshot"], "select": { "fields": { "heading": "h1" } } }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    assert_eq!(page["url"], url);
-    assert_eq!(
-        page["content"]["metadata"]["title"]["value"],
-        "Nova headphones"
-    );
-    assert_eq!(page["content"]["fields"]["heading"], "Nova headphones");
-    assert!(
-        page["content"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("thirty hours")
-    );
-    assert!(page["content"]["screenshot"]["bytes"].as_u64().unwrap() > 1000);
-    assert!(page["content"]["screenshot"]["base64"].is_string());
-    let (status, _) = server
-        .post(&reading, &key, json!({ "want": ["network"] }))
-        .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let (status, _) = server.post(&steps, &key, json!({ "step": "dance" })).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(title["content"]["metadata"]["title"], "Nova headphones");
     let (status, refused) = server
         .post(
-            &steps,
+            &path,
             &key,
-            json!({ "step": "goto", "url": "http://10.0.0.1/" }),
+            json!({ "steps": [{ "do": "goto", "url": "http://10.0.0.1/" }] }),
         )
         .await;
-    assert_ne!(status, StatusCode::OK, "{refused}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert!(refused["detail"].as_str().unwrap().contains("steps[0]"));
+    let (status, _) = server
+        .post(
+            &path,
+            &key,
+            json!({ "steps": [{ "do": "goto", "url": url, "ignore_robots": true }] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         server.get("/v1/sessions", &key).await.1["items"]
             .as_array()
@@ -976,10 +1049,13 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
     );
     let other = server.key(&["render"], 60, 0).await;
     let (status, _) = server
-        .post(&steps, &other, json!({ "step": "find", "text": "Nova" }))
+        .post(
+            &path,
+            &other,
+            json!({ "steps": [{ "do": "find", "text": "Nova" }] }),
+        )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let path = format!("/v1/sessions/{}", session["id"].as_str().unwrap());
     assert_eq!(
         server
             .call(Method::DELETE, &path, Some(&key), None)
@@ -1034,7 +1110,7 @@ async fn a_body_that_is_not_valid_names_the_field_that_is_wrong() {
         (
             json!({ "url": "https://example.com", "want": ["everything"] }),
             "want[0]",
-            "unknown variant `everything`",
+            "there is no part everything",
         ),
     ] {
         let (status, problem) = server.post("/v1/read", &key, body).await;
@@ -1154,7 +1230,7 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         "{crawl}"
     );
     assert_eq!(pages[1]["found_on"], start);
-    assert_eq!(pages[1]["content"]["metadata"]["title"]["value"], "Install");
+    assert_eq!(pages[1]["content"]["metadata"]["title"], "Install");
     assert!(pages[0]["content"].get("links").is_none());
     assert_eq!(crawl["usage"]["cost"], crawl["cost"]);
 
@@ -1211,7 +1287,7 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         (
             "/v1/crawl",
             json!({ "url": start, "read": { "via": "program:prices" } }),
-            "via",
+            "read.via",
         ),
         (
             "/v1/watches",

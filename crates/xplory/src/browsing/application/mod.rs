@@ -15,7 +15,8 @@ pub use page_pool::PagePool;
 pub use profiles::{ImportProfile, ImportProfileCommand, ListProfiles, RemoveProfile};
 pub use render_page::RenderPage;
 pub use sessions::{
-    CloseIdleSessions, CloseSession, ListSessions, OpenSession, RunSessionStep, SessionRegistry,
+    CloseIdleSessions, CloseSession, ListSessions, OpenSession, RunSessionStep, RunSessionSteps,
+    SessionRegistry,
 };
 
 use crate::browsing::domain::{BrowserEngine, DestinationGuard, ProfileStore};
@@ -33,7 +34,8 @@ pub struct BrowsingApplicationDeps {
 pub struct BrowsingApplication {
     pub render_page: RenderPage,
     pub open_session: OpenSession,
-    pub run_session_step: RunSessionStep,
+    pub run_session_step: Arc<RunSessionStep>,
+    pub run_session_steps: RunSessionSteps,
     pub close_session: CloseSession,
     pub list_sessions: ListSessions,
     pub close_idle_sessions: CloseIdleSessions,
@@ -56,10 +58,12 @@ impl BrowsingApplication {
             deps.clock,
             deps.settings.clone(),
         ));
+        let run_session_step = Arc::new(RunSessionStep::new(Arc::clone(&registry)));
         Self {
+            run_session_steps: RunSessionSteps::new(Arc::clone(&run_session_step)),
+            run_session_step,
             render_page: RenderPage::new(pool, deps.guard, deps.settings),
             open_session: OpenSession::new(Arc::clone(&registry)),
-            run_session_step: RunSessionStep::new(Arc::clone(&registry)),
             close_session: CloseSession::new(Arc::clone(&registry)),
             list_sessions: ListSessions::new(Arc::clone(&registry)),
             close_idle_sessions: CloseIdleSessions::new(registry),

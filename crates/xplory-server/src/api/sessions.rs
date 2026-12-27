@@ -2,18 +2,19 @@ use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 use xplory::access::contract::Caller;
-use xplory::browsing::contract::{
-    PageAction, SessionDto, SessionStep, SessionStepCommand, Viewport,
+use xplory::browsing::contract::{PageAction, SessionDto, SessionStep, Viewport};
+use xplory::kernel::Listed;
+use xplory::reading::application::{
+    ReadContentDto, ReadOpenPageCommand, SelectOptions, WantedPart,
 };
-use xplory::kernel::{DomainError, Listed};
-use xplory::reading::application::{OpenPageDto, ReadOpenPageRequest};
 
 use super::problem::{ApiJson, ApiPath, ProblemBody};
-use super::{ApiResult, ApiState, Problem, charged};
+use super::{ApiResult, ApiState, charged};
 
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -68,10 +69,41 @@ pub(crate) async fn list_sessions(
     Ok(charged(StatusCode::OK, &Listed::whole(sessions), 0))
 }
 
-/// One thing to do on the page of a session, chosen by `step`.
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
+/// What to do on the page of a session and what to take from it, in that order. An empty body reads the page as it
+/// is now.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DriveSessionRequest {
+    /// At most 50. When one fails the rest is not tried, and the ones before it stay done.
+    #[schema(max_items = 50)]
+    steps: Vec<SessionStepRequest>,
+    /// The parts to return, as in a read. Without it and without `select` or `page`, a request with steps returns only what the
+    /// steps answered, and one without steps returns `metadata` and `markdown`. `http`, `network`, `accessibility`
+    /// and `file` belong to a read.
+    want: Vec<WantedPart>,
+    /// Which content to keep, as in a read.
+    select: SelectOptions,
+    page: OpenPageOptions,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct OpenPageOptions {
+    /// Return a screenshot of the whole page, instead of what the viewport shows.
+    full_page: bool,
+}
+
+/// One step, named by `do`: any action of `page.actions` of a read, or `goto`, `evaluate` or `find`.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(untagged)]
 pub(crate) enum SessionStepRequest {
+    Page(PageStep),
+    Act(PageAction),
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum PageStep {
     /// Load an address.
     Goto {
         url: String,
@@ -79,130 +111,132 @@ pub(crate) enum SessionStepRequest {
         #[serde(default)]
         ignore_robots: bool,
     },
-    /// Do these on the page, in order: the same actions as `page.actions` of a read.
-    Act { actions: Vec<PageAction> },
-    /// Run a function inside the page and return its value.
+    /// Run a function inside the page; its value comes back.
     Evaluate {
         /// One function: `(argument) => value`.
         script: String,
         /// Any JSON, passed to the function.
         #[serde(default)]
-        #[schema(value_type = Object)]
+        #[schema(value_type = Value)]
         argument: Value,
     },
-    /// Look for elements whose own text, label or placeholder contains this text. `value` is a list
-    /// of `{selector, tag, text, href}`.
+    /// Look for elements whose own text, label or placeholder contains this text. The value is a list
+    /// of `{selector, tag, text, href?}`.
     Find { text: String },
 }
 
-/// Where the page is after a step. To read the page, use `POST /v1/sessions/{id}/read`.
+impl<'de> Deserialize<'de> for SessionStepRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let step = Value::deserialize(deserializer)?;
+        let read = match step.get("do").and_then(Value::as_str) {
+            Some("goto" | "evaluate" | "find") => PageStep::deserialize(step).map(Self::Page),
+            _ => PageAction::deserialize(step).map(Self::Act),
+        };
+        read.map_err(|error| {
+            let reason = error.to_string();
+            if reason.starts_with("unknown variant") {
+                return D::Error::custom(format!("{reason}, `goto`, `evaluate`, `find`"));
+            }
+            D::Error::custom(reason)
+        })
+    }
+}
+
+impl From<SessionStepRequest> for SessionStep {
+    fn from(step: SessionStepRequest) -> Self {
+        match step {
+            SessionStepRequest::Act(action) => Self::Act { action },
+            SessionStepRequest::Page(PageStep::Goto { url, ignore_robots }) => {
+                Self::Goto { url, ignore_robots }
+            }
+            SessionStepRequest::Page(PageStep::Evaluate { script, argument }) => {
+                Self::Evaluate { script, argument }
+            }
+            SessionStepRequest::Page(PageStep::Find { text }) => Self::Find { text },
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
-pub(crate) struct SessionStepAnswerDto {
-    /// The address the page is at now.
+pub(crate) struct DrivenSessionDto {
+    /// The address the page is at now. Absent until it opens one.
+    #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
+    /// One answer per step, in the same order. Absent without steps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    steps: Vec<StepAnswerDto>,
+    /// What `want`, `select` and `page` asked for, in the shape of a read's `content`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<ReadContentDto>,
+}
+
+/// What a step answered; `{}` when it only did something.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct StepAnswerDto {
     /// The HTTP status of the page a `goto` loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
     /// What `evaluate` returned, or what `find` found.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
+    #[schema(value_type = Option<Value>)]
     value: Option<Value>,
 }
 
 #[utoipa::path(
     post,
-    path = "/v1/sessions/{id}/steps",
+    path = "/v1/sessions/{id}",
     tag = "sessions",
     params(("id" = String, Path, description = "The id of an open session")),
-    request_body = SessionStepRequest,
+    request_body = DriveSessionRequest,
     responses(
-        (status = 200, body = SessionStepAnswerDto),
-        (status = 404, body = ProblemBody),
-        (status = 422, description = "The step is not valid, or the page refused it", body = ProblemBody),
-    ),
-    security(("key" = []))
-)]
-pub(crate) async fn run_step(
-    State(state): State<ApiState>,
-    Extension(caller): Extension<Caller>,
-    ApiPath(session_id): ApiPath<String>,
-    ApiJson(request): ApiJson<SessionStepRequest>,
-) -> ApiResult<Response> {
-    let (steps, should_ignore_robots) = match request {
-        SessionStepRequest::Goto { url, ignore_robots } => {
-            (vec![SessionStep::Goto { url }], ignore_robots)
-        }
-        SessionStepRequest::Act { actions } if actions.is_empty() || actions.len() > 50 => {
-            return Err(Problem(DomainError::validation(
-                "actions",
-                "takes between 1 and 50 actions",
-            )));
-        }
-        SessionStepRequest::Act { actions } => (
-            actions
-                .into_iter()
-                .map(|action| SessionStep::Act { action })
-                .collect(),
-            false,
-        ),
-        SessionStepRequest::Evaluate { script, argument } => {
-            (vec![SessionStep::Evaluate { script, argument }], false)
-        }
-        SessionStepRequest::Find { text } => (vec![SessionStep::Find { text }], false),
-    };
-    let mut answer = SessionStepAnswerDto {
-        url: None,
-        status: None,
-        value: None,
-    };
-    for step in steps {
-        let outcome = state
-            .xplory
-            .browsing
-            .run_session_step
-            .execute(SessionStepCommand {
-                caller: caller.clone(),
-                session_id: session_id.clone(),
-                step,
-                should_ignore_robots,
-            })
-            .await?;
-        answer = SessionStepAnswerDto {
-            url: outcome.url,
-            status: outcome.status,
-            value: outcome.value,
-        };
-    }
-    Ok(charged(StatusCode::OK, &answer, 0))
-}
-
-#[utoipa::path(
-    post,
-    path = "/v1/sessions/{id}/read",
-    tag = "sessions",
-    params(("id" = String, Path, description = "The id of an open session")),
-    request_body = ReadOpenPageRequest,
-    responses(
-        (status = 200, description = "The page as it is now, in the shape of a read's `content`", body = OpenPageDto),
+        (status = 200, body = DrivenSessionDto),
+        (status = 403, description = "The site may not be visited, or your key may not ask for this", body = ProblemBody),
         (status = 404, body = ProblemBody),
         (status = 409, description = "The session has not opened a page yet", body = ProblemBody),
-        (status = 422, body = ProblemBody),
+        (status = 422, description = "The request is not valid, and nothing was done; or a step failed, and `errors` names it: `steps[1]`", body = ProblemBody),
+        (status = 503, description = "The browser did not answer in time", body = ProblemBody),
     ),
     security(("key" = []))
 )]
-pub(crate) async fn read_open_page(
+pub(crate) async fn drive_session(
     State(state): State<ApiState>,
     Extension(caller): Extension<Caller>,
     ApiPath(session_id): ApiPath<String>,
-    ApiJson(request): ApiJson<ReadOpenPageRequest>,
+    ApiJson(request): ApiJson<DriveSessionRequest>,
 ) -> ApiResult<Response> {
-    let page = state
-        .xplory
-        .reading
-        .read_open_page
-        .execute(request.into_command(caller, session_id))
+    let (browsing, reading) = (&state.xplory.browsing, &state.xplory.reading);
+    let steps: Vec<SessionStep> = request.steps.into_iter().map(SessionStep::from).collect();
+    let command = ReadOpenPageCommand::new(
+        caller.clone(),
+        session_id.clone(),
+        request.want,
+        request.select,
+        request.page.full_page,
+    );
+    let read = (steps.is_empty() || command.asks_for_something())
+        .then(|| reading.read_open_page.check(command))
+        .transpose()?;
+    let answers = browsing
+        .run_session_steps
+        .execute(&caller, &session_id, steps)
         .await?;
-    Ok(charged(StatusCode::OK, &page, 0))
+    let mut driven = DrivenSessionDto {
+        url: answers.last().and_then(|answer| answer.url.clone()),
+        steps: answers
+            .into_iter()
+            .map(|answer| StepAnswerDto {
+                status: answer.status,
+                value: answer.value,
+            })
+            .collect(),
+        content: None,
+    };
+    if let Some(read) = read {
+        let page = reading.read_open_page.take(read).await?;
+        driven.url = Some(page.url);
+        driven.content = Some(page.content);
+    }
+    Ok(charged(StatusCode::OK, &driven, 0))
 }
 
 #[utoipa::path(

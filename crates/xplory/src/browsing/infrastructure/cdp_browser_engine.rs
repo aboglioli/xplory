@@ -36,7 +36,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{BlockedResource, PageAction};
+use crate::browsing::contract::{AccessibleNode, BlockedResource, PageAction};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
     Landing, PageExchange, PageOptions, ScopedHeaders,
@@ -702,7 +702,7 @@ impl BrowserPage for CdpBrowserPage {
                     .await
                     .map_err(cdp_failure)?;
             }
-            PageAction::ScrollToBottom => {
+            PageAction::ScrollToBottom {} => {
                 self.call(SCROLL_SCRIPT, &Value::Null).await?;
             }
             PageAction::ScrollTo { selector } => {
@@ -712,12 +712,12 @@ impl BrowserPage for CdpBrowserPage {
                 self.wait_for(selector).await?;
             }
             PageAction::WaitForUrl { contains } => self.wait_for_address(contains).await?,
-            PageAction::GoBack => {
+            PageAction::GoBack {} => {
                 let _ = self.call("() => { history.back(); }", &Value::Null).await;
                 sleep(POLL_INTERVAL).await;
                 self.settle().await;
             }
-            PageAction::Reload => {
+            PageAction::Reload {} => {
                 self.page.reload().await.map_err(cdp_failure)?;
                 self.settle().await;
             }
@@ -739,7 +739,7 @@ impl BrowserPage for CdpBrowserPage {
             .map_err(cdp_failure)
     }
 
-    async fn accessibility(&self) -> BrowseResult<Value> {
+    async fn accessibility(&self) -> BrowseResult<Vec<AccessibleNode>> {
         let tree = self
             .page
             .execute(GetFullAxTreeParams::default())
@@ -753,7 +753,7 @@ impl BrowserPage for CdpBrowserPage {
                     .and_then(|value| value.as_str().map(str::to_owned))
                     .filter(|text| !text.is_empty())
             };
-        let nodes: Vec<Value> = tree
+        let nodes = tree
             .result
             .nodes
             .iter()
@@ -769,11 +769,15 @@ impl BrowserPage for CdpBrowserPage {
                 {
                     return None;
                 }
-                Some(json!({ "role": role, "name": name, "value": text(&node.value) }))
+                Some(AccessibleNode {
+                    role,
+                    name,
+                    value: text(&node.value),
+                })
             })
             .take(MAX_ACCESSIBILITY_NODES)
             .collect();
-        Ok(Value::Array(nodes))
+        Ok(nodes)
     }
 
     async fn exchanges(&self) -> Vec<PageExchange> {

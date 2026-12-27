@@ -156,9 +156,10 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize, has_web_interface: 
             "/sessions",
             get(sessions::list_sessions).post(sessions::open_session),
         )
-        .route("/sessions/{id}", delete(sessions::close_session))
-        .route("/sessions/{id}/steps", post(sessions::run_step))
-        .route("/sessions/{id}/read", post(sessions::read_open_page))
+        .route(
+            "/sessions/{id}",
+            post(sessions::drive_session).delete(sessions::close_session),
+        )
         .route(
             "/watches",
             get(watches::list_watches).post(watches::create_watch),

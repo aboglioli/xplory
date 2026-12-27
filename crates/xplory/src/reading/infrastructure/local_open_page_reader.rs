@@ -33,7 +33,6 @@ impl OpenPageReader for LocalOpenPageReader {
             caller: caller.clone(),
             session_id: page.to_owned(),
             step,
-            should_ignore_robots: false,
         };
         let shown = self
             .browsing
@@ -44,7 +43,9 @@ impl OpenPageReader for LocalOpenPageReader {
             .as_deref()
             .and_then(|url| WebAddress::new(url).ok())
             .ok_or_else(|| {
-                DomainError::conflict("the session has not opened a page yet; send a goto step")
+                DomainError::conflict(
+                    "the session has not opened a page yet; send a goto step first",
+                )
             })?;
         let picture = match picture {
             None => None,

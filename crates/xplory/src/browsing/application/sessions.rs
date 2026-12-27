@@ -23,12 +23,14 @@ use super::browsing_settings::BrowsingSettings;
 use super::page_pool::{OpenPage, PagePool};
 use super::render_page::browse_error;
 
+const MAX_STEPS: usize = 50;
 const FIND_SCRIPT: &str = r#"(needle) => {
   const lowered = needle.toLowerCase();
   const matches = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
   while (walker.nextNode() && matches.length < 50) {
     const element = walker.currentNode;
+    if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(element.tagName)) continue;
     const own = Array.from(element.childNodes)
       .filter((node) => node.nodeType === Node.TEXT_NODE)
       .map((node) => node.textContent)
@@ -39,7 +41,7 @@ const FIND_SCRIPT: &str = r#"(needle) => {
     let selector = element.tagName.toLowerCase();
     if (element.id) selector += '#' + CSS.escape(element.id);
     else if (element.getAttribute('name')) selector += '[name="' + element.getAttribute('name') + '"]';
-    matches.push({ selector, tag: element.tagName.toLowerCase(), text: label.slice(0, 200), href: element.href || null });
+    matches.push({ selector, tag: element.tagName.toLowerCase(), text: label.slice(0, 200), ...(element.href ? { href: element.href } : {}) });
   }
   return matches;
 }"#;
@@ -70,6 +72,10 @@ pub struct OpenSession {
 
 pub struct RunSessionStep {
     registry: Arc<SessionRegistry>,
+}
+
+pub struct RunSessionSteps {
+    run_step: Arc<RunSessionStep>,
 }
 
 pub struct CloseSession {
@@ -247,9 +253,7 @@ impl RunSessionStep {
 
     pub async fn execute(&self, command: SessionStepCommand) -> Result<SessionStepDto> {
         command.caller.require(Capability::Render)?;
-        if command.should_ignore_robots {
-            command.caller.require(Capability::IgnoreRobots)?;
-        }
+        command.step.check(&command.caller)?;
         let registry = &self.registry;
         let session = registry.find(&command.caller, &command.session_id)?;
         let guard = session.open.lock().await;
@@ -258,7 +262,7 @@ impl RunSessionStep {
         };
         session.touch(registry.clock.now());
         let deadline = registry.settings.page_timeout;
-        let step = self.run(open, &command.step, !command.should_ignore_robots);
+        let step = self.run(open, &command.step);
         let outcome = match timeout(deadline, step).await {
             Ok(outcome) => outcome,
             Err(_) => Err(BrowseFailure::new(
@@ -272,12 +276,7 @@ impl RunSessionStep {
         outcome.map_err(browse_error)
     }
 
-    async fn run(
-        &self,
-        open: &OpenPage,
-        step: &SessionStep,
-        should_obey_robots: bool,
-    ) -> BrowseResult<SessionStepDto> {
+    async fn run(&self, open: &OpenPage, step: &SessionStep) -> BrowseResult<SessionStepDto> {
         let page = open.page();
         let mut answer = SessionStepDto {
             url: None,
@@ -287,13 +286,13 @@ impl RunSessionStep {
             screenshot_base64: None,
         };
         match step {
-            SessionStep::Goto { url } => {
+            SessionStep::Goto { url, ignore_robots } => {
                 let address = WebAddress::new(url).map_err(|error| {
                     BrowseFailure::new(BrowseFailureKind::Navigation, error.to_string())
                 })?;
                 self.registry
                     .guard
-                    .admit_navigation(&address, should_obey_robots)
+                    .admit_navigation(&address, !ignore_robots)
                     .await?;
                 answer.status = Some(page.goto(&address).await?.status);
             }
@@ -333,6 +332,79 @@ impl RunSessionStep {
             .await?
             .map(|address| address.as_str().to_owned());
         Ok(answer)
+    }
+}
+
+impl RunSessionSteps {
+    pub fn new(run_step: Arc<RunSessionStep>) -> Self {
+        Self { run_step }
+    }
+
+    pub fn check(&self, caller: &Caller, steps: &[SessionStep]) -> Result<()> {
+        caller.require(Capability::Render)?;
+        if steps.len() > MAX_STEPS {
+            return Err(DomainError::validation(
+                "steps",
+                format!("takes at most {MAX_STEPS} steps"),
+            ));
+        }
+        steps
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, step)| step.check(caller).map_err(|error| at_step(index, error)))
+    }
+
+    pub async fn execute(
+        &self,
+        caller: &Caller,
+        session_id: &str,
+        steps: Vec<SessionStep>,
+    ) -> Result<Vec<SessionStepDto>> {
+        self.check(caller, &steps)?;
+        let mut answers = Vec::with_capacity(steps.len());
+        for (index, step) in steps.into_iter().enumerate() {
+            let command = SessionStepCommand {
+                caller: caller.clone(),
+                session_id: session_id.to_owned(),
+                step,
+            };
+            let answer = self
+                .run_step
+                .execute(command)
+                .await
+                .map_err(|error| at_step(index, error))?;
+            answers.push(answer);
+        }
+        Ok(answers)
+    }
+}
+
+impl SessionStep {
+    fn check(&self, caller: &Caller) -> Result<()> {
+        let Self::Goto { url, ignore_robots } = self else {
+            return Ok(());
+        };
+        if *ignore_robots {
+            caller.require(Capability::IgnoreRobots)?;
+        }
+        WebAddress::new(url)
+            .map(|_| ())
+            .map_err(|error| DomainError::validation("url", error.to_string()))
+    }
+}
+
+fn at_step(index: usize, error: DomainError) -> DomainError {
+    let place = format!("steps[{index}]");
+    let named = |detail: String| format!("{place}: {detail}");
+    match error {
+        DomainError::Validation { field, message } if field == "url" => {
+            DomainError::validation(format!("{place}.url"), message)
+        }
+        DomainError::Validation { message, .. } => DomainError::validation(place, message),
+        DomainError::Conflict(detail) => DomainError::Conflict(named(detail)),
+        DomainError::Forbidden(detail) => DomainError::Forbidden(named(detail)),
+        DomainError::Unavailable(detail) => DomainError::Unavailable(named(detail)),
+        other => other,
     }
 }
 

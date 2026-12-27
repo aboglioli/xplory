@@ -468,15 +468,15 @@ mod tests {
         assert_eq!(*sent[0], json!({ "profile": "shop" }));
         assert_eq!(
             *sent[1],
-            json!({ "session": "s1", "step": "goto", "url": "https://a.example/" })
+            json!({ "session": "s1", "step": "goto", "url": "https://a.example/", "ignore_robots": false })
         );
         assert_eq!(
             *sent[2],
-            json!({ "session": "s1", "step": "act", "action": "fill", "selector": "#q", "value": "nova" })
+            json!({ "session": "s1", "step": "act", "do": "fill", "selector": "#q", "value": "nova" })
         );
         assert_eq!(
             *sent[3],
-            json!({ "session": "s1", "step": "act", "action": "click", "selector": "#go" })
+            json!({ "session": "s1", "step": "act", "do": "click", "selector": "#go" })
         );
         assert_eq!(sent[4]["step"], "evaluate");
         assert_eq!(sent[4]["argument"], 6);
@@ -503,22 +503,22 @@ mod tests {
         };
         assert_eq!(
             *sent[1],
-            act(json!({ "action": "type", "selector": "#q", "text": "nova" }))
+            act(json!({ "do": "type", "selector": "#q", "text": "nova" }))
         );
         assert_eq!(
             *sent[2],
-            act(json!({ "action": "check", "selector": "role=checkbox[name=\"Agree\"]" }))
+            act(json!({ "do": "check", "selector": "role=checkbox[name=\"Agree\"]" }))
         );
         assert_eq!(
             *sent[3],
-            act(json!({ "action": "uncheck", "selector": "#news" }))
+            act(json!({ "do": "uncheck", "selector": "#news" }))
         );
         assert_eq!(
             *sent[4],
-            act(json!({ "action": "wait_for_url", "contains": "/done" }))
+            act(json!({ "do": "wait_for_url", "contains": "/done" }))
         );
-        assert_eq!(*sent[5], act(json!({ "action": "go_back" })));
-        assert_eq!(*sent[6], act(json!({ "action": "reload" })));
+        assert_eq!(*sent[5], act(json!({ "do": "go_back" })));
+        assert_eq!(*sent[6], act(json!({ "do": "reload" })));
         assert_eq!(sent[7]["argument"], json!(["li", 2]));
         let many = sent[7]["script"].as_str().unwrap();
         assert!(

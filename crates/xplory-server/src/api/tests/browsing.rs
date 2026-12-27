@@ -1,0 +1,242 @@
+use std::time::Duration;
+
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+
+use super::Server;
+
+async fn rendered(server: &Server, key: &str, options: Value) -> Value {
+    let mut body =
+        json!({ "url": format!("{}/app", server.site), "limits": { "max_age_seconds": 0 } });
+    body.as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
+    for _ in 0..20 {
+        let (status, read) = server.post("/v1/read", key, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        if read["failure"]["code"] != "render_unavailable" {
+            return read;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("the browser never answered");
+}
+
+#[tokio::test]
+async fn a_browser_answers_every_page_option_and_every_step() {
+    let (_chromium, server) = Server::start_with_a_browser().await;
+    let key = server
+        .key(&["read", "render", "run", "saved"], 600, 0)
+        .await;
+    every_page_option(&server, &key).await;
+    every_step(&server, &key).await;
+    a_script_drives_the_page(&server, &key).await;
+    a_session_without_a_page(&server, &key).await;
+}
+
+async fn every_page_option(server: &Server, key: &str) {
+    let items = json!({ "names": [".item"] });
+    let automatic = rendered(server, key, json!({ "select": { "fields": items } })).await;
+    assert_eq!(automatic["via"], "browser:cdp", "{automatic}");
+    assert_eq!(automatic["trace"][0]["outcome"], "insufficient");
+    let read = rendered(
+        server,
+        key,
+        json!({
+            "want": ["metadata", "text", "html", "links", "http", "network", "accessibility"],
+            "page": {
+                "wait_for": ".item",
+                "actions": [{ "do": "click", "selector": "#more" }, { "do": "wait", "milliseconds": 5 }, { "do": "scroll_to_bottom" }],
+                "viewport": { "width": 400, "height": 300 },
+                "block": ["image", "font"],
+                "capture": ["/api/"],
+                "full_page": true,
+                "inline_screenshot": true,
+                "include_frames": true,
+            },
+            "select": { "fields": items, "query": "One Two" },
+        }),
+    )
+    .await;
+    assert_eq!(read["ok"], true, "{read}");
+    let content = &read["content"];
+    assert_eq!(content["fields"], json!({ "names": ["One", "Two"] }));
+    assert!(content["text"].as_str().unwrap().contains("Done"));
+    assert!(content["network"].as_array().unwrap().len() >= 2);
+    assert!(
+        content["captured"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("\"total\":2")
+    );
+    assert!(content["screenshot"]["base64"].is_string());
+    assert!(content.get("accessibility").is_some());
+    assert!(content["http"]["headers"].is_array());
+
+    let (_, document) = server
+        .post(
+            "/v1/read",
+            key,
+            json!({ "url": format!("{}/api/items", server.site), "via": "browser", "select": { "fields": { "ids": ["$.items[*].id"] } } }),
+        )
+        .await;
+    assert_eq!(document["content"], json!({ "fields": { "ids": [1, 2] } }));
+
+    let failed = rendered(
+        server,
+        key,
+        json!({ "page": { "actions": [{ "do": "click", "selector": "#none" }] }, "limits": { "max_age_seconds": 0, "timeout_ms": 3000 } }),
+    )
+    .await;
+    assert_eq!(failed["ok"], false, "{failed}");
+}
+
+async fn every_step(server: &Server, key: &str) {
+    let url = format!("{}/app", server.site);
+    let (status, session) = server
+        .post(
+            "/v1/sessions",
+            key,
+            json!({ "viewport": { "width": 800, "height": 600 } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    assert!(session.get("url").is_none() && session.get("profile").is_none());
+    let path = format!("/v1/sessions/{}", session["id"].as_str().unwrap());
+    let (status, empty) = server.post(&path, key, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{empty}");
+    let value = |selector: &str| json!({ "do": "evaluate", "script": "(s) => { const e = document.querySelector(s); return e.type === 'checkbox' ? e.checked : (e.value || e.textContent); }", "argument": selector });
+    let (status, driven) = server
+        .post(
+            &path,
+            key,
+            json!({
+                "steps": [
+                    { "do": "goto", "url": url },
+                    { "do": "wait_for_response", "contains": "/api/items" },
+                    { "do": "wait_for", "selector": "#more" },
+                    { "do": "hover", "selector": "#more" },
+                    { "do": "click", "selector": "#more" },
+                    value("#more"),
+                    { "do": "fill", "selector": "#name", "value": "Nova" },
+                    { "do": "type", "selector": "#name", "text": "!" },
+                    { "do": "press", "key": "Tab" },
+                    value("#name"),
+                    { "do": "select", "selector": "#size", "value": "m" },
+                    value("#size"),
+                    { "do": "check", "selector": "#gift" },
+                    value("#gift"),
+                    { "do": "uncheck", "selector": "#gift" },
+                    value("#gift"),
+                    { "do": "scroll_to", "selector": "#gift" },
+                    { "do": "scroll_to_bottom" },
+                    { "do": "wait", "milliseconds": 1 },
+                    { "do": "goto", "url": format!("{}/nova", server.site) },
+                    { "do": "wait_for_url", "contains": "/nova" },
+                    { "do": "find", "text": "specifications" },
+                    { "do": "go_back" },
+                    { "do": "reload" },
+                    { "do": "wait_for", "selector": ".item" },
+                ],
+                "page": { "full_page": true },
+                "select": { "fields": { "names": [".item"] } },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{driven}");
+    let steps = driven["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 25);
+    let values: Vec<&Value> = steps.iter().filter_map(|step| step.get("value")).collect();
+    assert_eq!(values[..2], [&json!("Done"), &json!("Nova!")]);
+    assert_eq!(values[2..5], [&json!("m"), &json!(true), &json!(false)]);
+    assert_eq!(values[5][0]["tag"], "a");
+    assert_eq!(steps[0], json!({ "status": 200 }));
+    assert_eq!(steps[3], json!({}));
+    assert_eq!(driven["url"], url);
+    assert_eq!(driven["content"]["fields"]["names"], json!(["One", "Two"]));
+    assert!(driven["content"]["screenshot"]["base64"].is_string());
+
+    let (status, uploaded) = server
+        .post(
+            &path,
+            key,
+            json!({ "steps": [
+                { "do": "evaluate", "script": "() => { document.body.innerHTML = '<input type=file id=file>'; }" },
+                { "do": "upload", "selector": "#file", "file_name": "a.txt", "base64": "aGk=", "media_type": "text/plain" },
+                { "do": "evaluate", "script": "async () => { const file = document.querySelector('#file').files[0]; return [file.name, file.type, await file.text()]; }" },
+            ] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{uploaded}");
+    assert_eq!(
+        uploaded["steps"][2]["value"],
+        json!(["a.txt", "text/plain", "hi"])
+    );
+
+    let (status, stopped) = server
+        .post(
+            &path,
+            key,
+            json!({ "steps": [
+                { "do": "evaluate", "script": "() => { document.title = 'Changed'; }" },
+                { "do": "evaluate", "script": "() => { throw new Error('boom'); }" },
+                { "do": "evaluate", "script": "() => { document.title = 'Never'; }" },
+            ] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(stopped["errors"][0]["field"], "steps[1]");
+    let (_, after) = server
+        .post(&path, key, json!({ "want": ["metadata"] }))
+        .await;
+    assert_eq!(after["content"]["metadata"]["title"], "Changed");
+    let (_, open) = server.get("/v1/sessions", key).await;
+    assert_eq!(open["items"][0]["url"], url);
+    let closed = server.call(Method::DELETE, &path, Some(key), None).await;
+    assert_eq!(closed.status(), StatusCode::NO_CONTENT);
+    let (status, _) = server.post(&path, key, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+async fn a_script_drives_the_page(server: &Server, key: &str) {
+    let source = r#"async (xplory, input) => {
+      const page = await xplory.browser.open();
+      const landed = await page.goto(input);
+      await page.waitFor('#more');
+      await page.click('#more');
+      await page.fill('#name', 'Nova');
+      await page.type('#name', '!');
+      await page.select('#size', 'm');
+      await page.check('#gift');
+      await page.scrollToBottom();
+      const found = await page.find('Done');
+      return { status: landed.status, more: await page.textContent('#more'), name: await page.evaluate(() => document.querySelector('#name').value), found: found.length, items: await page.count('.item'), text: (await page.text()).includes('Two'), picture: (await page.screenshot()).length > 100 };
+    }"#;
+    let input = format!("{}/app", server.site);
+    let (_, run) = server
+        .post("/v1/run", key, json!({ "source": source, "input": input }))
+        .await;
+    assert_eq!(
+        run["value"],
+        json!({ "status": 200, "more": "Done", "name": "Nova!", "found": 1, "items": 2, "text": true, "picture": true }),
+        "{run}"
+    );
+}
+
+async fn a_session_without_a_page(server: &Server, key: &str) {
+    let (_, session) = server.post("/v1/sessions", key, json!({})).await;
+    let path = format!("/v1/sessions/{}", session["id"].as_str().unwrap());
+    let (status, broken) = server
+        .post(
+            &path,
+            key,
+            json!({ "steps": [{ "do": "goto", "url": format!("{}/nova", server.site) }], "want": ["http"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{broken}");
+    let (_, open) = server.get("/v1/sessions", key).await;
+    assert!(
+        open["items"][0].get("url").is_none(),
+        "a request that is not valid does nothing: {open}"
+    );
+}

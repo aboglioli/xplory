@@ -14,6 +14,7 @@ pub struct ReadWayDto {
     /// The way as answers name it in `via` and `trace`.
     pub way: String,
     /// What to send in `via` to force it. Without it, only `auto` uses this way.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// Whether this server can use it now.
     pub available: bool,

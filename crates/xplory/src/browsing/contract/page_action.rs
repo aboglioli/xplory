@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-/// One step on a page. A `selector` is CSS, `text=<visible text>` or `role=<role>[name="<name>"]`; to reach inside
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+/// One thing to do on a page, named by `do`. A `selector` is CSS, `text=<visible text>` or `role=<role>[name="<name>"]`; to reach inside
 /// a frame of the same site, put the selector of the frame and ` >> ` before it: `iframe#pay >> button`.
 pub enum PageAction {
     Click {
@@ -33,7 +33,7 @@ pub enum PageAction {
         selector: String,
         value: String,
     },
-    ScrollToBottom,
+    ScrollToBottom {},
     ScrollTo {
         selector: String,
     },
@@ -56,8 +56,8 @@ pub enum PageAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         media_type: Option<String>,
     },
-    GoBack,
-    Reload,
+    GoBack {},
+    Reload {},
     Wait {
         milliseconds: u64,
     },
@@ -86,6 +86,7 @@ impl BlockedResource {
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Viewport {
     pub width: u32,
     pub height: u32,

@@ -8,19 +8,19 @@ use ego_tree::iter::Edge;
 use htmd::HtmlToMarkdown;
 use scraper::node::Node;
 use scraper::{ElementRef, Html, Selector};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{
     ContentSelection, DocumentExtractor, DocumentKind, ExtractedParts, ExtractionRequest,
-    FailureCode, FieldRule, FieldRules, FieldValue, LinkKind, MetadataSource, PageDocument,
+    FailureCode, FieldPlace, FieldRules, FieldValue, LinkKind, MetadataSource, PageDocument,
     PageLink, PageMetadata, PageResource, PageSignals, PageTrail, Part, ReadFailure, ResourceKind,
     SelectionGap, SelectionNote, Sourced, StructuredData,
 };
 
-use super::field_extraction::FieldExtraction;
+use super::field_extraction::{FieldExtraction, FieldScope, check_path};
 
 const SKIPPED_ELEMENTS: [&str; 8] = [
     "script", "style", "noscript", "template", "svg", "head", "iframe", "canvas",
@@ -143,6 +143,11 @@ fn extract_parts(
     if wants(Part::Data) {
         parts.data = Some(structured(&page));
     }
+    let data = request
+        .fields
+        .as_ref()
+        .filter(|rules| rules.reads_data())
+        .map(|_| embedded_data(&page));
     parts.trail = request
         .trail
         .as_ref()
@@ -159,7 +164,11 @@ fn extract_parts(
     if wants(Part::Fields)
         && let Some(rules) = &request.fields
     {
-        let (fields, notes) = FieldExtraction::of(selected.html.root_element(), rules, &base);
+        let scope = FieldScope {
+            element: Some(selected.html.root_element()),
+            data: data.as_ref(),
+        };
+        let (fields, notes) = FieldExtraction::of(scope, rules, &base);
         parts.fields = Some(fields);
         parts.notes.extend(notes);
     }
@@ -209,30 +218,34 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
     let text = clean_text(&document.content);
     let wants = |part| request.parts.contains(part);
     let matches = wants(Part::Matches).then(|| matching_passages(&text, request.query.as_deref()));
-    let needs_markup = request.fields.is_some()
-        || !request.selection.is_whole_page()
-        || request.selection.should_keep_main_content_only;
-    let mut notes = Vec::new();
-    if needs_markup {
-        notes.push(note("select", SelectionGap::NotMarkup));
-    }
+    let selection = &request.selection;
+    let mut notes: Vec<SelectionNote> = [
+        ("select.include", selection.include.is_some()),
+        ("select.exclude", selection.exclude.is_some()),
+        (
+            "select.main_content",
+            selection.should_keep_main_content_only,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, is_given)| *is_given)
+    .map(|(option, _)| note(option, SelectionGap::NotMarkup))
+    .collect();
+    let fields = request.fields.as_ref().map(|rules| {
+        let data: Option<Value> = serde_json::from_str(&document.content).ok();
+        let scope = FieldScope {
+            element: None,
+            data: data.as_ref(),
+        };
+        let (fields, gaps) = FieldExtraction::of(scope, rules, &document.address);
+        notes.extend(gaps);
+        fields
+    });
     if matches.as_ref().is_some_and(Vec::is_empty) {
         notes.push(note("select.query", SelectionGap::NoMatch));
     }
     ExtractedParts {
-        fields: request.fields.as_ref().map(|rules| {
-            let nothing = |rule: &FieldRule| {
-                if rule.takes_all() {
-                    Value::Array(Vec::new())
-                } else {
-                    Value::Null
-                }
-            };
-            rules
-                .iter()
-                .map(|(name, rule)| (name.to_owned(), nothing(rule)))
-                .collect()
-        }),
+        fields,
         trail: request.trail.as_ref().map(|_| Vec::new()),
         notes,
         signals: PageSignals {
@@ -267,8 +280,14 @@ fn check_selector(option: &str, selector: &str) -> Result<()> {
 fn check_fields(path: &str, rules: &FieldRules) -> Result<()> {
     rules.iter().try_for_each(|(name, rule)| {
         let path = format!("{path}.{name}");
-        if let Some(selector) = rule.selector() {
-            check_selector(&path, selector)?;
+        match rule.place() {
+            FieldPlace::Element {
+                selector: Some(selector),
+                ..
+            } => check_selector(&path, selector)?,
+            FieldPlace::Element { selector: None, .. } => {}
+            FieldPlace::Data(place) => check_path(place)
+                .map_err(|reason| DomainError::validation(&path, format!("{reason}: {place}")))?,
         }
         match rule.value() {
             FieldValue::Object(rules) => check_fields(&path, rules),
@@ -494,9 +513,44 @@ fn structured(html: &Html) -> StructuredData {
         .collect();
     StructuredData {
         linked_data,
-        open_graph: values.open_graph,
-        twitter: values.twitter,
+        open_graph: without_prefix(values.open_graph, "og:"),
+        twitter: without_prefix(values.twitter, "twitter:"),
     }
+}
+
+fn without_prefix(values: BTreeMap<String, String>, prefix: &str) -> BTreeMap<String, String> {
+    values
+        .into_iter()
+        .map(|(key, value)| (key.strip_prefix(prefix).unwrap_or(&key).to_owned(), value))
+        .collect()
+}
+
+fn json_shown_by_a_browser(html: &Html) -> Option<Value> {
+    let children = fixed_selector("body > *");
+    let mut shown = html
+        .select(&children)
+        .filter(|element| element.attr("class") != Some("json-formatter-container"));
+    let only = shown
+        .next()
+        .filter(|element| element.value().name() == "pre")?;
+    if shown.next().is_some() {
+        return None;
+    }
+    serde_json::from_str::<Value>(&only.text().collect::<String>())
+        .ok()
+        .filter(|document| document.is_object() || document.is_array())
+}
+
+fn embedded_data(html: &Html) -> Value {
+    if let Some(document) = json_shown_by_a_browser(html) {
+        return document;
+    }
+    let data = structured(html);
+    json!({
+        "linked_data": data.linked_data,
+        "open_graph": data.open_graph,
+        "twitter": data.twitter,
+    })
 }
 
 fn links(html: &Html, base: &WebAddress, document_address: &WebAddress) -> Vec<PageLink> {
@@ -784,7 +838,7 @@ fn matching_passages(text: &str, query: Option<&str>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::reading::domain::RequestedParts;
+    use crate::reading::domain::{FieldRule, RequestedParts};
 
     use super::*;
 
@@ -1087,6 +1141,172 @@ mod tests {
         );
     }
 
+    const PRODUCT: &str = r#"<html><head><meta property="og:title" content="Nova">
+        <script type="application/ld+json">{"@graph":[
+            {"@type":"Organization","name":"Shop"},
+            {"@type":"Product","name":"Nova X","sku":7,"offers":[{"price":"1.100,50","seller":{"name":"A"}},{"price":90,"seller":null}]}
+        ]}</script></head><body><h1>Nova X headphones</h1>
+        <script id="state" type="application/json">{"stock":{"units":3,"sizes":["S","M"]}}</script>
+        <script id="broken" type="application/json">{"stock":</script></body></html>"#;
+
+    #[tokio::test]
+    async fn a_path_takes_values_from_the_data_beside_selectors_that_take_them_from_the_page() {
+        let offer = rules([
+            ("price", a(FieldValue::Number, "$.price")),
+            ("seller", one("$.seller.name")),
+        ]);
+        let stock = |place: &str| {
+            a(
+                FieldValue::Object(rules([
+                    ("units", one("$.stock.units")),
+                    ("sizes", every("$..sizes[*]")),
+                    ("tag", one("@id")),
+                ])),
+                place,
+            )
+        };
+        let fields = rules([
+            ("heading", one("h1")),
+            ("name", one("$..[?@['@type'] == 'Product'].name")),
+            ("sku", one("$..sku")),
+            ("prices", every("$..price")),
+            (
+                "offers",
+                a(FieldValue::Object(offer), "$..offers[*]")
+                    .every_match()
+                    .unwrap(),
+            ),
+            ("raw", one("$..offers[1]")),
+            ("social", one("$.open_graph.title")),
+            ("missing", one("$..colour")),
+            ("none", every("$..colour")),
+            ("unread", a(FieldValue::Number, "$..sku.x")),
+            ("words", a(FieldValue::Number, "$..name")),
+            ("state", stock("script#state")),
+            ("broken", stock("script#broken")),
+        ]);
+        let parts = select(
+            PRODUCT,
+            &[Part::Fields],
+            ContentSelection::default(),
+            Some(fields),
+            None,
+        )
+        .await;
+        assert_eq!(
+            parts.fields.clone().unwrap(),
+            json!({
+                "heading": "Nova X headphones",
+                "name": "Nova X",
+                "sku": 7,
+                "prices": ["1.100,50", 90],
+                "offers": [{ "price": 1100.5, "seller": "A" }, { "price": 90, "seller": null }],
+                "raw": { "price": 90, "seller": null },
+                "social": "Nova",
+                "missing": null,
+                "none": [],
+                "unread": null,
+                "words": null,
+                "state": { "units": 3, "sizes": ["S", "M"], "tag": "state" },
+                "broken": { "units": null, "sizes": [], "tag": "broken" },
+            })
+        );
+        assert_eq!(
+            gaps(&parts),
+            [
+                ("select.fields.broken.sizes", SelectionGap::NoMatch),
+                ("select.fields.broken.units", SelectionGap::NoMatch),
+                ("select.fields.missing", SelectionGap::NoMatch),
+                ("select.fields.none", SelectionGap::NoMatch),
+                ("select.fields.unread", SelectionGap::NoMatch),
+                ("select.fields.words", SelectionGap::NotANumber),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_not_valid_or_could_cost_too_much_is_refused_by_its_name() {
+        let check = |place: &str| {
+            HtmlDocumentExtractor.check(&ExtractionRequest {
+                parts: RequestedParts::only(Part::Fields),
+                selection: ContentSelection::default(),
+                query: None,
+                fields: Some(rules([("value", one(place))])),
+                trail: None,
+            })
+        };
+        for place in ["$", "$..a..b", "$['a..b..c..$']", "$[?@.price < 10].name"] {
+            assert!(check(place).is_ok(), "{place}");
+        }
+        for place in ["$.", "$..a..b..c", "$[?$.a == 1]", "$[", "$..[?@..a..b]"] {
+            let error = check(place).unwrap_err().to_string();
+            assert!(error.starts_with("select.fields.value"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn data_nested_too_deep_to_search_twice_is_cut_instead_of_searched() {
+        let deep = format!(
+            "{}{}{}",
+            "[".repeat(100),
+            vec!["0"; 60_000].join(","),
+            "]".repeat(100)
+        );
+        let page = format!("<script type='application/ld+json'>{deep}</script>");
+        let parts = select(
+            &page,
+            &[Part::Fields],
+            ContentSelection::default(),
+            Some(rules([("twice", one("$..*..*")), ("once", one("$..zero"))])),
+            None,
+        )
+        .await;
+        assert_eq!(
+            gaps(&parts),
+            [
+                ("select.fields.once", SelectionGap::NoMatch),
+                ("select.fields.twice", SelectionGap::Cut),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_json_document_answers_paths_and_says_selectors_have_nothing_to_select() {
+        let request = ExtractionRequest {
+            parts: RequestedParts::only(Part::Fields),
+            selection: within(Some("main"), None),
+            query: None,
+            fields: Some(rules([
+                ("ids", every("$.items[*].id")),
+                ("total", one("$.total")),
+                ("title", one("h1")),
+                ("rows", every("li")),
+            ])),
+            trail: None,
+        };
+        let json = PageDocument {
+            address: WebAddress::new("https://example.com/api").unwrap(),
+            content: r#"{"items":[{"id":1},{"id":2}],"total":2}"#.to_owned(),
+            kind: DocumentKind::PlainText,
+        };
+        let parts = HtmlDocumentExtractor
+            .extract(&json, &request)
+            .await
+            .unwrap();
+        assert_eq!(
+            parts.fields.clone().unwrap(),
+            json!({ "ids": [1, 2], "total": 2, "title": null, "rows": [] })
+        );
+        assert_eq!(
+            gaps(&parts),
+            [
+                ("select.include", SelectionGap::NotMarkup),
+                ("select.fields.rows", SelectionGap::NotMarkup),
+                ("select.fields.title", SelectionGap::NotMarkup),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn an_area_bounds_every_part_taken_from_the_content() {
         let parts = select(
@@ -1322,8 +1542,8 @@ mod tests {
             .unwrap();
         assert_eq!(structured.linked_data.len(), 1);
         assert_eq!(structured.linked_data[0]["offers"]["price"], "99000");
-        assert_eq!(structured.open_graph["og:title"], "Auriculares Nova X");
-        assert_eq!(structured.twitter["twitter:title"], "Nova en Twitter");
+        assert_eq!(structured.open_graph["title"], "Auriculares Nova X");
+        assert_eq!(structured.twitter["title"], "Nova en Twitter");
     }
 
     #[tokio::test]

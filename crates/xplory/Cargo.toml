@@ -40,6 +40,8 @@ chrono.workspace = true
 eventuary.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_json_path.workspace = true
+serde_path_to_error.workspace = true
 sqlx = { workspace = true, optional = true }
 swc_common = { workspace = true, optional = true }
 swc_ts_fast_strip = { workspace = true, optional = true }

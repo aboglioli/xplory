@@ -110,6 +110,8 @@ pub struct BatchReadDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub ok: bool,
+    /// Absent when the read did not name one.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub final_url: Option<String>,
@@ -126,6 +128,7 @@ pub struct BatchReadDto {
     pub elapsed_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<FailureDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<ReadContentDto>,
@@ -260,7 +263,7 @@ fn batch_read(read: Value, defaults: &ReadDefaults) -> BatchRead {
         .and_then(Value::as_str)
         .filter(|key| key.chars().count() <= MAX_KEY_CHARS)
         .map(str::to_owned);
-    let request = serde_json::from_value::<BatchReadRequest>(read)
+    let request = serde_path_to_error::deserialize::<_, BatchReadRequest>(read)
         .map_err(|error| error.to_string())
         .and_then(|read| {
             if read

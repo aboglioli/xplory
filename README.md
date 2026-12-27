@@ -22,7 +22,7 @@ Status: first version in development. The API under `/v1` may still change befor
 | `POST /v1/run` | runs a JavaScript or TypeScript function in a sandbox next to the browser |
 | `PUT /v1/programs/{name}` | stores a script to run by name or to read pages through |
 | `POST /v1/sessions` | opens a browser page of your own to drive step by step |
-| `POST /v1/sessions/{id}/read` | reads the page a session has open, in the shape of a read |
+| `POST /v1/sessions/{id}` | does steps on the page of a session and reads what it shows, in one call |
 | `POST /v1/watches` | checks an address on a schedule and sends a notice when it changes, crosses a value or shows a phrase |
 | `GET /v1/capabilities` | what this server and your key can do, and what each way to read supports |
 | `GET /openapi.json` | the complete contract |
@@ -67,7 +67,8 @@ one article per entry, so the same parts and selectors work on them.
 ```
 
 A text is a CSS selector, with `@attribute` for an attribute; a list takes every match; an object has `fields`, or `as`
-for a `number`, `html` or `markdown`. `select.include` and `select.exclude` bound the area for every part except
+for a `number`, `html` or `markdown`. A text that starts with `$` is a JSONPath (RFC 9535) into data instead: `"$..price"` looks in
+the JSON-LD, OpenGraph and Twitter data of a page, or in the whole document when the address answers JSON. `select.include` and `select.exclude` bound the area for every part except
 `metadata` and `data`, and `select.main_content` keeps the article. An option that names a part (`select.fields`, `select.query`,
 `page.capture`, `page.full_page`) needs no `want`. `content.notes` tells what found nothing, was cut or
 could not be done.

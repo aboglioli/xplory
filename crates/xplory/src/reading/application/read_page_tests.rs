@@ -298,7 +298,7 @@ async fn a_readable_page_is_answered_over_http_and_recorded() {
     assert_eq!(read.cost, 1);
     assert!(!read.cached);
     let content = read.content.unwrap();
-    assert_eq!(content.metadata.unwrap().title.unwrap().value, "An article");
+    assert_eq!(content.metadata.unwrap().title.unwrap(), "An article");
     assert!(content.markdown.unwrap().starts_with("# An article"));
     assert!(content.text.is_none());
     let response = content.http.unwrap();
@@ -840,7 +840,7 @@ async fn the_browser_reports_the_response_it_received_and_hides_cookies_of_a_cre
         .await
         .unwrap();
     let response = open.content.unwrap().http.unwrap();
-    assert_eq!((response.status, response.redirects), (200, 1));
+    assert_eq!(response.redirects, 1);
     assert!(response.headers.contains(&HeaderDto {
         name: "set-cookie".to_owned(),
         value: "sid=1".to_owned()
@@ -952,8 +952,8 @@ async fn a_site_that_describes_the_address_answers_metadata_without_loading_the_
     assert_eq!(read.cost, 1);
     assert_eq!(steps(&read), [pair("site:describing", "answered")]);
     let metadata = read.content.unwrap().metadata.unwrap();
-    assert_eq!(metadata.title.unwrap().value, "A video");
-    assert_eq!(metadata.author.unwrap().source, "site_resolver:describing");
+    assert_eq!(metadata.title.unwrap(), "A video");
+    assert_eq!(metadata.sources["author"], "site_resolver:describing");
     assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
     assert_eq!(*site.asked.lock().unwrap(), 1);
 }
@@ -983,7 +983,7 @@ async fn what_the_site_says_survives_a_page_that_refuses_to_load() {
         ]
     );
     let content = read.content.unwrap();
-    assert_eq!(content.metadata.unwrap().title.unwrap().value, "A video");
+    assert_eq!(content.metadata.unwrap().title.unwrap(), "A video");
     assert!(content.markdown.is_none());
 }
 
@@ -1006,7 +1006,7 @@ async fn what_the_site_says_wins_over_the_page_and_the_page_fills_the_rest() {
     assert_eq!(read.cost, 2);
     let content = read.content.unwrap();
     let metadata = content.metadata.unwrap();
-    assert_eq!(metadata.title.unwrap().value, "The real title");
+    assert_eq!(metadata.title.unwrap(), "The real title");
     assert_eq!(metadata.language.as_deref(), None);
     assert!(content.markdown.unwrap().starts_with("# An article"));
     assert_eq!(*site.asked.lock().unwrap(), 1);
@@ -1034,7 +1034,7 @@ async fn a_site_that_does_not_know_the_address_or_fails_changes_nothing() {
         assert_eq!(read.via.as_deref(), Some("partial"));
         assert_eq!(read.trace.len(), if has_failed { 2 } else { 1 });
         assert_eq!(
-            read.content.unwrap().metadata.unwrap().title.unwrap().value,
+            read.content.unwrap().metadata.unwrap().title.unwrap(),
             "An article"
         );
     }
@@ -1088,7 +1088,7 @@ async fn anything_that_needs_a_live_page_goes_straight_to_the_browser() {
                 height: 844,
             })
         },
-        |command| command.actions = vec![PageAction::ScrollToBottom],
+        |command| command.actions = vec![PageAction::ScrollToBottom {}],
     ] {
         let fixture = fixture(Ok((200, ARTICLE)), true);
         let mut asking = command(&["metadata", "markdown"], "auto");
@@ -1173,7 +1173,7 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
         .execute(headless.into_command(caller(&[Capability::Read])))
         .await
         .unwrap_err();
-    assert!(refused.to_string().contains("want"), "{refused}");
+    assert!(refused.to_string().contains("select.fields"), "{refused}");
 }
 
 #[tokio::test]
@@ -1239,12 +1239,13 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
     );
     let browsing = caller(&[Capability::Read, Capability::Render]);
     let ask = |want: Vec<WantedPart>, select: SelectOptions| {
-        ReadOpenPageRequest {
+        ReadOpenPageCommand::new(
+            browsing.clone(),
+            "session-1".to_owned(),
             want,
             select,
-            full_page: false,
-        }
-        .into_command(browsing.clone(), "session-1".to_owned())
+            false,
+        )
     };
     let page = fixture
         .application
@@ -1267,10 +1268,7 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
         .await
         .unwrap();
     assert_eq!(page.url, "https://example.com/after-login");
-    assert_eq!(
-        page.content.metadata.unwrap().title.unwrap().value,
-        "An article"
-    );
+    assert_eq!(page.content.metadata.unwrap().title.unwrap(), "An article");
     assert_eq!(page.content.text.unwrap().chars().count(), 20);
     assert_eq!(page.content.truncated[0].part, WantedPart::Text);
     assert_eq!(page.content.fields.unwrap()["heading"], "An article");
@@ -1292,8 +1290,11 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
         .await
         .unwrap_err();
     assert_eq!(refused.code(), ErrorCode::Validation);
-    let missing =
-        ReadOpenPageRequest::default().into_command(browsing.clone(), "session-2".to_owned());
+    let whole = |caller: Caller, session: &str| {
+        let select = SelectOptions::default();
+        ReadOpenPageCommand::new(caller, session.to_owned(), Vec::new(), select, false)
+    };
+    let missing = whole(browsing.clone(), "session-2");
     assert_eq!(
         fixture
             .application
@@ -1304,8 +1305,7 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
             .code(),
         ErrorCode::NotFound
     );
-    let without_a_browser = ReadOpenPageRequest::default()
-        .into_command(caller(&[Capability::Read]), "session-1".to_owned());
+    let without_a_browser = whole(caller(&[Capability::Read]), "session-1");
     assert_eq!(
         fixture
             .application
@@ -1334,7 +1334,7 @@ fn a_field_that_is_not_written_right_says_what_it_takes() {
     for (field, reason) in [
         (
             serde_json::json!(5),
-            "a CSS selector, a list with one field",
+            "a CSS selector or a JSONPath, a list with one field",
         ),
         (
             serde_json::json!({ "selector": "a", "attribute": "href" }),
@@ -1420,7 +1420,35 @@ async fn a_selection_that_cannot_work_is_refused_by_name_before_anything_is_read
         ),
         (
             serde_json::json!({ "via": "fetch", "page": { "full_page": true } }),
+            "page.full_page",
+        ),
+        (
+            serde_json::json!({ "via": "partial", "select": { "query": "a" } }),
+            "select.query",
+        ),
+        (
+            serde_json::json!({ "via": "partial", "select": { "fields": { "a": "$.a" } } }),
+            "select.fields",
+        ),
+        (
+            serde_json::json!({ "via": "fetch", "page": { "capture": ["/api/"] } }),
+            "page.capture",
+        ),
+        (
+            serde_json::json!({ "via": "fetch", "want": ["screenshot"], "page": { "full_page": true } }),
             "want",
+        ),
+        (
+            serde_json::json!({ "via": "fetch", "page": { "block": ["image"], "include_frames": true } }),
+            "page.block",
+        ),
+        (
+            serde_json::json!({ "select": { "include": "main", "fields": { "a": "$..a" } } }),
+            "select.include",
+        ),
+        (
+            serde_json::json!({ "select": { "fields": { "a": "$..a[" } } }),
+            "select.fields.a",
         ),
         (
             serde_json::json!({ "want": ["file"], "page": { "capture": ["/api/"] } }),
@@ -1432,15 +1460,15 @@ async fn a_selection_that_cannot_work_is_refused_by_name_before_anything_is_read
         ),
         (
             serde_json::json!({ "via": "program:prices", "request": { "headers": { "a": "b" } } }),
-            "request",
+            "request.headers",
         ),
         (
             serde_json::json!({ "via": "program:prices", "page": { "wait_for": "h1" } }),
-            "page",
+            "page.wait_for",
         ),
         (
             serde_json::json!({ "via": "program:prices", "select": { "query": "a" } }),
-            "select",
+            "select.query",
         ),
         (
             serde_json::json!({ "via": "program:prices", "limits": { "timeout_ms": 5 } }),

@@ -28,7 +28,7 @@ pub use document_fetcher::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FetchedDocument, RequestCookie,
     RequestHeader, RobotsRule,
 };
-pub use field_rules::{FieldRule, FieldRules, FieldValue};
+pub use field_rules::{FieldPlace, FieldRule, FieldRules, FieldValue};
 pub use host_resolver::HostResolver;
 pub use open_page_reader::{OpenPageReader, OpenPageSnapshot, PagePicture};
 pub use page::{

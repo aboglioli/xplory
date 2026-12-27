@@ -80,6 +80,8 @@ interface ReadOptions {
 /**
  * Written in the shape the value comes back in: `'h1'` is a text, `'a@href'` an attribute, `['.tag']` a list of every
  * match, `{ selector, fields }` an object. Inside `fields`, `':scope'` is the element itself and `'@class'` one of its attributes.
+ * A place that starts with `$` is a JSONPath: `'$..price'` looks in the `data` of a page, in the whole document when the address
+ * answers JSON, and inside `fields` in the value found or in the JSON written in the element.
  */
 type Field =
   | string
@@ -89,23 +91,23 @@ type Field =
 
 /** `iframe#pay >> button` reaches inside a frame of the same site. */
 type Action =
-  | { action: 'click'; selector: string }
-  | { action: 'fill'; selector: string; value: string }
-  | { action: 'type'; selector: string; text: string }
-  | { action: 'check'; selector: string }
-  | { action: 'uncheck'; selector: string }
-  | { action: 'wait_for_url'; contains: string }
-  | { action: 'wait_for_response'; contains: string }
-  | { action: 'upload'; selector: string; file_name: string; base64: string; media_type?: string }
-  | { action: 'go_back' }
-  | { action: 'reload' }
-  | { action: 'select'; selector: string; value: string }
-  | { action: 'press'; key: string }
-  | { action: 'hover'; selector: string }
-  | { action: 'scroll_to'; selector: string }
-  | { action: 'scroll_to_bottom' }
-  | { action: 'wait_for'; selector: string }
-  | { action: 'wait'; milliseconds: number };
+  | { do: 'click'; selector: string }
+  | { do: 'fill'; selector: string; value: string }
+  | { do: 'type'; selector: string; text: string }
+  | { do: 'check'; selector: string }
+  | { do: 'uncheck'; selector: string }
+  | { do: 'wait_for_url'; contains: string }
+  | { do: 'wait_for_response'; contains: string }
+  | { do: 'upload'; selector: string; file_name: string; base64: string; media_type?: string }
+  | { do: 'go_back' }
+  | { do: 'reload' }
+  | { do: 'select'; selector: string; value: string }
+  | { do: 'press'; key: string }
+  | { do: 'hover'; selector: string }
+  | { do: 'scroll_to'; selector: string }
+  | { do: 'scroll_to_bottom' }
+  | { do: 'wait_for'; selector: string }
+  | { do: 'wait'; milliseconds: number };
 
 /** What to do after a failure: give up, wait, repeat in a browser, or change the request. */
 type Retry = 'never' | 'later' | 'with_browser' | 'with_changes';
@@ -117,16 +119,10 @@ interface Failure {
   retry_after_seconds?: number;
 }
 
-/** A value and where on the page it was found, such as `open_graph` or `site_resolver:oembed`. */
-interface Sourced {
-  value: string;
-  source: string;
-}
-
 interface Exchange {
   url: string;
   method: string;
-  status: number | null;
+  status?: number;
   resource_kind: string;
   content_type?: string;
   body?: string;
@@ -135,8 +131,10 @@ interface Exchange {
 
 interface Content {
   metadata?: {
-    title?: Sourced; description?: Sourced; site_name?: Sourced; image?: Sourced; icon?: Sourced;
-    author?: Sourced; language?: string; canonical?: string; published_at?: string;
+    title?: string; description?: string; site_name?: string; image?: string; icon?: string;
+    author?: string; language?: string; canonical?: string; published_at?: string;
+    /** Where each was found, by name, such as `open_graph` or `site_resolver:oembed`. */
+    sources?: Record<string, string>;
   };
   text?: string;
   markdown?: string;
@@ -146,7 +144,7 @@ interface Content {
   data?: { linked_data: unknown[]; open_graph: Record<string, string>; twitter: Record<string, string> };
   assets?: { url: string; kind: string }[];
   http?: {
-    status: number; final_url: string; headers: { name: string; value: string }[];
+    headers: { name: string; value: string }[];
     redirects: number; elapsed_ms: number; truncated: boolean;
   };
   matches?: string[];
@@ -157,7 +155,7 @@ interface Content {
   file?: { name: string; media_type: string; bytes: number; url: string };
   network?: Exchange[];
   captured?: Exchange[];
-  accessibility?: unknown;
+  accessibility?: { role: string; name?: string; value?: string }[];
   /** Parts that are not whole. While one has a `next_offset`, there is more of it. */
   truncated?: { part: Part; total_chars: number; offset: number; returned_chars: number; next_offset?: number }[];
   /** What an option of `select` could not do, such as a selector that matched nothing. */
@@ -168,18 +166,20 @@ interface Read {
   id: string;
   ok: boolean;
   url: string;
-  final_url: string | null;
-  status: number | null;
+  /** What is not known is absent: a read that failed may have no `final_url`, `status`, `via` or `content`. */
+  final_url?: string;
+  status?: number;
   /** How it was read, as `kind` or `kind:implementation`: `fetch`, `browser:cdp`, `site:oembed`. */
-  via: string | null;
+  via?: string;
   cached: boolean;
   cached_from?: string;
   cached_at?: string;
   cost: number;
   elapsed_ms: number;
   recorded_at: string;
-  failure: Failure | null;
-  content: Content | null;
+  /** Present when `ok` is false. */
+  failure?: Failure;
+  content?: Content;
   trace: { step: string; outcome: string; detail: string; cost: number; elapsed_ms: number }[];
 }
 
@@ -194,7 +194,7 @@ interface Search {
   query: string;
   cost: number;
   provider: string;
-  results: { url: string; title: string; snippet: string; source: string | null; published_at: string | null }[];
+  results: { url: string; title: string; snippet: string; source?: string; published_at?: string }[];
 }
 
 /**
@@ -204,7 +204,7 @@ interface Search {
  */
 interface Page {
   readonly id: string;
-  goto(url: string, options?: { ignoreRobots?: boolean }): Promise<{ url: string | null; status: number | null }>;
+  goto(url: string, options?: { ignoreRobots?: boolean }): Promise<{ url?: string; status?: number }>;
   click(selector: string): Promise<void>;
   fill(selector: string, value: string): Promise<void>;
   /** Types with real key events, for inputs that react to each key. */

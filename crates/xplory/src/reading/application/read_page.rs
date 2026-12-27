@@ -168,7 +168,8 @@ pub struct SelectOptions {
     pub query: Option<String>,
     /// The values to take, by the name you give each one; they come back as `content.fields`, in the same shape.
     /// `"h1"` is the text of the first match, `"a@href"` an attribute, `[".tag"]` every match as a list, and
-    /// `{"selector", "fields"}` or `{"selector", "as"}` an object or another kind of value.
+    /// `{"selector", "fields"}` or `{"selector", "as"}` an object or another kind of value. A place that starts
+    /// with `$` is a JSONPath into data instead of a CSS selector: `"$..price"`.
     pub fields: Option<BTreeMap<String, FieldSpec>>,
     /// The most characters of `text`, `markdown` and `html` to return, each.
     pub max_chars: Option<usize>,
@@ -185,6 +186,10 @@ pub enum FieldSpec {
     /// A CSS selector: the text of its first match. `selector@attribute` takes an attribute instead, and
     /// `@attribute` one of the element the field is read in, which is also `:scope`. Addresses in `href`, `src`, `action` and `poster`
     /// come back absolute.
+    ///
+    /// Text that starts with `$` is a JSONPath (RFC 9535): the first value it finds, as it is. `$` is the `data` part of a
+    /// page (`$.linked_data`, `$.open_graph`, `$.twitter`), the whole document when the address answers JSON, and
+    /// inside `fields` the value found or the JSON written in the element.
     #[cfg_attr(feature = "openapi", schema(example = "a@href"))]
     First(String),
     /// Exactly one field: what it describes is taken from every match, as a list.
@@ -198,7 +203,8 @@ pub enum FieldSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldRuleSpec {
-    /// A CSS selector, with `@attribute` when wanted. `:scope` is the element the field is read in.
+    /// A CSS selector, with `@attribute` when wanted, or a JSONPath that starts with `$`. `:scope` is the element
+    /// the field is read in, and `$` the value.
     pub selector: String,
     /// Fields read inside the match; the value becomes an object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,7 +238,7 @@ impl<'de> Visitor<'de> for FieldSpecVisitor {
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            "a CSS selector, a list with one field, or an object with `selector` and `fields` or `as`",
+            "a CSS selector or a JSONPath, a list with one field, or an object with `selector` and `fields` or `as`",
         )
     }
 
@@ -302,11 +308,9 @@ impl ReadPageRequest {
 
 pub(super) fn requested_parts(
     want: &[WantedPart],
-    named: &[(bool, Part)],
+    named: &[(Part, &'static str)],
 ) -> Result<RequestedParts> {
-    let named = named
-        .iter()
-        .filter_map(|(is_named, part)| is_named.then_some(*part));
+    let named = named.iter().map(|(part, _)| *part);
     let parts: Vec<Part> = want.iter().copied().map(Part::from).chain(named).collect();
     if parts.is_empty() {
         return Ok(RequestedParts::default_parts());
@@ -362,6 +366,7 @@ fn field_rule(path: &str, spec: &FieldSpec) -> Result<FieldRule> {
 pub(super) fn check_selection(
     parts: &RequestedParts,
     selection: &ContentSelection,
+    fields: Option<&FieldRules>,
     query: Option<&str>,
     max_chars: Option<usize>,
     offset: usize,
@@ -376,7 +381,8 @@ pub(super) fn check_selection(
     }
     if !selection.is_whole_page()
         && !parts.contains_any(&readable)
-        && !parts.contains_any(&[Part::Html, Part::Links, Part::Assets, Part::Fields])
+        && !parts.contains_any(&[Part::Html, Part::Links, Part::Assets])
+        && !fields.is_some_and(FieldRules::reads_elements)
     {
         let option = if selection.include.is_some() {
             "select.include"
@@ -385,7 +391,7 @@ pub(super) fn check_selection(
         };
         return Err(DomainError::validation(
             option,
-            "applies to text, markdown, html, links, assets, matches and fields, and none of them was asked for",
+            "applies to text, markdown, html, links, assets, matches and the fields taken with a CSS selector, and none of them was asked for",
         ));
     }
     for (option, is_given) in [
@@ -415,54 +421,101 @@ pub(super) fn check_selection(
     Ok(())
 }
 
+fn given(options: &[(&'static str, bool)]) -> Option<&'static str> {
+    options
+        .iter()
+        .find(|(_, is_given)| *is_given)
+        .map(|(option, _)| *option)
+}
+
+pub(super) fn parts_named_by_the_selection(
+    fields: Option<&FieldRules>,
+    query: Option<&str>,
+) -> Vec<(Part, &'static str)> {
+    let fields = fields.map(|_| (Part::Fields, "select.fields"));
+    let query = query.map(|_| (Part::Matches, "select.query"));
+    fields.into_iter().chain(query).collect()
+}
+
 impl ReadPageCommand {
     fn check_program(&self) -> Result<()> {
-        let page_options = [
-            self.wait_for.is_some(),
-            !self.actions.is_empty(),
-            self.viewport.is_some(),
-            self.profile.is_some(),
-            self.should_capture_full_page,
-            self.should_inline_screenshot,
-            !self.blocked.is_empty(),
-            !self.captures.is_empty(),
-            self.should_include_frames,
-        ];
-        let select_options = [
-            self.include.is_some(),
-            self.exclude.is_some(),
-            self.should_keep_main_content_only,
-            self.query.is_some(),
-            self.fields.is_some(),
-            self.max_chars.is_some(),
-            self.offset > 0,
-        ];
-        let request_options = [
-            !self.headers.is_empty(),
-            !self.cookies.is_empty(),
-            self.should_ignore_robots,
-            self.proxy.is_some(),
-        ];
-        let given = [
-            ("via", self.trail.is_some()),
+        if self.trail.is_some() {
+            return Err(DomainError::validation(
+                "via",
+                "a crawl cannot read through a program: it needs the links of each page",
+            ));
+        }
+        let others = [
             ("want", !self.want.is_empty()),
-            ("request", request_options.contains(&true)),
-            ("page", page_options.contains(&true)),
-            ("select", select_options.contains(&true)),
+            ("request.headers", !self.headers.is_empty()),
+            ("request.cookies", !self.cookies.is_empty()),
+            ("request.ignore_robots", self.should_ignore_robots),
+            ("request.proxy", self.proxy.is_some()),
+            ("select.include", self.include.is_some()),
+            ("select.exclude", self.exclude.is_some()),
+            ("select.main_content", self.should_keep_main_content_only),
+            ("select.query", self.query.is_some()),
+            ("select.fields", self.fields.is_some()),
+            ("select.max_chars", self.max_chars.is_some()),
+            ("select.offset", self.offset > 0),
             ("limits.max_bytes", self.max_bytes.is_some()),
             ("limits.timeout_ms", self.timeout_ms.is_some()),
         ];
-        match given.into_iter().find(|(_, is_given)| *is_given) {
-            Some(("via", _)) => Err(DomainError::validation(
-                "via",
-                "a crawl cannot read through a program: it needs the links of each page",
-            )),
-            Some((option, _)) => Err(DomainError::validation(
+        let option = self
+            .page_option()
+            .or_else(|| {
+                self.parts_named_by_the_page()
+                    .first()
+                    .map(|(_, option)| *option)
+            })
+            .or_else(|| given(&others));
+        match option {
+            Some(option) => Err(DomainError::validation(
                 option,
                 "does not reach a program: it decides what to read and answers what it returns",
             )),
             None => Ok(()),
         }
+    }
+
+    fn page_option(&self) -> Option<&'static str> {
+        given(&[
+            ("page.wait_for", self.wait_for.is_some()),
+            ("page.actions", !self.actions.is_empty()),
+            ("page.viewport", self.viewport.is_some()),
+            ("page.profile", self.profile.is_some()),
+            ("page.block", !self.blocked.is_empty()),
+            ("page.include_frames", self.should_include_frames),
+        ])
+    }
+
+    fn body_option(&self) -> Option<&'static str> {
+        given(&[
+            ("via", self.trail.is_some()),
+            ("select.include", self.include.is_some()),
+            ("select.exclude", self.exclude.is_some()),
+            ("select.main_content", self.should_keep_main_content_only),
+        ])
+    }
+
+    fn parts_named_by_the_page(&self) -> Vec<(Part, &'static str)> {
+        [
+            (Part::Captured, "page.capture", !self.captures.is_empty()),
+            (
+                Part::Screenshot,
+                "page.full_page",
+                self.should_capture_full_page,
+            ),
+            (
+                Part::Screenshot,
+                "page.inline_screenshot",
+                self.should_inline_screenshot,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, is_given)| *is_given)
+        .map(|(part, option, _)| (part, option))
+        .collect()
     }
 }
 
@@ -703,24 +756,12 @@ impl ReadPage {
                 return Err(DomainError::validation(option, "must be at least 1"));
             }
         }
-        let parts = requested_parts(
-            &command.want,
-            &[
-                (fields.is_some(), Part::Fields),
-                (command.query.is_some(), Part::Matches),
-                (!command.captures.is_empty(), Part::Captured),
-                (
-                    command.should_capture_full_page || command.should_inline_screenshot,
-                    Part::Screenshot,
-                ),
-            ],
-        )?;
-        let needs_a_page = command.wait_for.is_some()
-            || !command.actions.is_empty()
-            || command.viewport.is_some()
-            || command.profile.is_some()
-            || !command.blocked.is_empty()
-            || command.should_include_frames;
+        let mut named = parts_named_by_the_selection(fields.as_ref(), command.query.as_deref());
+        named.extend(command.parts_named_by_the_page());
+        let parts = requested_parts(&command.want, &named)?;
+        named.retain(|(part, _)| !command.want.iter().any(|want| Part::from(*want) == *part));
+        let page_option = command.page_option();
+        let body_option = command.body_option();
         if command.captures.len() > MAX_CAPTURES
             || command
                 .captures
@@ -732,10 +773,6 @@ impl ReadPage {
                 format!("takes at most {MAX_CAPTURES} non-empty parts of an address"),
             ));
         }
-        let selects_content = command.include.is_some()
-            || command.exclude.is_some()
-            || command.should_keep_main_content_only
-            || command.trail.is_some();
         let selection = ContentSelection {
             include: command.include,
             exclude: command.exclude,
@@ -744,6 +781,7 @@ impl ReadPage {
         check_selection(
             &parts,
             &selection,
+            fields.as_ref(),
             command.query.as_deref(),
             command.max_chars,
             command.offset,
@@ -756,7 +794,7 @@ impl ReadPage {
             trail: command.trail,
         };
         self.deps.extractor.check(&extraction)?;
-        let needs = ReadNeeds::new(parts.clone(), needs_a_page, selects_content);
+        let needs = ReadNeeds::new(parts.clone(), page_option, body_option).asked_by(named);
         let site = self.deps.settings.sites.for_host(address.host());
         let proxy = command
             .proxy
@@ -780,7 +818,14 @@ impl ReadPage {
             }
             _ => via,
         };
-        if via == ReadVia::Browser || parts.needs_browser() || needs_a_page {
+        ReadPlan::new(&via, &needs, true)?;
+        if command.actions.len() > 50 {
+            return Err(DomainError::validation(
+                "page.actions",
+                "must be at most 50 actions",
+            ));
+        }
+        if via == ReadVia::Browser || parts.needs_browser() || needs.needs_a_page() {
             caller.require(Capability::Render)?;
         }
         if via.program().is_some() {
@@ -791,12 +836,6 @@ impl ReadPage {
         }
         if let Some(profile) = &command.profile {
             caller.require_profile(profile)?;
-        }
-        if command.actions.len() > 50 {
-            return Err(DomainError::validation(
-                "page.actions",
-                "must be at most 50 actions",
-            ));
         }
         Ok(ParsedRead {
             address,
@@ -1099,8 +1138,6 @@ impl ReadPage {
             return Err(ReadFailure::refused_with_status(fetched.status));
         }
         let response = HttpDto {
-            status: fetched.status,
-            final_url: fetched.final_address.as_str().to_owned(),
             headers: read.shown_headers(&fetched.headers),
             redirects: fetched.redirects,
             elapsed_ms: u64::try_from(fetched.elapsed.as_millis()).unwrap_or(u64::MAX),
@@ -1167,8 +1204,6 @@ impl ReadPage {
         };
         let extracted = self.extract(read, &document).await?;
         let response = read.parts.contains(Part::Http).then(|| HttpDto {
-            status: rendered.status,
-            final_url: rendered.final_address.as_str().to_owned(),
             headers: read.shown_headers(&rendered.headers),
             redirects: rendered.redirects,
             elapsed_ms: u64::try_from(rendered.elapsed.as_millis()).unwrap_or(u64::MAX),

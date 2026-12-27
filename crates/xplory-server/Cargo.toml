@@ -32,6 +32,7 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+jsonschema.workspace = true
 xplory = { workspace = true, features = ["testing"] }
 reqwest.workspace = true
 sqlx.workspace = true

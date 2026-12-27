@@ -22,6 +22,17 @@ pub trait BrowsingFacade: Send + Sync {
     async fn close_session(&self, caller: Caller, session_id: String) -> Result<()>;
 }
 
+/// One element of a page as assistive technology sees it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessibleNode {
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RenderPageCommand {
     pub url: String,
@@ -56,7 +67,7 @@ pub struct RenderedPageDto {
     pub network: Option<Vec<PageExchangeDto>>,
     #[serde(default)]
     pub captured: Option<Vec<PageExchangeDto>>,
-    pub accessibility: Option<Value>,
+    pub accessibility: Option<Vec<AccessibleNode>>,
     pub elapsed_ms: u64,
 }
 
@@ -78,7 +89,10 @@ pub struct PageExchangeDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDto {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The address the page is at. Absent until it opens one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub opened_at: String,
     pub last_used_at: String,
@@ -89,6 +103,8 @@ pub struct SessionDto {
 pub enum SessionStep {
     Goto {
         url: String,
+        #[serde(default)]
+        ignore_robots: bool,
     },
     Act {
         #[serde(flatten)]
@@ -115,12 +131,11 @@ pub struct SessionStepCommand {
     pub caller: Caller,
     pub session_id: String,
     pub step: SessionStep,
-    pub should_ignore_robots: bool,
 }
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionStepDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,

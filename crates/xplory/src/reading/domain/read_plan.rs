@@ -29,8 +29,9 @@ pub enum ReadStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadNeeds {
     parts: RequestedParts,
-    needs_a_page: bool,
-    selects_content: bool,
+    asked_by: Vec<(Part, &'static str)>,
+    page_option: Option<&'static str>,
+    body_option: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,11 +99,23 @@ impl ReadStep {
 }
 
 impl ReadNeeds {
-    pub fn new(parts: RequestedParts, needs_a_page: bool, selects_content: bool) -> Self {
+    pub fn new(
+        parts: RequestedParts,
+        page_option: Option<&'static str>,
+        body_option: Option<&'static str>,
+    ) -> Self {
         Self {
             parts,
-            needs_a_page,
-            selects_content,
+            asked_by: Vec::new(),
+            page_option,
+            body_option,
+        }
+    }
+
+    pub fn asked_by(self, options: Vec<(Part, &'static str)>) -> Self {
+        Self {
+            asked_by: options,
+            ..self
         }
     }
 
@@ -111,7 +124,7 @@ impl ReadNeeds {
     }
 
     pub fn needs_a_page(&self) -> bool {
-        self.needs_a_page
+        self.page_option.is_some()
     }
 
     pub fn is_met_by_a_description(&self) -> bool {
@@ -119,28 +132,44 @@ impl ReadNeeds {
     }
 
     fn unmet_by(&self, step: ReadStep) -> Option<(&'static str, String)> {
-        if self.needs_a_page && !step.drives_a_page() {
+        if let Some(option) = self.page_option
+            && !step.drives_a_page()
+        {
             return Some((
-                "page",
+                option,
                 format!(
-                    "{} cannot wait, act or use a profile; use via browser or auto",
+                    "needs a browser, and via is {}; use browser or auto",
                     step.as_str()
                 ),
             ));
         }
-        if self.selects_content && !step.reads_the_body() {
+        if let Some(option) = self.body_option
+            && !step.reads_the_body()
+        {
             return Some((
-                "select",
-                format!("{} has no page body to select from", step.as_str()),
+                option,
+                format!(
+                    "needs the whole page, and via is {}; use fetch, browser or auto",
+                    step.as_str()
+                ),
             ));
         }
         self.parts
             .iter()
             .find(|part| !step.answers(*part))
             .map(|part| {
+                let option = self
+                    .asked_by
+                    .iter()
+                    .find(|(asked, _)| *asked == part)
+                    .map_or("want", |(_, option)| *option);
                 (
-                    "want",
-                    format!("{} cannot answer {}", step.as_str(), part.as_str()),
+                    option,
+                    format!(
+                        "asks for {}, which via {} cannot answer",
+                        part.as_str(),
+                        step.as_str()
+                    ),
                 )
             })
     }
@@ -308,7 +337,7 @@ mod tests {
     }
 
     fn wanting(list: &[Part]) -> ReadNeeds {
-        ReadNeeds::new(parts(list), false, false)
+        ReadNeeds::new(parts(list), None, None)
     }
 
     #[test]
@@ -334,7 +363,11 @@ mod tests {
     #[test]
     fn auto_goes_straight_to_the_browser_when_a_page_is_needed() {
         for can_render in [true, false] {
-            let needs = ReadNeeds::new(parts(&[Part::Metadata, Part::Text]), true, false);
+            let needs = ReadNeeds::new(
+                parts(&[Part::Metadata, Part::Text]),
+                Some("page.actions"),
+                None,
+            );
             let plan = ReadPlan::new(&ReadVia::Auto, &needs, can_render).unwrap();
             assert_eq!(plan.steps(), [ReadStep::Browser], "{can_render}");
         }
@@ -342,7 +375,7 @@ mod tests {
 
     #[test]
     fn auto_skips_the_head_when_content_is_selected() {
-        let needs = ReadNeeds::new(parts(&[Part::Metadata]), false, true);
+        let needs = ReadNeeds::new(parts(&[Part::Metadata]), None, Some("select.include"));
         let plan = ReadPlan::new(&ReadVia::Auto, &needs, true).unwrap();
         assert_eq!(plan.steps(), [ReadStep::Fetch, ReadStep::Browser]);
         assert!(!needs.is_met_by_a_description());
@@ -364,16 +397,25 @@ mod tests {
             field(ReadVia::Fetch, wanting(&[Part::Screenshot])).as_deref(),
             Some("want")
         );
-        let with_page = ReadNeeds::new(parts(&[Part::Text]), true, false);
+        let with_page = ReadNeeds::new(parts(&[Part::Text]), Some("page.wait_for"), None);
         assert_eq!(
             field(ReadVia::Fetch, with_page.clone()).as_deref(),
-            Some("page")
+            Some("page.wait_for")
         );
-        assert_eq!(field(ReadVia::Partial, with_page).as_deref(), Some("page"));
-        let selecting = ReadNeeds::new(parts(&[Part::Metadata]), false, true);
+        assert_eq!(
+            field(ReadVia::Partial, with_page).as_deref(),
+            Some("page.wait_for")
+        );
+        let named =
+            wanting(&[Part::Screenshot]).asked_by(vec![(Part::Screenshot, "page.full_page")]);
+        assert_eq!(
+            field(ReadVia::Fetch, named).as_deref(),
+            Some("page.full_page")
+        );
+        let selecting = ReadNeeds::new(parts(&[Part::Metadata]), None, Some("select.include"));
         assert_eq!(
             field(ReadVia::Partial, selecting).as_deref(),
-            Some("select")
+            Some("select.include")
         );
         assert_eq!(
             ReadPlan::new(&ReadVia::Browser, &wanting(&[Part::Text]), false)

@@ -24,7 +24,7 @@ pub(crate) struct RunRequest {
     /// The name of a stored program, instead of `source`.
     program: Option<String>,
     /// Any JSON, passed to the function as its second argument.
-    #[schema(value_type = Object)]
+    #[schema(value_type = Value)]
     input: Value,
     /// How long the run may take, up to what this server allows.
     timeout_ms: Option<u64>,

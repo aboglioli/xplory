@@ -174,8 +174,8 @@ function partOf(name, value) {
     return table(['Text', 'Address'], value.map((link) => [link.text, outside(link.url)]), 'No links.');
   }
   if (name === 'metadata') {
-    return table(['Field', 'Value', 'Found in'], Object.entries(value).filter(([, one]) => one).map(([field, one]) =>
-      typeof one === 'object' ? [field, outside(one.value), one.source] : [field, one, '']), 'No metadata.');
+    return table(['Field', 'Value', 'Found in'], Object.entries(value).filter(([field]) => field !== 'sources').map(([field, one]) =>
+      [field, outside(one), value.sources?.[field] ?? '']), 'No metadata.');
   }
   return typeof value === 'string' ? h('pre', { tabIndex: 0 }, value) : json(value);
 }
@@ -251,7 +251,7 @@ function crawlView() {
             h('p', { className: 'notice' }, `${crawl.pages.length} pages, cost ${crawl.cost}. Stopped: ${crawl.stopped.replaceAll('_', ' ')}. Links not read: ${crawl.unread_links}.`),
             table(['Page', 'Title', 'Depth', 'Way', ''], crawl.pages.map((page) => [
               outside(page.url ?? page.final_url),
-              page.ok ? page.content?.metadata?.title?.value : h('span', { className: 'bad' }, page.failure?.detail ?? 'Failed'),
+              page.ok ? page.content?.metadata?.title : h('span', { className: 'bad' }, page.failure?.detail ?? 'Failed'),
               page.depth, page.via, page.id ? h('a', { href: `#history/${page.id}` }, 'Open') : '',
             ]), 'No pages.'),
           ];
@@ -288,7 +288,7 @@ function scriptView() {
   const result = h('section', { 'aria-live': 'polite' });
   const programs = h('section');
   const source = h('textarea', { id: 'source', required: true, spellcheck: false, rows: 14 });
-  source.value = "async (xplory, input) => {\n  const page = await xplory.read(input.url, { want: ['metadata'] });\n  return page.ok ? page.content.metadata.title?.value : page.failure;\n}";
+  source.value = "async (xplory, input) => {\n  const page = await xplory.read(input.url, { want: ['metadata'] });\n  return page.ok ? page.content.metadata.title : page.failure;\n}";
   const input = h('textarea', { id: 'input', spellcheck: false, rows: 3 });
   input.value = '{"url": "https://example.com/"}';
   const button = h('button', {}, 'Run');

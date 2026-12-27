@@ -78,10 +78,18 @@ is the one place that chooses implementations and builds every context from sett
 - Agents use the HTTP API through `skills/xplory/SKILL.md`; there is no Model Context Protocol endpoint.
 - `XPLORY_URL` and `XPLORY_KEY` belong to clients. The server ignores them when it reads its own `XPLORY_*` settings.
 - The `usage` object is added to JSON answers by the admission layer, and to the answer schemas of the
-  description after it is generated; no DTO declares it.
+  description after it is generated; no DTO declares it. So is the `default` problem answer of every operation.
+- Every answer an API test receives is checked against the served description, and so is every body the server takes: a field that
+  is not described fails the test that saw it (`crates/xplory-server/src/api/tests/contract.rs`).
 - A watch keeps its due notice in its own row and delivers it after the save, so a notice is sent at least once.
   Two servers on one database may both read a watched page; the version check keeps one of the two results.
 - `select.fields` has one form per shape: text, list of one, object. Do not add a second way to write the same thing.
+- A place that starts with `$` is a JSONPath and its root is the thing it is read in: the `data` part of a page, a JSON document,
+  a value, or the JSON written in an element. A path may use `..` twice, and data too deep to search twice is `cut`.
+- An answer leaves out what is not known; `null` only appears inside `fields`, in what a script or page returned, and nowhere else.
+- An error names the exact option that was sent (`page.wait_for`, `read.via`, `steps[1].url`), never its group.
+- A session has one call: the whole request is checked, then its steps run, then the page is read.
+- A watch compares exactly one thing; a `read` that asks for more is refused, not narrowed.
 - An option that names a part asks for it: that part is not a value of `want`. Give a part one way to be asked for.
 - No option of a request is ignored in silence: one that cannot apply is a `422`, and a selection that found nothing is a
   note in `content.notes`. `include` and `exclude` prune the page, so nested selectors still see its ancestors.

@@ -1,0 +1,321 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use jsonschema::{Validator, validator_for};
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+
+use super::super::meta::DESCRIPTION;
+use super::Server;
+
+const JSON: &str = "application/json";
+const PROBLEM: &str = "application/problem+json";
+const WRITTEN_BY_OTHER_TOOLS: [&str; 2] = ["ProfileCookie", "ProfileStorageState"];
+
+static STRICT: LazyLock<Value> = LazyLock::new(|| {
+    let mut components = DESCRIPTION["components"].clone();
+    let schemas = components["schemas"].as_object_mut().unwrap();
+    let mut composed = BTreeSet::new();
+    for schema in schemas.values() {
+        composed_in(schema, &mut composed);
+    }
+    for (name, schema) in schemas.iter_mut() {
+        let is_open = WRITTEN_BY_OTHER_TOOLS.contains(&name.as_str());
+        close(schema, is_open || composed.contains(name));
+    }
+    components
+});
+static VALIDATOR_BY_SCHEMA: LazyLock<Mutex<HashMap<String, Arc<Validator>>>> =
+    LazyLock::new(Mutex::default);
+
+fn composed_in(schema: &Value, names: &mut BTreeSet<String>) {
+    match schema {
+        Value::Object(fields) => {
+            for part in fields
+                .get("allOf")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(reference) = part["$ref"].as_str() {
+                    names.insert(reference.rsplit('/').next().unwrap().to_owned());
+                }
+            }
+            fields.values().for_each(|value| composed_in(value, names));
+        }
+        Value::Array(items) => items.iter().for_each(|value| composed_in(value, names)),
+        _ => {}
+    }
+}
+
+fn close(schema: &mut Value, is_composed: bool) {
+    let Value::Object(fields) = schema else {
+        return;
+    };
+    let is_open = !fields.contains_key("additionalProperties");
+    if fields.contains_key("allOf")
+        || (fields.contains_key("properties") && is_open && !is_composed)
+    {
+        fields.insert("unevaluatedProperties".to_owned(), json!(false));
+    }
+    if let Some(options) = fields.get_mut("oneOf").and_then(Value::as_array_mut) {
+        options.iter_mut().for_each(|option| close(option, false));
+    }
+}
+
+fn violations(schema: &Value, value: &Value) -> Vec<String> {
+    let validator = Arc::clone(
+        VALIDATOR_BY_SCHEMA
+            .lock()
+            .unwrap()
+            .entry(schema.to_string())
+            .or_insert_with(|| {
+                let whole = json!({ "allOf": [schema], "components": &*STRICT });
+                Arc::new(validator_for(&whole).unwrap())
+            }),
+    );
+    validator
+        .iter_errors(value)
+        .map(|error| format!("{}: {error}", error.instance_path()))
+        .collect()
+}
+
+fn operation(method: &Method, path: &str) -> Option<&'static Value> {
+    let path = path.split('?').next().unwrap();
+    let written: Vec<&str> = path.split('/').collect();
+    DESCRIPTION["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(template, _)| {
+            let template: Vec<&str> = template.split('/').collect();
+            template.len() == written.len()
+                && template
+                    .iter()
+                    .zip(&written)
+                    .all(|(named, given)| named.starts_with('{') || named == given)
+        })
+        .min_by_key(|(template, _)| template.matches('{').count())
+        .and_then(|(_, operations)| operations.get(method.as_str().to_lowercase()))
+}
+
+pub(super) fn check_answer(
+    method: &Method,
+    path: &str,
+    status: StatusCode,
+    media_type: Option<&str>,
+    body: &[u8],
+) {
+    if !path.starts_with("/v1/") {
+        return;
+    }
+    let Some(operation) = operation(method, path) else {
+        assert!(
+            matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{method} {path} answers {status} and is not described"
+        );
+        return;
+    };
+    let responses = &operation["responses"];
+    let described = responses
+        .get(status.as_str())
+        .or_else(|| (!status.is_success()).then(|| &responses["default"]))
+        .unwrap_or_else(|| panic!("{method} {path} answers {status}, which is not described"));
+    let Some(content) = described.get("content") else {
+        assert!(body.is_empty(), "{method} {path} {status} answers a body");
+        return;
+    };
+    let media_type = media_type.unwrap().split(';').next().unwrap();
+    let schema = content
+        .get(media_type)
+        .or_else(|| content.get("application/octet-stream"))
+        .unwrap_or_else(|| panic!("{method} {path} {status} answers {media_type}"));
+    if !matches!(media_type, JSON | PROBLEM) {
+        return;
+    }
+    let value: Value = serde_json::from_slice(body).unwrap();
+    let violations = violations(&schema["schema"], &value);
+    assert!(
+        violations.is_empty(),
+        "{method} {path} {status} answers what its schema does not allow: {violations:#?}\n{value:#}"
+    );
+}
+
+pub(super) fn request_violations(method: &Method, path: &str, body: &Value) -> Vec<String> {
+    let schema = &operation(method, path).unwrap()["requestBody"]["content"][JSON]["schema"];
+    if schema.is_null() && *body == json!({}) {
+        return Vec::new();
+    }
+    assert!(schema.is_object(), "{method} {path} describes its body");
+    violations(schema, body)
+}
+
+fn operations() -> impl Iterator<Item = (Method, &'static str, &'static Value)> {
+    DESCRIPTION["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .flat_map(|(path, operations)| {
+            operations
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(method, operation)| {
+                    let method = Method::from_bytes(method.to_uppercase().as_bytes()).unwrap();
+                    (method, path.as_str(), operation)
+                })
+        })
+}
+
+#[tokio::test]
+async fn every_operation_described_is_served_and_needs_a_key() {
+    let server = Server::start(true).await;
+    let mut count = 0;
+    for (method, path, operation) in operations() {
+        count += 1;
+        let path = path.replace("{id}", "x").replace("{name}", "x");
+        let response = server.call(method.clone(), &path, None, None).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        assert_eq!(operation["security"], json!([{ "key": [] }]), "{path}");
+        assert_eq!(
+            operation["responses"]["default"]["content"][PROBLEM]["schema"]["$ref"],
+            "#/components/schemas/ProblemBody",
+            "{method} {path}"
+        );
+        assert!(
+            operation["responses"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|status| status.starts_with('2')),
+            "{method} {path} describes its answer"
+        );
+    }
+    assert_eq!(count, 32, "an operation was added or removed");
+}
+
+#[test]
+fn every_schema_is_used_every_reference_resolves_and_every_request_is_closed() {
+    fn references(value: &Value, found: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(Value::String(reference)) = fields.get("$ref") {
+                    let name = reference.strip_prefix("#/components/schemas/").unwrap();
+                    found.insert(name.to_owned());
+                }
+                fields.values().for_each(|value| references(value, found));
+            }
+            Value::Array(items) => items.iter().for_each(|value| references(value, found)),
+            _ => {}
+        }
+    }
+    let schemas = DESCRIPTION["components"]["schemas"].as_object().unwrap();
+    let mut used = BTreeSet::new();
+    references(&DESCRIPTION, &mut used);
+    let unused: Vec<&String> = schemas
+        .keys()
+        .filter(|name| !used.contains(*name) && !schemas.contains_key(&format!("Listed_{name}")))
+        .collect();
+    assert_eq!(unused, Vec::<&String>::new());
+    assert!(used.iter().all(|name| schemas.contains_key(name)));
+
+    let mut reachable = BTreeSet::new();
+    for (_, _, operation) in operations() {
+        references(&operation["requestBody"], &mut reachable);
+    }
+    loop {
+        let before = reachable.len();
+        for name in reachable.clone() {
+            references(&schemas[&name], &mut reachable);
+        }
+        if reachable.len() == before {
+            break;
+        }
+    }
+    for name in reachable {
+        if WRITTEN_BY_OTHER_TOOLS.contains(&name.as_str()) {
+            continue;
+        }
+        let schema = &schemas[&name];
+        let variants = schema["oneOf"].as_array().cloned();
+        for object in variants.unwrap_or_else(|| vec![schema.clone()]) {
+            if object.get("properties").is_some() {
+                assert_eq!(
+                    object["additionalProperties"], false,
+                    "{name} takes fields it does not name: {object:#}"
+                );
+            }
+        }
+    }
+}
+
+fn examples(document: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = document
+        .split("```json\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .filter(|block| {
+            block.trim_start().starts_with(r#"{"url""#) || block.contains(r#""limits""#)
+        })
+        .map(|block| {
+            let path = match block {
+                block if block.contains(r#""follow""#) => "/v1/crawl",
+                block if block.contains(r#""condition""#) => "/v1/watches",
+                _ => "/v1/read",
+            };
+            (path.to_owned(), block.to_owned())
+        })
+        .collect();
+    for (opening, closing) in [("-d '", "'"), ("<<'JSON'\n", "\nJSON"), ("\ndrive '", "'")] {
+        for (start, _) in document.match_indices(opening) {
+            let body = document[start + opening.len()..]
+                .split(closing)
+                .next()
+                .unwrap();
+            let before = &document[..start];
+            let path = before[before.rfind("/v1/").unwrap()..]
+                .split(['"', ' ', '\''])
+                .next()
+                .unwrap()
+                .replace("$session", "x");
+            found.push((path, body.to_owned()));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_examples_of_the_skill_and_the_readme_are_requests_the_api_takes() {
+    let mut count_by_path: BTreeMap<String, usize> = BTreeMap::new();
+    for document in [
+        include_str!("../../../../../skills/xplory/SKILL.md"),
+        include_str!("../../../../../README.md"),
+    ] {
+        for (path, body) in examples(document) {
+            let body: Value = serde_json::from_str(&body)
+                .unwrap_or_else(|error| panic!("{path}: {error} in\n{body}"));
+            let violations = request_violations(&Method::POST, &path, &body);
+            assert!(violations.is_empty(), "{path} {violations:#?}\n{body:#}");
+            *count_by_path.entry(path).or_default() += 1;
+        }
+    }
+    for path in [
+        "/v1/read",
+        "/v1/crawl",
+        "/v1/watches",
+        "/v1/run",
+        "/v1/sessions/x",
+    ] {
+        assert!(
+            count_by_path.contains_key(path),
+            "{path} has an example: {count_by_path:?}"
+        );
+    }
+}

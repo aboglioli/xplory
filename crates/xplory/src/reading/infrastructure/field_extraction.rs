@@ -2,16 +2,21 @@ use std::collections::BTreeMap;
 
 use scraper::{ElementRef, Selector};
 use serde_json::{Map, Number, Value};
+use serde_json_path::JsonPath;
 use xplory_address::WebAddress;
 
 use crate::kernel::written_number;
-use crate::reading::domain::{FieldRule, FieldRules, FieldValue, SelectionGap, SelectionNote};
+use crate::reading::domain::{
+    FieldPlace, FieldRule, FieldRules, FieldValue, SelectionGap, SelectionNote,
+};
 
 use super::html_document_extractor::{collapse, markdown, visible_text};
 
 const MAX_ITEMS: usize = 1000;
 const MAX_VALUE_CHARS: usize = 20_000;
 const MAX_TOTAL_CHARS: usize = 2_000_000;
+const MAX_DESCENTS: usize = 2;
+const MAX_VISITS: usize = 5_000_000;
 const LARGEST_WHOLE_NUMBER: f64 = 9_007_199_254_740_992.0;
 const ADDRESS_ATTRIBUTES: [&str; 4] = ["href", "src", "action", "poster"];
 
@@ -21,8 +26,15 @@ pub(super) struct FieldExtraction<'a> {
     found: BTreeMap<String, Findings>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FieldScope<'s> {
+    pub(super) element: Option<ElementRef<'s>>,
+    pub(super) data: Option<&'s Value>,
+}
+
 #[derive(Default)]
 struct Findings {
+    is_not_markup: bool,
     has_value: bool,
     has_unread_number: bool,
     is_cut: bool,
@@ -30,7 +42,7 @@ struct Findings {
 
 impl<'a> FieldExtraction<'a> {
     pub(super) fn of(
-        scope: ElementRef<'_>,
+        scope: FieldScope<'_>,
         rules: &FieldRules,
         base: &'a WebAddress,
     ) -> (Value, Vec<SelectionNote>) {
@@ -43,7 +55,7 @@ impl<'a> FieldExtraction<'a> {
         (value, extraction.notes())
     }
 
-    fn object(&mut self, scope: ElementRef<'_>, rules: &FieldRules, path: &str) -> Value {
+    fn object(&mut self, scope: FieldScope<'_>, rules: &FieldRules, path: &str) -> Value {
         let mut object = Map::new();
         for (name, rule) in rules.iter() {
             let path = format!("{path}.{name}");
@@ -54,37 +66,125 @@ impl<'a> FieldExtraction<'a> {
         Value::Object(object)
     }
 
-    fn field(&mut self, scope: ElementRef<'_>, rule: &FieldRule, path: &str) -> Value {
-        let Some(selector) = rule.selector() else {
-            return self.value(scope, rule, path);
-        };
-        let Ok(selector) = Selector::parse(selector) else {
-            return Value::Null;
-        };
-        let mut matched = scope.select(&selector);
+    fn field(&mut self, scope: FieldScope<'_>, rule: &FieldRule, path: &str) -> Value {
+        match (rule.place(), scope.element) {
+            (FieldPlace::Data(place), _) => {
+                let Some((found, data)) = JsonPath::parse(place).ok().zip(scope.data) else {
+                    return nothing(rule);
+                };
+                if descents(place) == MAX_DESCENTS && depth_sum(data, 1) > MAX_VISITS {
+                    let findings = self.findings(path);
+                    findings.has_value = true;
+                    findings.is_cut = true;
+                    return nothing(rule);
+                }
+                let matched = found.query(data);
+                self.matched(matched.iter().copied(), rule, path, Self::data_value)
+            }
+            (FieldPlace::Element { .. }, None) => {
+                self.findings(path).is_not_markup = true;
+                nothing(rule)
+            }
+            (
+                FieldPlace::Element {
+                    selector: None,
+                    attribute,
+                },
+                Some(element),
+            ) => self.element_value(element, attribute.as_deref(), rule, path),
+            (
+                FieldPlace::Element {
+                    selector: Some(selector),
+                    attribute,
+                },
+                Some(element),
+            ) => {
+                let Ok(selector) = Selector::parse(selector) else {
+                    return nothing(rule);
+                };
+                let matched = element.select(&selector);
+                self.matched(matched, rule, path, |extraction, element, rule, path| {
+                    extraction.element_value(element, attribute.as_deref(), rule, path)
+                })
+            }
+        }
+    }
+
+    fn matched<T>(
+        &mut self,
+        mut matched: impl Iterator<Item = T>,
+        rule: &FieldRule,
+        path: &str,
+        read: impl Fn(&mut Self, T, &FieldRule, &str) -> Value,
+    ) -> Value {
         if !rule.takes_all() {
             return matched
                 .next()
-                .map_or(Value::Null, |element| self.value(element, rule, path));
+                .map_or(Value::Null, |found| read(self, found, rule, path));
         }
         let mut values = Vec::new();
-        for element in matched {
+        for found in matched {
             if values.len() == MAX_ITEMS || self.left_chars == 0 {
                 self.findings(path).is_cut = true;
                 break;
             }
-            values.push(self.value(element, rule, path));
+            values.push(read(self, found, rule, path));
         }
         Value::Array(values)
     }
 
-    fn value(&mut self, element: ElementRef<'_>, rule: &FieldRule, path: &str) -> Value {
+    fn data_value(&mut self, found: &Value, rule: &FieldRule, path: &str) -> Value {
+        self.findings(path).has_value = true;
+        match (rule.value(), found) {
+            (FieldValue::Object(rules), _) => {
+                self.left_chars = self.left_chars.saturating_sub(1);
+                let scope = FieldScope {
+                    element: None,
+                    data: Some(found),
+                };
+                self.object(scope, rules, path)
+            }
+            (FieldValue::Number, Value::Number(_)) => found.clone(),
+            (FieldValue::Number, Value::String(written)) => self.number(written, path),
+            (FieldValue::Number, _) => {
+                self.findings(path).has_unread_number = true;
+                Value::Null
+            }
+            (_, Value::String(text)) => Value::String(self.bounded(text.clone(), path)),
+            _ => {
+                let length = found.to_string().len();
+                let is_too_long = length > self.left_chars;
+                self.left_chars = self.left_chars.saturating_sub(length);
+                if is_too_long {
+                    self.findings(path).is_cut = true;
+                    return Value::Null;
+                }
+                found.clone()
+            }
+        }
+    }
+
+    fn element_value(
+        &mut self,
+        element: ElementRef<'_>,
+        attribute: Option<&str>,
+        rule: &FieldRule,
+        path: &str,
+    ) -> Value {
         if let FieldValue::Object(rules) = rule.value() {
             self.findings(path).has_value = true;
             self.left_chars = self.left_chars.saturating_sub(1);
-            return self.object(element, rules, path);
+            let held: Option<Value> = rules
+                .reads_data()
+                .then(|| element.text().collect::<String>())
+                .and_then(|text| serde_json::from_str(&text).ok());
+            let scope = FieldScope {
+                element: Some(element),
+                data: held.as_ref(),
+            };
+            return self.object(scope, rules, path);
         }
-        let written = match rule.attribute() {
+        let written = match attribute {
             Some(name) => match element.attr(name) {
                 Some(value) => self.attribute(name, value),
                 None => return Value::Null,
@@ -99,8 +199,12 @@ impl<'a> FieldExtraction<'a> {
         if *rule.value() != FieldValue::Number {
             return Value::String(self.bounded(written, path));
         }
+        self.number(&written, path)
+    }
+
+    fn number(&mut self, written: &str, path: &str) -> Value {
         self.left_chars = self.left_chars.saturating_sub(1);
-        let number = written_number(&written).and_then(number);
+        let number = written_number(written).and_then(number);
         self.findings(path).has_unread_number |= number.is_none();
         number.map_or(Value::Null, Value::Number)
     }
@@ -134,7 +238,11 @@ impl<'a> FieldExtraction<'a> {
             .into_iter()
             .flat_map(|(option, findings)| {
                 [
-                    (!findings.has_value, SelectionGap::NoMatch),
+                    (findings.is_not_markup, SelectionGap::NotMarkup),
+                    (
+                        !findings.has_value && !findings.is_not_markup,
+                        SelectionGap::NoMatch,
+                    ),
                     (findings.has_unread_number, SelectionGap::NotANumber),
                     (findings.is_cut, SelectionGap::Cut),
                 ]
@@ -147,6 +255,65 @@ impl<'a> FieldExtraction<'a> {
             })
             .collect()
     }
+}
+
+pub(super) fn check_path(path: &str) -> Result<(), &'static str> {
+    if JsonPath::parse(path).is_err() {
+        return Err("is not a valid JSONPath");
+    }
+    if descents(path) > MAX_DESCENTS {
+        return Err("may look at every depth, with `..`, at most twice");
+    }
+    if outside_quotes(path).skip(1).any(|c| c == '$') {
+        return Err("may start again from $ nowhere; inside a filter use @");
+    }
+    Ok(())
+}
+
+fn descents(path: &str) -> usize {
+    let written: String = outside_quotes(path).collect();
+    written.matches("..").count()
+}
+
+fn outside_quotes(path: &str) -> impl Iterator<Item = char> {
+    let mut quote = None;
+    let mut is_escaped = false;
+    path.chars().filter(move |c| {
+        let Some(open) = quote else {
+            if matches!(c, '\'' | '"') {
+                quote = Some(*c);
+            }
+            return true;
+        };
+        if is_escaped {
+            is_escaped = false;
+        } else if *c == '\\' {
+            is_escaped = true;
+        } else if *c == open {
+            quote = None;
+        }
+        false
+    })
+}
+
+fn depth_sum(value: &Value, depth: usize) -> usize {
+    let inside = |values: &mut dyn Iterator<Item = &Value>| {
+        values.fold(depth, |sum, value| {
+            sum.saturating_add(depth_sum(value, depth + 1))
+        })
+    };
+    match value {
+        Value::Array(items) => inside(&mut items.iter()),
+        Value::Object(fields) => inside(&mut fields.values()),
+        _ => depth,
+    }
+}
+
+fn nothing(rule: &FieldRule) -> Value {
+    if rule.takes_all() {
+        return Value::Array(Vec::new());
+    }
+    Value::Null
 }
 
 fn number(value: f64) -> Option<Number> {

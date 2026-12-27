@@ -30,12 +30,7 @@
   const write = (...values) => log(values.map(show).join(' '));
   globalThis.console = Object.freeze({ log: write, info: write, warn: write, error: write, debug: write });
   const page = (session) => {
-    const step = (body, options) =>
-      call('session.step', {
-        session,
-        ...body,
-        ...(options && options.ignoreRobots ? { ignore_robots: true } : {}),
-      });
+    const step = (body) => call('session.step', { session, ...body });
     const act = (action) => step({ step: 'act', ...action }).then(() => undefined);
     const evaluate = (script, argument) =>
       step({
@@ -51,22 +46,22 @@
     const one = `(() => { const element = document.querySelector(selector); if (!element) throw new Error('no element matches ' + selector); return element; })()`;
     return Object.freeze({
       id: session,
-      goto: (url, options) => step({ step: 'goto', url: String(url) }, options).then((r) => ({ url: r.url, status: r.status })),
-      click: (selector) => act({ action: 'click', selector }),
-      fill: (selector, value) => act({ action: 'fill', selector, value: String(value) }),
-      select: (selector, value) => act({ action: 'select', selector, value: String(value) }),
-      press: (key) => act({ action: 'press', key }),
-      hover: (selector) => act({ action: 'hover', selector }),
-      scrollTo: (selector) => act({ action: 'scroll_to', selector }),
-      scrollToBottom: () => act({ action: 'scroll_to_bottom' }),
-      waitFor: (selector) => act({ action: 'wait_for', selector }),
-      wait: (milliseconds) => act({ action: 'wait', milliseconds }),
-      type: (selector, text) => act({ action: 'type', selector, text: String(text) }),
-      check: (selector) => act({ action: 'check', selector }),
-      uncheck: (selector) => act({ action: 'uncheck', selector }),
-      waitForURL: (contains) => act({ action: 'wait_for_url', contains: String(contains) }),
-      goBack: () => act({ action: 'go_back' }),
-      reload: () => act({ action: 'reload' }),
+      goto: (url, options) => step({ step: 'goto', url: String(url), ignore_robots: Boolean(options && options.ignoreRobots) }).then((r) => ({ url: r.url, status: r.status })),
+      click: (selector) => act({ do: 'click', selector }),
+      fill: (selector, value) => act({ do: 'fill', selector, value: String(value) }),
+      select: (selector, value) => act({ do: 'select', selector, value: String(value) }),
+      press: (key) => act({ do: 'press', key }),
+      hover: (selector) => act({ do: 'hover', selector }),
+      scrollTo: (selector) => act({ do: 'scroll_to', selector }),
+      scrollToBottom: () => act({ do: 'scroll_to_bottom' }),
+      waitFor: (selector) => act({ do: 'wait_for', selector }),
+      wait: (milliseconds) => act({ do: 'wait', milliseconds }),
+      type: (selector, text) => act({ do: 'type', selector, text: String(text) }),
+      check: (selector) => act({ do: 'check', selector }),
+      uncheck: (selector) => act({ do: 'uncheck', selector }),
+      waitForURL: (contains) => act({ do: 'wait_for_url', contains: String(contains) }),
+      goBack: () => act({ do: 'go_back' }),
+      reload: () => act({ do: 'reload' }),
       evaluate,
       $eval: (selector, script, argument) => within(one, selector, script, argument),
       $$eval: (selector, script, argument) =>

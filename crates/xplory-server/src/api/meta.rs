@@ -18,6 +18,8 @@ use super::admission::UsageDto;
 use super::problem::{FieldError, ProblemBody};
 use super::{ApiState, Problem, admin, crawl, reads, scripts, search, sessions, watches};
 
+const CHOICES_THAT_REFUSE_OTHER_FIELDS: [&str; 3] = ["PageAction", "PageStep", "WatchCondition"];
+const PROBLEM: &str = "#/components/schemas/ProblemBody";
 const CAPABILITIES: [Capability; 9] = [
     Capability::Read,
     Capability::Search,
@@ -74,8 +76,7 @@ pub(crate) struct CapabilitiesDto {
         scripts::remove_program,
         sessions::open_session,
         sessions::list_sessions,
-        sessions::run_step,
-        sessions::read_open_page,
+        sessions::drive_session,
         sessions::close_session,
         watches::create_watch,
         watches::list_watches,
@@ -203,7 +204,7 @@ fn browser_traffic(state: &ApiState) -> String {
     .collect()
 }
 
-static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
+pub(super) static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
     let mut document = serde_json::to_value(ApiDescription::openapi()).unwrap_or_default();
     let answers: BTreeSet<String> = document
         .pointer("/paths")
@@ -220,6 +221,48 @@ static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
         .filter_map(|reference| reference.strip_prefix("#/components/schemas/"))
         .map(str::to_owned)
         .collect();
+    let operations = document
+        .pointer_mut("/paths")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|paths| paths.values_mut())
+        .filter_map(Value::as_object_mut)
+        .flat_map(|operations| operations.values_mut());
+    for operation in operations {
+        let Some(responses) = operation
+            .get_mut("responses")
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        responses.insert(
+            "default".to_owned(),
+            json!({
+                "description": "This server did not carry out the request",
+                "content": { "application/json": { "schema": { "$ref": PROBLEM } } }
+            }),
+        );
+        for content in responses
+            .values_mut()
+            .filter_map(|response| response.get_mut("content"))
+            .filter_map(Value::as_object_mut)
+        {
+            let is_problem = content
+                .get("application/json")
+                .is_some_and(|media| media["schema"]["$ref"] == PROBLEM);
+            if is_problem && let Some(media) = content.remove("application/json") {
+                content.insert("application/problem+json".to_owned(), media);
+            }
+        }
+    }
+    for name in CHOICES_THAT_REFUSE_OTHER_FIELDS {
+        let choices = document
+            .pointer_mut(&format!("/components/schemas/{name}/oneOf"))
+            .and_then(Value::as_array_mut);
+        for choice in choices.into_iter().flatten() {
+            choice["additionalProperties"] = json!(false);
+        }
+    }
     for answer in answers {
         let properties = document
             .pointer_mut(&format!("/components/schemas/{answer}/properties"))

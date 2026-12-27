@@ -82,7 +82,7 @@ curl -s "$XPLORY_URL/v1/read" -H "Authorization: Bearer $XPLORY_KEY" -H 'content
 ```
 
 `want` names the parts you need: `metadata`, `text`, `markdown`, `html`, `links`, `data` (JSON-LD and
-similar), `assets`, `http` (status, headers, redirects), and with a browser `screenshot`, `network`, `accessibility`; `file` keeps the bytes the site sent (an image, a PDF, an archive) and answers
+similar), `assets`, `http` (headers, redirects, time), and with a browser `screenshot`, `network`, `accessibility`; `file` keeps the bytes the site sent (an image, a PDF, an archive) and answers
 `{name, media_type, bytes, url}`: download `url` with your key. Ask only for
 what you will use.
 
@@ -98,7 +98,7 @@ browser when the page or your request needs one. Options come in four groups:
   "url": "https://shop.example/p/1",
   "want": ["metadata", "text"],
   "request": { "headers": {"accept-language": "es"}, "cookies": {}, "ignore_robots": false },
-  "page":    { "wait_for": "div.price", "actions": [], "viewport": {"width": 1280, "height": 800}, "profile": null, "full_page": false, "block": ["image"], "capture": [] },
+  "page":    { "wait_for": "div.price", "actions": [{"do": "click", "selector": "#more"}], "viewport": {"width": 1280, "height": 800}, "full_page": false, "block": ["image"] },
   "select":  { "include": "main, .specs", "exclude": "nav", "main_content": false, "query": "price", "fields": {"price": ".price"}, "max_chars": 20000 },
   "limits":  { "max_age_seconds": 300, "max_cost": 10, "max_bytes": 5000000, "timeout_ms": 10000 }
 }
@@ -142,9 +142,31 @@ Name the values you want in `select.fields`: they come back in `content.fields` 
 | `[".tag"]` | a list with every match; the one thing inside can be any other row of this table |
 | `{"selector": "...", "fields": {...}}` | an object, its fields looked for inside the match |
 | `{"selector": "...", "as": "number"}` | the first number in it (`$ 1.234,56` is `1234.56`); also `html`, `markdown` |
+| `"$..price"` | a value from data instead of the page: see below |
 
 The names are yours. `selector`, `fields` and `as` are the only keywords. Selectors are standard CSS (`text=` and
 `role=` work only in `page.actions`). Fields nest up to 3 levels.
+
+**Text that starts with `$` is a JSONPath** (RFC 9535) instead of a CSS selector. It takes a value from data as it is, and goes
+in any row of the table above except `html` and `markdown`. Try it first for prices, ratings and dates: data changes less than markup.
+
+```json
+{"url": "https://shop.example/p/1",
+ "select": {"fields": {
+   "price": {"selector": "$..offers.price", "as": "number"},
+   "name": "$..[?@['@type'] == 'Product'].name",
+   "sizes": ["$..size"],
+   "stock": {"selector": "script#state", "fields": {"units": "$.stock.units"}},
+   "title": "h1"}}}
+```
+
+| Where | `$` is |
+|---|---|
+| a page | what `"want": ["data"]` shows: `$.linked_data` (its JSON-LD), `$.open_graph`, `$.twitter` |
+| an address that answers JSON | the whole document: `"$.items[*].id"` |
+| inside `fields` | the value found, or the JSON written in the element |
+
+`..` looks at every depth and may appear twice. When you do not know the shape, read `"want": ["data"]` once and write the path from it.
 
 - `include` and `exclude` (one CSS selector each; commas join several) bound the area for every part except `metadata` and `data`.
 - `main_content: true` keeps the article, like the reader view of a browser: for news, posts and documentation, with
@@ -155,11 +177,11 @@ The names are yours. `selector`, `fields` and `as` are the only keywords. Select
 
 **Read `content.notes`.** It lists what `select` could not do, as `{option, code}`: `no_match` (the selector found
 nothing: the value is `null` or `[]`), `not_a_number`, `no_article` (you got the whole page), `cut` (too many or too
-long) and `not_markup` (a PDF or a text file has no elements). With `via: auto`, when nothing at all matched on a page
+long) and `not_markup` (a PDF, a text or a JSON has no elements for a CSS selector). With `via: auto`, when nothing at all matched on a page
 with scripts, xplory has already tried the browser. A selector that is not valid CSS is refused with `422`.
 
 `"via"` forces a way: `partial` (only the start of the page, enough for metadata), `fetch` (one plain request), `browser` or `program:<name>`. A way that cannot do what you asked is
-refused with `422` naming the option. So is any option that could have no effect on what you asked, such as
+refused with `422` naming the option you sent, such as `page.wait_for`. So is any option that could have no effect on what you asked, such as
 `max_chars` without a text part: nothing is silently ignored. A program takes only `url`, `max_age_seconds` and
 `max_cost`.
 `GET /v1/capabilities` lists every way of this server in `ways`: its cost, the parts it answers and the groups
@@ -169,9 +191,11 @@ For a video on YouTube or Vimeo the site itself is asked first: `"want": ["metad
 `via: "site:oembed"` (title, author, thumbnail) without loading the page.
 
 Answers name the implementation that produced them, as `kind:name`: `via` and each `trace` step
-(`fetch`, `partial`, `site:oembed`, `browser:cdp`, `cache`), the `source` of a metadata field (`open_graph`,
+(`fetch`, `partial`, `site:oembed`, `browser:cdp`, `cache`), the values of `metadata.sources` (`open_graph`,
 `twitter`, `html`, `site_resolver:oembed`), `provider` in a search answer (`searxng`) and `runtime` in a run
 (`quickjs`). Compare the part before the colon when you only care about the kind.
+
+What is not known is absent, never `null`; only inside `fields` a `null` tells you that a value was not found.
 
 The answer is always HTTP 200 when the request was valid. Look at `ok`:
 
@@ -225,7 +249,8 @@ links were left. To map a site first, ask only for `"want": ["links"]`. Always g
   `disappears` (`text`).
 - `GET /v1/capabilities` lists the destinations you may put in `notify`. Without any, look at
   `GET /v1/watches/{id}/checks` yourself.
-- Watch one thing: extract the price, not the whole page. Look at `last_number` in the answer: it is what the
+- `read` must ask for exactly one thing: `select.fields`, `select.query`, a program or one part (`text`, `markdown`, `html`,
+  `metadata`, `links`; `text` without any). For a number, name one field: the price, not the whole page. Look at `last_number` in the answer: it is what the
   first check saw. A watch that found no number to compare is refused.
 - `PUT /v1/watches/{id}/state` with `{"state": "paused"}` or `active`, `POST /v1/watches/{id}/check` to check now,
   `DELETE /v1/watches/{id}` when it is no longer needed.
@@ -272,22 +297,26 @@ JSON
 ```bash
 session=$(curl -s -X POST "$XPLORY_URL/v1/sessions" -H "Authorization: Bearer $XPLORY_KEY" \
   -H 'content-type: application/json' -d '{}' | jq -r .id)
-step() { curl -s "$XPLORY_URL/v1/sessions/$session/steps" -H "Authorization: Bearer $XPLORY_KEY" \
+drive() { curl -s "$XPLORY_URL/v1/sessions/$session" -H "Authorization: Bearer $XPLORY_KEY" \
   -H 'content-type: application/json' -d "$1"; }
-step '{"step": "goto", "url": "https://example.com/list"}'
-step '{"step": "find", "text": "Free shipping"}'
-step '{"step": "evaluate", "script": "() => document.querySelectorAll(\"li.item\").length"}'
-step '{"step": "act", "actions": [{"action": "click", "selector": "a.next"}]}'
-curl -s "$XPLORY_URL/v1/sessions/$session/read" -H "Authorization: Bearer $XPLORY_KEY" \
-  -H 'content-type: application/json' -d '{"want": ["markdown"], "select": {"main_content": true}}'
+drive '{"steps": [{"do": "goto", "url": "https://example.com/list"}, {"do": "find", "text": "Free shipping"}]}'
+drive '{"steps": [{"do": "click", "selector": "a.next"}, {"do": "wait_for", "selector": "li.item"}],
+        "select": {"fields": {"names": ["li.item h2"]}}}'
+drive '{}'
 curl -s -X DELETE "$XPLORY_URL/v1/sessions/$session" -H "Authorization: Bearer $XPLORY_KEY"
 ```
 
-Steps: `goto`, `act` (a list of `actions`, the same as `page.actions` of a read: `click`, `fill`, `type`,
-`select`, `check`, `uncheck`, `press`, `hover`, `scroll_to`, `scroll_to_bottom`, `wait_for`, `wait_for_url`,
-`wait_for_response`, `upload`, `go_back`, `reload`, `wait`), `evaluate` and `find`. A step answers `{url, status, value}`. To read the page,
-`POST /v1/sessions/{id}/read` takes the `want` and `select` of a read and answers `{url, content}` with the
-same `content` shape, `screenshot` included. A selector in an action is CSS, `text=Visible text` or
+One call does any number of `steps`, in order, and then takes what `want` and `select` ask for, as in a read. It answers
+`{url, steps, content}`: `steps` has one entry per step, `{}` when it only did something, `status` for a `goto` and
+`value` for an `evaluate` or a `find`. With steps alone nothing is read; `{}` reads the page as it is now.
+`"page": {"full_page": true}` returns a screenshot of the whole page.
+
+`do` is one of `goto` (`url`), `evaluate` (`script`, `argument`), `find` (`text`), or any action of `page.actions` in a read:
+`click`, `fill`, `type`, `select`, `check`, `uncheck`, `press`, `hover`, `scroll_to`, `scroll_to_bottom`, `wait_for`,
+`wait_for_url`, `wait_for_response`, `upload`, `go_back`, `reload` and `wait`.
+
+The whole request is checked before the first step. When a step fails, `errors` names it (`steps[1]`), the rest is not
+tried and the ones before it stay done. A selector in an action is CSS, `text=Visible text` or
 `role=button[name="Text"]`. In a script the page also has `content`, `text`, `screenshot`, `$eval`, `$$eval`,
 `textContent`, `getAttribute`, `count`, `isVisible` and `title` (CSS only); `GET /v1/run/api` has the full
 list. Close the session when done; idle ones are closed

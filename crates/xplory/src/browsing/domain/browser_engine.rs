@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
+use crate::browsing::contract::{AccessibleNode, BlockedResource, PageAction, Viewport};
 
 use super::scoped_headers::ScopedHeaders;
 
@@ -28,7 +28,7 @@ pub trait BrowserPage: Send + Sync {
     async fn evaluate(&self, script: &str, argument: &Value) -> BrowseResult<Value>;
     async fn perform(&self, action: &PageAction) -> BrowseResult<()>;
     async fn screenshot(&self, should_capture_full_page: bool) -> BrowseResult<Bytes>;
-    async fn accessibility(&self) -> BrowseResult<Value>;
+    async fn accessibility(&self) -> BrowseResult<Vec<AccessibleNode>>;
     async fn exchanges(&self) -> Vec<PageExchange>;
     async fn cookies(&self) -> BrowseResult<Vec<BrowserCookie>>;
     async fn close(&self) -> BrowseResult<()>;

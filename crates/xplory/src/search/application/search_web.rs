@@ -88,7 +88,9 @@ pub struct SearchResultDto {
     pub title: String,
     pub snippet: String,
     /// The engine behind the provider that found it, when the provider says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published_at: Option<String>,
 }
 

@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
+use std::result::Result as StdResult;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::browsing::contract::AccessibleNode;
 use crate::kernel::{DomainError, ErrorCode, RetryAdvice};
 use crate::reading::domain::{
     ExtractedParts, FailureCode, LinkKind, NetworkExchange, PageLink, PageMetadata, PageResource,
@@ -14,10 +17,10 @@ use crate::reading::domain::{
 /// asked for with that option alone: `fields` with `select.fields`, `matches` with `select.query`, `captured` with
 /// `page.capture`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WantedPart {
-    /// Title, description, image, icon and the like, each with where it was found.
+    /// Title, description, image, icon and the like.
     Metadata,
     /// The visible text, without markup.
     Text,
@@ -31,7 +34,7 @@ pub enum WantedPart {
     Data,
     /// The stylesheets and scripts the page references.
     Assets,
-    /// The HTTP facts of the answer: status, final address, headers, redirects.
+    /// The HTTP facts of the answer: headers, redirects, time.
     Http,
     /// A PNG of the page.
     Screenshot,
@@ -53,13 +56,16 @@ pub struct ReadDto {
     pub ok: bool,
     /// The address asked for.
     pub url: String,
-    /// The address that answered, after redirects.
+    /// The address that answered, after redirects. Absent when none did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_url: Option<String>,
     /// The HTTP status of the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
     /// How the page was read, as `kind` or `kind:implementation`: `fetch`, `partial`,
     /// `site:oembed`, `browser:cdp`, `program:<name>`.
     #[cfg_attr(feature = "openapi", schema(example = "browser:cdp"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// Whether this answer was served from an earlier read instead of asking the site again.
     pub cached: bool,
@@ -74,8 +80,11 @@ pub struct ReadDto {
     pub elapsed_ms: u64,
     /// RFC 3339.
     pub recorded_at: String,
+    /// Present when `ok` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<FailureDto>,
     /// The parts asked for in `want`. Absent in history lists and when the read failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<ReadContentDto>,
     /// Every way that was tried, in order.
     pub trace: Vec<TraceStepDto>,
@@ -191,13 +200,12 @@ pub struct ReadContentDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured: Option<Vec<ExchangeDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
-    pub accessibility: Option<Value>,
+    pub accessibility: Option<Vec<AccessibleNode>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<FileDto>,
     /// What a program returned, when the read went through one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Value>))]
     pub program: Option<Value>,
     /// The parts that are not whole. While one has a `next_offset`, there is more of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -230,35 +238,40 @@ pub enum SelectionGapDto {
     NoArticle,
     /// Too many or too long: the rest was left out.
     Cut,
-    /// The document is not a web page: a PDF, a text or a JSON has no elements to select.
+    /// The document is not a web page: a PDF, a text or a JSON has no elements for a CSS selector.
     NotMarkup,
 }
 
+/// What the page or its site says about itself. What is not known is absent.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetadataDto {
-    pub title: Option<SourcedDto>,
-    pub description: Option<SourcedDto>,
-    pub site_name: Option<SourcedDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_name: Option<String>,
     /// The address of the image that represents the page.
-    pub image: Option<SourcedDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// The address of the icon of the site.
-    pub icon: Option<SourcedDto>,
-    pub author: Option<SourcedDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     /// BCP 47.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published_at: Option<String>,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourcedDto {
-    pub value: String,
-    /// Where the value was found: `open_graph`, `twitter`, `html`, `structured_data` or
-    /// `site_resolver:<name>`.
-    #[cfg_attr(feature = "openapi", schema(example = "open_graph"))]
-    pub source: String,
+    /// Where `title`, `description`, `site_name`, `image`, `icon` and `author` were found, by name: `open_graph`,
+    /// `twitter`, `html`, `structured_data` or `site_resolver:<name>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, String>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -287,10 +300,11 @@ pub enum LinkKindDto {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DataDto {
     /// The JSON-LD blocks of the page, as written by the site.
-    #[cfg_attr(feature = "openapi", schema(value_type = Vec<Object>))]
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<Value>))]
     pub linked_data: Vec<Value>,
     /// OpenGraph properties by name, without the `og:` prefix.
     pub open_graph: BTreeMap<String, String>,
+    /// Twitter card properties by name, without the `twitter:` prefix.
     pub twitter: BTreeMap<String, String>,
 }
 
@@ -312,8 +326,6 @@ pub enum AssetKindDto {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpDto {
-    pub status: u16,
-    pub final_url: String,
     /// As received. `set-cookie` is redacted when the read carried credentials.
     pub headers: Vec<HeaderDto>,
     pub redirects: u32,
@@ -366,6 +378,8 @@ pub struct FileDto {
 pub struct ExchangeDto {
     pub url: String,
     pub method: String,
+    /// Absent when no answer came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
     /// What the browser asked for: `document`, `xhr`, `fetch`, `script`, `image` and the like.
     pub resource_kind: String,
@@ -570,29 +584,32 @@ impl From<&TraceStep> for TraceStepDto {
 
 impl From<PageMetadata> for MetadataDto {
     fn from(metadata: PageMetadata) -> Self {
+        let mut sources = BTreeMap::new();
         Self {
-            title: metadata.title.map(SourcedDto::from),
-            description: metadata.description.map(SourcedDto::from),
-            site_name: metadata.site_name.map(SourcedDto::from),
-            image: metadata.image.map(SourcedDto::from),
-            icon: metadata.icon.map(SourcedDto::from),
-            author: metadata.author.map(SourcedDto::from),
+            title: told(&mut sources, "title", metadata.title),
+            description: told(&mut sources, "description", metadata.description),
+            site_name: told(&mut sources, "site_name", metadata.site_name),
+            image: told(&mut sources, "image", metadata.image),
+            icon: told(&mut sources, "icon", metadata.icon),
+            author: told(&mut sources, "author", metadata.author),
             language: metadata.language,
             canonical: metadata
                 .canonical
                 .map(|address| address.as_str().to_owned()),
             published_at: metadata.published_at,
+            sources,
         }
     }
 }
 
-impl<T: ToString> From<Sourced<T>> for SourcedDto {
-    fn from(sourced: Sourced<T>) -> Self {
-        Self {
-            value: sourced.value.to_string(),
-            source: sourced.source.into(),
-        }
-    }
+fn told<T: ToString>(
+    sources: &mut BTreeMap<String, String>,
+    name: &str,
+    sourced: Option<Sourced<T>>,
+) -> Option<String> {
+    let sourced = sourced?;
+    sources.insert(name.to_owned(), sourced.source.into());
+    Some(sourced.value.to_string())
 }
 
 impl From<PageLink> for LinkDto {
@@ -647,6 +664,32 @@ impl From<NetworkExchange> for ExchangeDto {
             body: exchange.body,
             truncated: exchange.is_truncated,
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for WantedPart {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> StdResult<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if let Some(part) = Self::ALL
+            .into_iter()
+            .find(|part| Part::from(*part).as_str() == name)
+        {
+            return Ok(part);
+        }
+        let option = match name.as_str() {
+            "fields" => "select.fields",
+            "matches" => "select.query",
+            "captured" => "page.capture",
+            _ => {
+                let known = Self::ALL.map(|part| Part::from(part).as_str()).join(", ");
+                return Err(D::Error::custom(format!(
+                    "there is no part {name}; ask for any of {known}"
+                )));
+            }
+        };
+        Err(D::Error::custom(format!(
+            "{name} is not asked for in want: send {option} and it comes back"
+        )))
     }
 }
 

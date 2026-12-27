@@ -190,6 +190,11 @@ impl CrawlSite {
             for (target, outcome) in targets.iter().zip(join_all(reads).await) {
                 let (read, landed_on, links) = match outcome {
                     Ok(visit) => visit,
+                    Err(error @ DomainError::Validation { .. })
+                        if target.depth == 0 && !error.is_about("follow.next") =>
+                    {
+                        return Err(error.within("read"));
+                    }
                     Err(error) if target.depth == 0 => return Err(error),
                     Err(error) => {
                         let url = Some(target.address.to_string());

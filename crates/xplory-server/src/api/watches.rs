@@ -47,10 +47,9 @@ pub(crate) struct CreateWatchRequest {
     notify: Vec<String>,
 }
 
-/// How the address is read at every check, with the groups of `POST /v1/read`. What is compared is
-/// the first of these the read returns: `fields` or a program's value, `matches`, `text`,
-/// `markdown`, `html`, `metadata`, `links`. Use `select.fields` with one field to watch one thing,
-/// such as a price.
+/// How the address is read at every check, with the groups of `POST /v1/read`. It compares exactly one thing:
+/// `select.fields`, `select.query`, a program's value, or one part of `want` (`text`, `markdown`, `html`,
+/// `metadata` or `links`). To follow a number, such as a price, name one field.
 #[derive(Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct WatchedRead {
@@ -85,6 +84,54 @@ pub(crate) struct ListChecksParams {
     limit: Option<usize>,
 }
 
+fn compared(
+    want: Vec<WantedPart>,
+    select: &SelectOptions,
+    page: Option<&PageOptions>,
+) -> Result<Vec<WantedPart>, DomainError> {
+    let extras = [
+        (
+            "read.page.capture",
+            page.is_some_and(|page| !page.capture.is_empty()),
+        ),
+        (
+            "read.page.full_page",
+            page.is_some_and(|page| page.full_page),
+        ),
+        (
+            "read.page.inline_screenshot",
+            page.is_some_and(|page| page.inline_screenshot),
+        ),
+    ];
+    if let Some((option, _)) = extras.into_iter().find(|(_, is_given)| *is_given) {
+        return Err(DomainError::validation(
+            option,
+            "is not something a watch can compare",
+        ));
+    }
+    if want.iter().any(|part| !COMPARED.contains(part)) {
+        return Err(DomainError::validation(
+            "read.want",
+            "a watch compares text, markdown, html, metadata or links",
+        ));
+    }
+    let options = usize::from(select.fields.is_some()) + usize::from(select.query.is_some());
+    if want.len() + options > 1 {
+        return Err(DomainError::validation(
+            if want.is_empty() {
+                "read.select"
+            } else {
+                "read.want"
+            },
+            "a watch compares exactly one thing: one part, select.fields or select.query",
+        ));
+    }
+    if want.is_empty() && options == 0 {
+        return Ok(vec![WantedPart::Text]);
+    }
+    Ok(want)
+}
+
 impl CreateWatchRequest {
     pub(crate) fn into_command(self, caller: Caller) -> Result<CreateWatchCommand, DomainError> {
         let WatchedRead {
@@ -104,16 +151,8 @@ impl CreateWatchRequest {
         let is_program = via
             .as_deref()
             .is_some_and(|via| via.starts_with("program:"));
-        if !is_program && select.fields.is_none() && select.query.is_none() {
-            if want.is_empty() {
-                want.push(WantedPart::Text);
-            }
-            if !want.iter().any(|part| COMPARED.contains(part)) {
-                return Err(DomainError::validation(
-                    "read.want",
-                    "holds nothing to compare; ask for text, markdown, html, metadata or links",
-                ));
-            }
+        if !is_program {
+            want = compared(want, &select, page.as_ref())?;
         }
         let read = to_value(ReadPageRequest {
             url: self.url.clone(),
