@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use crate::access::contract::{Caller, Capability};
 use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 use crate::watching::domain::{
     CheckInterval, DestinationName, Watch, WatchCondition, WatchPlan, WatchRepository,
-    WatchedPageReader,
+    WatchedSource, WatchedSourceReader,
 };
 
 use super::notices::Notices;
@@ -18,8 +16,7 @@ const MAX_WATCHES_PER_KEY: usize = 200;
 pub struct CreateWatchCommand {
     pub caller: Caller,
     pub name: Option<String>,
-    pub url: String,
-    pub read: Value,
+    pub source: WatchedSource,
     pub condition: WatchCondition,
     pub every_minutes: u32,
     pub notify: Vec<String>,
@@ -33,7 +30,7 @@ pub struct CreatedWatch {
 
 pub struct CreateWatch {
     pub(super) watches: Arc<dyn WatchRepository>,
-    pub(super) pages: Arc<dyn WatchedPageReader>,
+    pub(super) sources: Arc<dyn WatchedSourceReader>,
     pub(super) notices: Arc<Notices>,
     pub(super) ids: Arc<dyn IdGenerator>,
     pub(super) clock: Arc<dyn Clock>,
@@ -57,12 +54,10 @@ impl CreateWatch {
         let mut watch = Watch::create(
             caller.key_id(),
             WatchPlan {
-                name: command.name.unwrap_or_else(|| {
-                    let named: String = command.url.chars().take(120).collect();
-                    named
-                }),
-                address: command.url,
-                request: command.read,
+                name: command
+                    .name
+                    .unwrap_or_else(|| command.source.label().chars().take(120).collect()),
+                source: command.source,
                 condition: command.condition,
                 every: CheckInterval::new(command.every_minutes)?,
                 notify,
@@ -70,22 +65,22 @@ impl CreateWatch {
             &*self.ids,
             &*self.clock,
         )?;
-        let seen = self
-            .pages
-            .observe(&caller, &watch.plan().request)
-            .await
-            .map_err(|error| error.within("read"))?;
+        let seen = self.sources.observe(&caller, &watch.plan().source).await?;
         let observation = seen.outcome.map_err(|detail| {
+            let field = match &watch.plan().source {
+                WatchedSource::Page { .. } => "url",
+                WatchedSource::Program { .. } => "run",
+            };
             DomainError::validation(
-                "url",
-                format!("could not be read, so it cannot be watched: {detail}"),
+                field,
+                format!("could not be observed, so it cannot be watched: {detail}"),
             )
         })?;
         if watch.plan().condition.needs_a_number() && observation.number().is_none() {
             return Err(DomainError::validation(
                 "condition",
                 format!(
-                    "compares a number, and the read found none in: {}",
+                    "compares a number, and there is none in: {}",
                     observation.summary()
                 ),
             ));

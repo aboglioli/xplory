@@ -34,7 +34,7 @@ Every call has the same form: the path, the key as a bearer token and a JSON bod
 ```bash
 curl -sS --max-time 180 "$XPLORY_URL/v1/read" \
   -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' \
-  -d '{"url": "https://example.com/", "want": ["markdown"]}' |
+  -d '{"url": "https://example.com/", "select": {"markdown": true}}' |
   jq 'if has("ok") then {ok, via, failure, markdown: .content.markdown} else . end'
 ```
 
@@ -78,43 +78,52 @@ at `GET /openapi.json`, which needs no key.
 
 ```bash
 curl -s "$XPLORY_URL/v1/read" -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' \
-  -d '{"url": "https://example.com/product", "want": ["metadata", "markdown"]}'
+  -d '{"url": "https://example.com/product", "select": {"metadata": true, "markdown": true}}'
 ```
 
-`want` names the parts you need: `metadata`, `text`, `markdown`, `html`, `links`, `data` (JSON-LD and
-similar), `assets`, `http` (headers, redirects, time), and with a browser `screenshot`, `network`, `accessibility`; `file` keeps the bytes the site sent (an image, a PDF, an archive) and answers
-`{name, media_type, bytes, url}`: download `url` with your key. Ask only for
-what you will use.
+`select` names what you want, and `content` comes back with the same keys. Without `select` you get `metadata` and `markdown`. Ask only
+for what you will use.
 
-Some options already say which part you want, so they need no `want`: `select.fields` gives `fields`, `select.query`
-gives `matches`, `page.capture` gives `captured`, `page.full_page` and `page.inline_screenshot` give `screenshot`.
-Only those come back, plus whatever `want` adds. With neither, you get `metadata` and `markdown`.
+| In `select` | You get | Options, instead of `true` |
+|---|---|---|
+| `metadata` | title, description, image, author, dates and where each came from | |
+| `markdown`, `text` | the page as Markdown or plain text | `main_content`, `max_chars`, `offset` |
+| `html` | the markup | `max_chars`, `offset` |
+| `fields` | the values you name, in the shape you write them | always an object: see the next section |
+| `matches` | the passages where the words of a query appear most | always an object: `query`, `main_content`, `limit`, `max_chars` |
+| `links`, `assets` | addresses the page points to or loads | |
+| `data` | JSON-LD, OpenGraph and Twitter data | |
+| `http` | headers, redirects, time | |
+| `file` | the bytes the site sent, as `{name, media_type, bytes, url}`: download `url` with your key | |
+| `screenshot` | an image, as `{media_type, bytes, url}` | `full_page`, `inline` (adds `base64`) |
+| `network` | the requests the page made | `url_contains`, `body` |
+| `accessibility` | the accessibility tree | |
 
-xplory picks the cheapest way that can do everything you asked: one plain request when that is enough, a
-browser when the page or your request needs one. Options come in four groups:
+Write `true` or an object with at least one option; leave out what you do not want (`false` is refused).
+
+The other groups say where to look and how:
 
 ```json
 {
   "url": "https://shop.example/p/1",
-  "want": ["metadata", "text"],
-  "request": { "headers": {"accept-language": "es"}, "cookies": {}, "ignore_robots": false },
-  "page":    { "wait_for": "div.price", "actions": [{"do": "click", "selector": "#more"}], "viewport": {"width": 1280, "height": 800}, "full_page": false, "block": ["image"] },
-  "select":  { "include": "main, .specs", "exclude": "nav", "main_content": false, "query": "price", "fields": {"price": ".price"}, "max_chars": 20000 },
+  "request": { "headers": {"accept-language": "de"}, "cookies": {"currency": "EUR"} },
+  "page":    { "wait_for": "div.price", "actions": [{"do": "click", "selector": "#more"}], "viewport": {"width": 1280, "height": 800}, "block": ["image"] },
+  "scope":   { "include": "main, .specs", "exclude": "nav" },
+  "select":  { "metadata": true, "text": {"max_chars": 20000}, "fields": {"price": ".price"} },
   "limits":  { "max_age_seconds": 300, "max_cost": 10, "max_bytes": 5000000, "timeout_ms": 10000 }
 }
 ```
 
-- `request` is how the site is asked. It works on every way. Headers and cookies go only to the
-  origin you asked for, never to another host, a redirect elsewhere or the other sites its page loads.
-- `page` is a live page: wait for an element, act on it, pick a viewport or a profile. Any option of it makes the read
-  use the browser directly; to only force the browser send `"via": "browser"`.
-- `page.block` (`image`, `font`, `media`, `stylesheet`) stops the page from loading those: faster reads when
-  you want text. `page.capture` takes parts of addresses (`["/api/products"]`) and returns the responses the
-  page received from them, with their body, in `content.captured`: often the cleanest data a page has.
-- `select` says what to take from the page. It works the same over plain HTTP and in the browser; see the next
-  section.
-- `limits`: `max_age_seconds: 0` skips the cache; `max_cost` stops the read before it spends more (not with a
-  program); `timeout_ms` is the time for the whole read, not for each way it tries.
+- `request` is how the site is asked. Headers and cookies go only to the origin you asked for, never to another host, a redirect
+  elsewhere or the other sites its page loads.
+- `page` is a live page: wait for an element, act on it, pick a viewport or a profile. Any of these makes the read use a browser.
+  `page.block` (`image`, `font`, `media`, `stylesheet`) stops the page from loading those: faster when you want text.
+- `page.render` is the only switch you may need: leave it out and xplory uses one plain request when that is enough and a browser when
+  the page needs one; `true` always uses the browser; `false` never does.
+- `scope` bounds the area of the page, with one CSS selector each (commas join several). It applies to every part taken from the
+  markup, but not to `metadata`, `data` or JSONPath fields.
+- `limits`: `max_age_seconds: 0` skips the cache; `max_cost` stops the read before it spends more; `timeout_ms` is the time for the whole
+  read.
 
 ### Select and parse
 
@@ -122,8 +131,8 @@ Name the values you want in `select.fields`: they come back in `content.fields` 
 
 ```json
 {"url": "https://shop.example/search?q=nova",
+ "scope": {"include": "main", "exclude": ".ad"},
  "select": {
-   "include": "main", "exclude": ".ad",
    "fields": {
      "heading": "h1",
      "next": "a[rel=next]@href",
@@ -143,10 +152,11 @@ Name the values you want in `select.fields`: they come back in `content.fields` 
 | `[".tag"]` | a list with every match; the one thing inside can be any other row of this table |
 | `{"selector": "...", "fields": {...}}` | an object, its fields looked for inside the match |
 | `{"selector": "...", "as": "number"}` | the first number in it (`$ 1.234,56` is `1234.56`); also `html`, `markdown` |
-| `{"selector": "...", "optional": true}` | a text the page may not have; `optional` also goes beside `fields` or `as` |
+| `{"selector": "...", "exclude": "small"}` | the same without what that selector matches inside the element; also beside `fields` or `as` |
+| `{"selector": "...", "optional": true}` | a text the page may not have; also beside `fields` or `as` |
 | `"$..price"` | a value from data instead of the page: see below |
 
-The names are yours. `selector`, `fields`, `as` and `optional` are the only keywords. Selectors are standard CSS (`text=` and
+The names are yours. `selector`, `fields`, `as`, `exclude` and `optional` are the only keywords. Selectors are standard CSS (`text=` and
 `role=` work only in `page.actions`). Fields nest up to 3 levels.
 
 **Text that starts with `$` is a JSONPath** (RFC 9535) instead of a CSS selector. It takes a value from data as it is, and goes
@@ -164,33 +174,51 @@ in any row of the table above except `html` and `markdown`. Try it first for pri
 
 | Where | `$` is |
 |---|---|
-| a page | what `"want": ["data"]` shows: `$.linked_data` (its JSON-LD), `$.open_graph`, `$.twitter` |
+| a page | what `"select": {"data": true}` shows: `$.linked_data` (its JSON-LD), `$.open_graph`, `$.twitter` |
 | an address that answers JSON | the whole document: `"$.items[*].id"` |
 | inside `fields` | the value found, or the JSON written in the element |
 
-`..` looks at every depth and may appear twice. When you do not know the shape, read `"want": ["data"]` once and write the path from it.
+`..` looks at every depth and may appear twice. When you do not know the shape, read `"select": {"data": true}` once and write the path from it.
 
-- `include` and `exclude` (one CSS selector each; commas join several) bound the area for every part except `metadata` and `data`.
-- `main_content: true` keeps the article, like the reader view of a browser: for news, posts and documentation, with
-  `text`, `markdown` and `matches`. On lists and product pages use `include` or `fields`.
-- `query` is free text: `content.matches` has the passages where its words appear most.
-- `max_chars` and `offset` page through `text`, `markdown` and `html`: repeat the request with `offset` set to the
-  `next_offset` in `content.truncated`, until there is none. Every piece is a new read, so take large pieces.
+### Long pages and passages
 
-**Read `content.notes`.** It lists what `select` could not do, as `{option, code}`: `no_match` (the selector found
-nothing: the value is `null` or `[]`), `not_a_number`, `no_article` (you got the whole page), `cut` (too many or too
-long), `page_cut` (the page was larger than a browser read keeps, so its end is missing) and `not_markup` (a PDF, a text or a
-JSON has no elements for a CSS selector). With `via: auto`, when a field was missing on a page with scripts, xplory has already tried the
-browser if your key has `render`. Mark a field the page may not have as `optional`: it costs no browser read and leaves no note. A selector that is not valid CSS is refused with `422`.
+- `main_content: true` keeps the article, like the reader view of a browser: for news, posts and documentation. On lists and product
+  pages use `scope` or `fields`.
+- `max_chars` and `offset` page through `text`, `markdown` and `html`: repeat the request with `offset` set to the `next_offset` of its
+  note, until there is none. Every piece is a new read, so take large pieces.
+- `matches` answers a question without the whole page. `query` is free text, or several under names of your own; `limit` (1 to 5) and
+  `max_chars` (1 to 600) bound each list:
 
-`"via"` forces a way: `partial` (only the start of the page, enough for metadata), `fetch` (one plain request), `browser` or `program:<name>`. A way that cannot do what you asked is
-refused with `422` naming the option you sent, such as `page.wait_for`. So is any option that could have no effect on what you asked, such as
-`max_chars` without a text part: nothing is silently ignored. A program takes only `url`, `max_age_seconds` and
-`max_cost`.
-`GET /v1/capabilities` lists every way of this server in `ways`: its cost, the parts it answers and the groups
-it honours.
+```json
+{"url": "https://shop.example/p/1",
+ "select": {"matches": {"query": {"returns": "return policy days", "warranty": "warranty months"}, "limit": 2}}}
+```
 
-For a video on YouTube or Vimeo the site itself is asked first: `"want": ["metadata"]` comes back with
+### What a page asks its own server
+
+`network` lists the requests a page makes. Their bodies are often the cleanest data there is: name parts of their addresses in
+`url_contains`, then ask for the bodies whole (`"body": true`) or only for values of them, with JSONPath fields:
+
+```json
+{"url": "https://shop.example/search?q=nova",
+ "select": {"network": {"url_contains": ["/api/products"], "body": {"fields": {"names": ["$.items[*].name"], "total": "$.total"}}}}}
+```
+
+### Notes and refusals
+
+**Read `notes`**, beside `content`. It lists what could not be done as asked, as `{option, code}`: `no_match` (nothing was found: the
+value is `null` or `[]`), `not_a_number`, `no_article` (you got the whole page), `cut` (too many or too long; for a text it also has
+`total_chars`, `offset`, `returned_chars` and `next_offset`, which is absent at the end), `page_cut` (the page was larger than a
+browser read keeps), `not_markup` (a PDF, a text or a JSON has no elements for a CSS selector), `not_json` and `unavailable` (the body
+of a request was not JSON, or the browser no longer had it).
+
+When a field was missing on a page with scripts, xplory has already tried the browser if your key has `render`. Mark a field the page may
+not have as `optional`: it costs no browser read and leaves no note.
+
+Nothing is silently ignored. An option that could have no effect on what you asked, or that does not go with another, is refused with `422`
+and `errors` names it, such as `page.wait_for` with `"render": false`.
+
+For a video on YouTube or Vimeo the site itself is asked first: `"select": {"metadata": true}` comes back with
 `via: "site:oembed"` (title, author, thumbnail) without loading the page.
 
 Answers name the implementation that produced them, as `kind:name`: `via` and each `trace` step
@@ -202,16 +230,14 @@ What is not known is absent, never `null`; only inside `fields` a `null` tells y
 
 The answer is always HTTP 200 when the request was valid. Look at `ok`:
 
-- `ok: true`: `content` holds the parts; `via` says how it was read. `truncated` lists each part that is
-  not whole as `{part, total_chars, offset, returned_chars, next_offset}`; no `next_offset` means that was the end.
+- `ok: true`: `content` holds the parts, `via` says how it was read and `notes` what could not be done.
 - `ok: false`: `failure.code` says why: `blocked_address`, `robots_disallowed`, `timeout`, `too_large`,
   `http_error` (the detail carries the status), `unreachable`, `unsupported_content`, `render_unavailable`,
   `budget_exceeded`. `failure.retry` says what to do: `never` (do not repeat it), `later` (wait, for
-  `retry_after_seconds` when given), `with_browser` (repeat with `"via": "browser"`) or `with_changes` (the
+  `retry_after_seconds` when given), `with_browser` (repeat with `"page": {"render": true}`) or `with_changes` (the
   request must change). `robots_disallowed` appears only on a server set to respect `robots.txt`;
   `"request": {"ignore_robots": true}` skips it when your key allows that.
-- `http.headers` is a list of `{name, value}`. A `screenshot` comes as `{media_type, bytes, url}`: fetch
-  `url` with your key, or ask for `"page": {"inline_screenshot": true}` to also get `base64`.
+- `http.headers` is a list of `{name, value}`.
 - Every answer ends with `usage`: `cost` of this request, `remaining_cost_today`, `remaining_requests`.
 - Lists (`/v1/reads`, `/v1/programs`, `/v1/sessions`) answer `{items, next_cursor}`.
 
@@ -228,7 +254,7 @@ with the page send `"page": {"include_frames": true}`; read a frame of another s
 ```json
 {"url": "https://example.com/docs/",
  "follow": {"max_pages": 30, "max_depth": 2, "include_paths": ["/docs/*"], "exclude_paths": ["/*/print/*"]},
- "read": {"want": ["markdown"], "select": {"main_content": true}},
+ "read": {"select": {"markdown": {"main_content": true}}},
  "limits": {"max_cost": 50, "max_seconds": 120}}
 ```
 
@@ -236,8 +262,8 @@ with the page send `"page": {"include_frames": true}`; read a frame of another s
 For a list split in pages, `"follow": {"next": "a[rel=next]", "max_pages": 10}` follows only that link; `max_depth` does not go
 with it.
 
-`read.select` never hides the links to follow. `stopped` says why it ended (`finished`, `max_pages`, `max_cost`, `max_seconds`) and `unread_links` how many
-links were left. To map a site first, ask only for `"want": ["links"]`. Always give `include_paths` when you know them.
+`read.scope` and `read.select` never hide the links to follow. `stopped` says why it ended (`finished`, `max_pages`, `max_cost`, `max_seconds`) and `unread_links` how many
+links were left. To map a site first, ask only for `"select": {"links": true}`. Always give `include_paths` when you know them.
 
 ## Watch a page
 
@@ -252,9 +278,11 @@ links were left. To map a site first, ask only for `"want": ["links"]`. Always g
   `disappears` (`text`).
 - `GET /v1/capabilities` lists the destinations you may put in `notify`. Without any, look at
   `GET /v1/watches/{id}/checks` yourself.
-- `read` must ask for exactly one thing: `select.fields`, `select.query`, a program or one part (`text`, `markdown`, `html`,
-  `metadata`, `links`; `text` without any). For a number, name one field: the price, not the whole page. Look at `last_number` in the answer: it is what the
-  first check saw. A watch that found no number to compare is refused.
+- `read.select` must ask for exactly one of `text`, `markdown`, `html`, `metadata`, `links`, `fields` or `matches`; without it, `text`. For a
+  number, name one field: the price, not the whole page. Look at `last_number` in the answer: it is what the first check saw. A watch
+  that found no number to compare is refused.
+- To watch what a stored program returns, send `"run": {"program": "name", "input": ...}` instead of `url` and `read`.
+- The values of headers, cookies and typed texts come back as `redacted`, and the input of a program not at all.
 - `PUT /v1/watches/{id}/state` with `{"state": "paused"}` or `active`, `POST /v1/watches/{id}/check` to check now,
   `DELETE /v1/watches/{id}` when it is no longer needed.
 
@@ -276,7 +304,7 @@ comes back, so twenty page loads cost you one short result.
 curl -s "$XPLORY_URL/v1/run" -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' \
   -d @- <<'JSON'
 {"input": {"query": "wireless headphones"},
- "source": "async (xplory, input) => {\n  const found = await xplory.search(input.query, { limit: 5 });\n  const pages = await Promise.all(found.results.map((r) => xplory.read(r.url, { want: ['data'] })));\n  return pages.filter((p) => p.ok).map((p) => ({ url: p.url, data: p.content.data }));\n}"}
+ "source": "async (xplory, input) => {\n  const found = await xplory.search(input.query, { limit: 5 });\n  const pages = await Promise.all(found.results.map((r) => xplory.read(r.url, { select: { data: true } })));\n  return pages.filter((p) => p.ok).map((p) => ({ url: p.url, data: p.content.data }));\n}"}
 JSON
 ```
 
@@ -291,8 +319,7 @@ JSON
   whole pages. A failed run has `ok: false` and `failure.code` (`script_threw`, `syntax_error`, `timeout`,
   `too_many_calls`, `output_too_large`, `out_of_memory`).
 - **Reuse:** `PUT /v1/programs/{name}` with `{"description", "source"}` stores a script; run it with
-  `{"program": "name", "input": ...}`, or read a page through it with `"via": "program:name"` (it receives
-  `{url}`).
+  `{"program": "name", "input": ...}`.
 - Catch per-item failures inside the script so one bad page does not lose the rest. Cap your loops.
 
 ## Explore with a session
@@ -309,16 +336,16 @@ drive '{}'
 curl -s -X DELETE "$XPLORY_URL/v1/sessions/$session" -H "Authorization: Bearer $XPLORY_KEY"
 ```
 
-One call does any number of `steps`, in order, and then takes what `want` and `select` ask for, as in a read. It answers
-`{url, steps, content}`: `steps` has one entry per step, `{}` when it only did something, `status` for a `goto` and
+One call does any number of `steps`, in order, and then takes what `scope` and `select` ask for, as in a read. It answers
+`{url, steps, content, notes}`: `steps` has one entry per step, `{}` when it only did something, `status` for a `goto` and
 `value` for an `evaluate` or a `find`. With steps alone nothing is read; `{}` reads the page as it is now.
-`"page": {"full_page": true}` returns a screenshot of the whole page.
+`http`, `network`, `accessibility` and `file` belong to a read. A `screenshot` comes with its `base64`.
 
 `do` is one of `goto` (`url`), `evaluate` (`script`, `argument`), `find` (`text`), or any action of `page.actions` in a read:
 `click`, `fill`, `type`, `select`, `check`, `uncheck`, `press`, `hover`, `scroll_to`, `scroll_to_bottom`, `wait_for`,
 `wait_for_url`, `wait_for_response`, `upload`, `go_back`, `reload` and `wait`.
 
-The whole request is checked before the first step. When a step fails, `errors` names it (`steps[1]`), the rest is not
+The whole request is checked before the first step, and two calls at the same time never mix their steps. When a step fails, `errors` names it (`steps[1]`), the rest is not
 tried and the ones before it stay done. A selector in an action is CSS, `text=Visible text` or
 `role=button[name="Text"]`. In a script the page also has `content`, `text`, `screenshot`, `$eval`, `$$eval`,
 `textContent`, `getAttribute`, `count`, `isVisible` and `title` (CSS only); `GET /v1/run/api` has the full
@@ -340,5 +367,5 @@ handful of pages at a time.
 - Never try to solve a captcha. Never type credentials, payment details or anything from a password manager.
   When a login or a captcha blocks you, stop and tell the person.
 - Keep clean addresses: drop tracking parameters and fragments before reading or reporting. Keep a fragment that is a route
-  (`#/products/123`, `#!/item`): it names the page, and `auto` reads it with the browser.
+  (`#/products/123`, `#!/item`): it names the page, and xplory reads it with the browser.
 - Say when you read something and how (`via`), and keep each price in its own currency.

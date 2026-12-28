@@ -2,40 +2,49 @@ use axum::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
-use serde_json::to_value;
+use serde::Deserialize;
+use serde_json::{Value, to_value};
 use utoipa::{IntoParams, ToSchema};
 use xplory::access::contract::Caller;
 use xplory::kernel::{DomainError, Listed};
 use xplory::reading::application::{
-    LimitOptions, PageOptions, ReadPageRequest, RequestOptions, SelectOptions, WantedPart,
+    Asked, AskedWith, LimitOptions, PageOptions, PartDto, ReadPageRequest, RequestOptions,
+    ScopeOptions, SelectOptions, given_group, group,
 };
 use xplory::watching::application::{CreateWatchCommand, WatchCheckDto, WatchDto, WatchState};
 use xplory::watching::contract::WatchId;
-use xplory::watching::domain::WatchCondition;
+use xplory::watching::domain::{WatchCondition, WatchedSource};
 
 use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};
 use super::{ApiResult, ApiState, charged};
 
-const COMPARED: [WantedPart; 5] = [
-    WantedPart::Text,
-    WantedPart::Markdown,
-    WantedPart::Html,
-    WantedPart::Metadata,
-    WantedPart::Links,
+const COMPARED: [PartDto; 7] = [
+    PartDto::Text,
+    PartDto::Markdown,
+    PartDto::Html,
+    PartDto::Metadata,
+    PartDto::Links,
+    PartDto::Fields,
+    PartDto::Matches,
 ];
 
-/// An address to check on a schedule, and what makes a check worth telling you.
+/// What to check on a schedule, and what makes a check worth telling you. It either reads an address (`url`, with `read`
+/// to say how) or runs a stored program (`run`).
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateWatchRequest {
+    #[serde(default)]
     #[schema(example = "https://shop.example/product/1")]
-    url: String,
-    /// Shown in notices. The address without it.
+    url: Option<String>,
+    /// Shown in notices. The address or the name of the program without it.
     #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
-    read: WatchedRead,
+    #[serde(default, deserialize_with = "given_group")]
+    #[schema(nullable = false)]
+    read: Option<WatchedRead>,
+    #[serde(default, deserialize_with = "given_group")]
+    #[schema(nullable = false)]
+    run: Option<WatchedRun>,
     condition: WatchCondition,
     /// Between 5 minutes and 30 days.
     #[serde(default = "hourly")]
@@ -47,19 +56,33 @@ pub(crate) struct CreateWatchRequest {
     notify: Vec<String>,
 }
 
-/// How the address is read at every check, with the groups of `POST /v1/read`. It compares exactly one thing:
-/// `select.fields`, `select.query`, a program's value, or one part of `want` (`text`, `markdown`, `html`,
-/// `metadata` or `links`). To follow a number, such as a price, name one field.
-#[derive(Debug, Default, Deserialize, Serialize, ToSchema)]
+/// How the address is read at every check, with the groups of `POST /v1/read`. `select` asks for exactly one of `text`,
+/// `markdown`, `html`, `metadata`, `links`, `fields` or `matches`, and that is what is compared; without it, `text`. To
+/// follow a number, such as a price, take one field.
+#[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct WatchedRead {
-    /// `text` without it, unless `select.fields`, `select.query` or a program says what to compare.
-    want: Vec<WantedPart>,
-    via: Option<String>,
+    #[serde(deserialize_with = "group")]
     request: RequestOptions,
-    page: Option<PageOptions>,
+    #[serde(deserialize_with = "group")]
+    page: PageOptions,
+    #[serde(deserialize_with = "group")]
+    scope: ScopeOptions,
+    #[serde(deserialize_with = "group")]
     select: SelectOptions,
+    #[serde(deserialize_with = "group")]
     limits: LimitOptions,
+}
+
+/// A stored program to run at every check; what it returns is what is compared.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WatchedRun {
+    program: String,
+    /// Any JSON, passed to the program.
+    #[serde(default)]
+    #[schema(value_type = Value)]
+    input: Value,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -84,95 +107,73 @@ pub(crate) struct ListChecksParams {
     limit: Option<usize>,
 }
 
-fn compared(
-    want: Vec<WantedPart>,
-    select: &SelectOptions,
-    page: Option<&PageOptions>,
-) -> Result<Vec<WantedPart>, DomainError> {
-    let extras = [
-        (
-            "read.page.capture",
-            page.is_some_and(|page| !page.capture.is_empty()),
-        ),
-        (
-            "read.page.full_page",
-            page.is_some_and(|page| page.full_page),
-        ),
-        (
-            "read.page.inline_screenshot",
-            page.is_some_and(|page| page.inline_screenshot),
-        ),
-    ];
-    if let Some((option, _)) = extras.into_iter().find(|(_, is_given)| *is_given) {
-        return Err(DomainError::validation(
-            option,
-            "is not something a watch can compare",
-        ));
-    }
-    if want.iter().any(|part| !COMPARED.contains(part)) {
-        return Err(DomainError::validation(
-            "read.want",
-            "a watch compares text, markdown, html, metadata or links",
-        ));
-    }
-    let options = usize::from(select.fields.is_some()) + usize::from(select.query.is_some());
-    if want.len() + options > 1 {
-        return Err(DomainError::validation(
-            if want.is_empty() {
-                "read.select"
-            } else {
-                "read.want"
-            },
-            "a watch compares exactly one thing: one part, select.fields or select.query",
-        ));
-    }
-    if want.is_empty() && options == 0 {
-        return Ok(vec![WantedPart::Text]);
-    }
-    Ok(want)
-}
-
 impl CreateWatchRequest {
     pub(crate) fn into_command(self, caller: Caller) -> Result<CreateWatchCommand, DomainError> {
-        let WatchedRead {
-            mut want,
-            via,
-            request,
-            page,
-            select,
-            limits,
-        } = self.read;
-        if limits.max_age_seconds.is_some() {
+        let source = match (self.url, self.read, self.run) {
+            (Some(url), read, None) => read.unwrap_or_default().into_source(url)?,
+            (None, None, Some(run)) => WatchedSource::Program {
+                name: run.program,
+                input: run.input,
+            },
+            (None, _, None) => {
+                return Err(DomainError::validation(
+                    "url",
+                    "say what to watch: an address in url, or a stored program in run",
+                ));
+            }
+            (_, _, Some(_)) => {
+                return Err(DomainError::validation(
+                    "run",
+                    "does not go with url or read: the program decides what to read, and run.input can carry an address",
+                ));
+            }
+        };
+        Ok(CreateWatchCommand {
+            caller,
+            name: self.name,
+            source,
+            condition: self.condition,
+            every_minutes: self.every_minutes,
+            notify: self.notify,
+        })
+    }
+}
+
+impl WatchedRead {
+    fn into_source(self, url: String) -> Result<WatchedSource, DomainError> {
+        if self.limits.max_age_seconds.is_some() {
             return Err(DomainError::validation(
                 "read.limits.max_age_seconds",
                 "does not apply to a watch: every check asks the site again",
             ));
         }
-        let is_program = via
-            .as_deref()
-            .is_some_and(|via| via.starts_with("program:"));
-        if !is_program {
-            want = compared(want, &select, page.as_ref())?;
-        }
-        let read = to_value(ReadPageRequest {
-            url: self.url.clone(),
-            want,
-            via,
-            request,
-            page,
-            select,
-            limits,
+        let read = ReadPageRequest {
+            url: url.clone(),
+            request: self.request,
+            page: self.page,
+            scope: self.scope,
+            select: compared(self.select)?,
+            limits: self.limits,
+        };
+        Ok(WatchedSource::Page {
+            address: url,
+            request: to_value(read)
+                .map_err(|error| DomainError::validation("read", error.to_string()))?,
         })
-        .map_err(|error| DomainError::validation("read", error.to_string()))?;
-        Ok(CreateWatchCommand {
-            caller,
-            name: self.name,
-            url: self.url,
-            read,
-            condition: self.condition,
-            every_minutes: self.every_minutes,
-            notify: self.notify,
-        })
+    }
+}
+
+fn compared(select: SelectOptions) -> Result<SelectOptions, DomainError> {
+    match select.parts().as_slice() {
+        [] => Ok(SelectOptions {
+            text: Some(AskedWith::Plainly(Asked)),
+            ..SelectOptions::default()
+        }),
+        [part] if COMPARED.contains(part) => Ok(select),
+        _ => Err(DomainError::validation(
+            "read.select",
+            "a watch compares exactly one of text, markdown, html, metadata, links, fields or matches",
+        )),
     }
 }
 
@@ -193,7 +194,7 @@ fn watch_id(text: &str) -> Result<WatchId, DomainError> {
     responses(
         (status = 201, description = "The watch, after its first check", body = WatchDto),
         (status = 409, description = "The key has too many watches", body = ProblemBody),
-        (status = 422, description = "Also when the address cannot be read now, or the condition compares a number and none was found: such a watch could never fire", body = ProblemBody),
+        (status = 422, description = "Also when the address cannot be read or the program fails now, or the condition compares a number and none was found: such a watch could never fire", body = ProblemBody),
     ),
     security(("key" = []))
 )]

@@ -1,4 +1,17 @@
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+
+use crate::kernel::{DomainError, Result};
+
+const MAX_SELECTOR_CHARS: usize = 2000;
+const MAX_FILE_NAME_CHARS: usize = 255;
+const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
+const FRAME_MARK: &str = " >> ";
+const ROLE_MARK: &str = "role=";
+const TEXT_MARK: &str = "text=";
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +71,7 @@ pub enum PageAction {
     },
     GoBack {},
     Reload {},
+    /// Wait this long, 1 to 15000.
     Wait {
         milliseconds: u64,
     },
@@ -71,6 +85,145 @@ pub enum BlockedResource {
     Font,
     Media,
     Stylesheet,
+}
+
+impl PageAction {
+    pub const LONGEST_WAIT: Duration = Duration::from_secs(15);
+
+    pub fn check(&self) -> Result<()> {
+        match self {
+            Self::Click { selector }
+            | Self::Fill { selector, .. }
+            | Self::Check { selector }
+            | Self::Uncheck { selector }
+            | Self::Hover { selector }
+            | Self::Select { selector, .. }
+            | Self::ScrollTo { selector }
+            | Self::WaitFor { selector } => check_selector("selector", selector),
+            Self::Type { selector, text } => {
+                check_selector("selector", selector)?;
+                if text.is_empty() {
+                    return Err(DomainError::validation("text", "cannot be empty"));
+                }
+                Ok(())
+            }
+            Self::Press { key } => check_filled("key", key),
+            Self::WaitForUrl { contains } | Self::WaitForResponse { contains } => {
+                check_filled("contains", contains)
+            }
+            Self::Upload {
+                selector,
+                file_name,
+                base64,
+                media_type,
+            } => {
+                check_selector("selector", selector)?;
+                check_file_name(file_name)?;
+                check_upload(base64)?;
+                if media_type
+                    .as_deref()
+                    .is_some_and(|kind| !kind.contains('/'))
+                {
+                    return Err(DomainError::validation(
+                        "media_type",
+                        "must read like text/plain",
+                    ));
+                }
+                Ok(())
+            }
+            Self::Wait { milliseconds } => {
+                let longest = Self::LONGEST_WAIT.as_millis();
+                if *milliseconds == 0 || u128::from(*milliseconds) > longest {
+                    return Err(DomainError::validation(
+                        "milliseconds",
+                        format!("must be between 1 and {longest}"),
+                    ));
+                }
+                Ok(())
+            }
+            Self::ScrollToBottom {} | Self::GoBack {} | Self::Reload {} => Ok(()),
+        }
+    }
+}
+
+pub(crate) fn check_selector(field: &str, selector: &str) -> Result<()> {
+    if selector.chars().count() > MAX_SELECTOR_CHARS {
+        return Err(DomainError::validation(
+            field,
+            format!("must hold at most {MAX_SELECTOR_CHARS} characters"),
+        ));
+    }
+    let mut parts = selector.split(FRAME_MARK).map(str::trim);
+    if parts.any(str::is_empty) {
+        return Err(DomainError::validation(field, "cannot be blank"));
+    }
+    let own = selector
+        .rsplit(FRAME_MARK)
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if own
+        .strip_prefix(TEXT_MARK)
+        .is_some_and(|text| text.trim().is_empty())
+    {
+        return Err(DomainError::validation(field, "names no text after text="));
+    }
+    if own
+        .strip_prefix(ROLE_MARK)
+        .is_some_and(|role| !is_role(role))
+    {
+        return Err(DomainError::validation(
+            field,
+            "reads role=button or role=button[name=\"Text\"]",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_filled(field: &str, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err(DomainError::validation(field, "cannot be blank"));
+    }
+    Ok(())
+}
+
+fn is_role(role: &str) -> bool {
+    let (kind, name) = role
+        .split_once('[')
+        .map_or((role, None), |(kind, name)| (kind, Some(name)));
+    !kind.is_empty()
+        && kind.chars().all(|letter| letter.is_ascii_alphabetic())
+        && name.is_none_or(|name| {
+            name.starts_with("name=\"") && name.ends_with("\"]") && name.len() >= 8
+        })
+}
+
+fn check_file_name(name: &str) -> Result<()> {
+    let is_plain = !name.trim().is_empty()
+        && name.chars().count() <= MAX_FILE_NAME_CHARS
+        && !name
+            .chars()
+            .any(|letter| letter.is_control() || letter == '/' || letter == '\\');
+    if !is_plain {
+        return Err(DomainError::validation(
+            "file_name",
+            format!("must hold 1 to {MAX_FILE_NAME_CHARS} characters and no path"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_upload(encoded: &str) -> Result<()> {
+    if encoded.len() / 4 * 3 > MAX_UPLOAD_BYTES + 3 {
+        return Err(DomainError::validation(
+            "base64",
+            format!("holds more than {MAX_UPLOAD_BYTES} bytes"),
+        ));
+    }
+    STANDARD
+        .decode(encoded)
+        .map(|_| ())
+        .map_err(|_| DomainError::validation("base64", "is not base64"))
 }
 
 impl BlockedResource {
@@ -97,4 +250,82 @@ impl Viewport {
         width: 1280,
         height: 800,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, from_value, json};
+
+    use super::*;
+
+    fn refused(action: Value) -> String {
+        from_value::<PageAction>(action)
+            .unwrap()
+            .check()
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn an_action_that_cannot_work_names_the_field_that_is_wrong() {
+        for (action, field) in [
+            (json!({ "do": "click", "selector": "  " }), "selector"),
+            (
+                json!({ "do": "click", "selector": "iframe >> " }),
+                "selector",
+            ),
+            (
+                json!({ "do": "click", "selector": "role=button[name=Pay]" }),
+                "selector",
+            ),
+            (json!({ "do": "click", "selector": "text=" }), "selector"),
+            (
+                json!({ "do": "type", "selector": "#q", "text": "" }),
+                "text",
+            ),
+            (json!({ "do": "press", "key": "" }), "key"),
+            (json!({ "do": "wait_for_url", "contains": "" }), "contains"),
+            (
+                json!({ "do": "wait_for_response", "contains": " " }),
+                "contains",
+            ),
+            (json!({ "do": "wait", "milliseconds": 0 }), "milliseconds"),
+            (
+                json!({ "do": "wait", "milliseconds": 15001 }),
+                "milliseconds",
+            ),
+            (
+                json!({ "do": "upload", "selector": "#f", "file_name": "../a", "base64": "" }),
+                "file_name",
+            ),
+            (
+                json!({ "do": "upload", "selector": "#f", "file_name": "a", "base64": "%%" }),
+                "base64",
+            ),
+            (
+                json!({ "do": "upload", "selector": "#f", "file_name": "a", "base64": "", "media_type": "text" }),
+                "media_type",
+            ),
+        ] {
+            let error = refused(action.clone());
+            assert!(error.starts_with(field), "{action}: {error}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_selector_and_an_empty_fill_are_accepted() {
+        for selector in [
+            "#a > b",
+            "text=Next page",
+            "role=button",
+            "role=button[name=\"Pay [now]\"]",
+            "iframe#pay >> role=link[name=\"\"]",
+        ] {
+            let action = PageAction::Fill {
+                selector: selector.to_owned(),
+                value: String::new(),
+            };
+            assert!(action.check().is_ok(), "{selector}");
+        }
+    }
 }

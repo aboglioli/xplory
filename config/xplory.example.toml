@@ -105,7 +105,7 @@ max_concurrent_runs = 4
 # pause_ms = 3000
 # concurrency = 1
 # proxy = "eu"
-# via = "browser"
+# render = true
 
 # Where watches send their notices. A watch names them in "notify". Secrets stay in the environment:
 # token_env and secret_env hold the name of the variable, never the value.

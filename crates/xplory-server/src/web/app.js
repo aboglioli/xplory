@@ -187,22 +187,28 @@ function readAnswer(read) {
     : h('p', { className: 'notice bad', role: 'alert' },
       `${read.failure.detail} (${read.failure.code}, try again: ${read.failure.retry.replaceAll('_', ' ')})`);
   const parts = Object.entries(read.content ?? {}).filter(([, value]) => value !== null);
-  return [state, traceOf(read), ...parts.flatMap(([name, value]) => [h('h2', {}, name), partOf(name, value)])];
+  const notes = read.notes?.length > 0 && h('ul', { className: 'notice', 'aria-label': 'What is incomplete' }, read.notes.map((note) =>
+    h('li', {}, h('code', {}, note.option), ` ${note.code.replaceAll('_', ' ')}`,
+      note.total_chars === undefined ? '' : `: ${note.returned_chars} of ${note.total_chars} characters from ${note.offset}`,
+      note.next_offset === undefined ? '' : `, go on with offset ${note.next_offset}`)));
+  return [state, traceOf(read), notes || null, ...parts.flatMap(([name, value]) => [h('h2', {}, name), partOf(name, value)])];
 }
 
 function readView() {
   const result = h('section', { 'aria-live': 'polite' });
   const address = h('input', { id: 'url', type: 'url', required: true, placeholder: 'https://example.com/', spellcheck: false });
   const boxes = PARTS.map((part) => h('input', { type: 'checkbox', value: part, checked: part === 'metadata' || part === 'markdown' }));
-  const ways = ['auto', ...server.ways.filter((way) => way.via && way.available).map((way) => way.via)];
-  const via = h('select', { id: 'via' }, ways.map((way) => h('option', {}, way)));
-  const more = h('textarea', { id: 'more', spellcheck: false, placeholder: '{"page": {"wait_for": "h1"}, "select": {"fields": {"price": ".price"}}}' });
+  const render = h('select', { id: 'render' }, [['', 'When the page needs it'], ...(server.render ? [['true', 'Always']] : []), ['false', 'Never']]
+    .map(([value, label]) => h('option', { value }, label)));
+  const more = h('textarea', { id: 'more', spellcheck: false, placeholder: '{"scope": {"include": "main"}, "select": {"fields": {"price": ".price"}}}' });
   const button = h('button', {}, 'Read');
   const copied = h('span', { className: 'quiet', role: 'status' });
   const body = () => {
     const extra = parsed(more.value, 'More options') ?? {};
-    const want = boxes.filter((box) => box.checked).map((box) => box.value);
-    return { url: address.value.trim(), want, ...(via.value === 'auto' ? {} : { via: via.value }), ...extra };
+    const chosen = Object.fromEntries(boxes.filter((box) => box.checked).map((box) => [box.value, true]));
+    const select = { ...chosen, ...extra.select };
+    const page = { ...(render.value === '' ? {} : { render: render.value === 'true' }), ...extra.page };
+    return { url: address.value.trim(), ...extra, page, select };
   };
   const copy = async () => {
     try {
@@ -222,9 +228,9 @@ function readView() {
     },
     h('div', { className: 'field' }, h('label', { htmlFor: 'url' }, 'Address'), h('div', { className: 'address' }, address, button)),
     h('fieldset', {}, h('legend', {}, 'What you want back'), boxes.map((box) => h('label', {}, box, box.value))),
-    h('div', { className: 'row' }, field('How to read it', via, 'auto picks the cheapest way that can answer.')),
+    h('div', { className: 'row' }, field('Use a browser', render)),
     h('details', {}, h('summary', {}, 'More options'),
-      field('The groups request, page, select and limits, as JSON', more)),
+      field('The groups request, page, scope, select and limits, as JSON', more)),
     h('div', { className: 'row' }, h('button', { type: 'button', className: 'plain', onclick: copy }, 'Copy as curl'), copied)),
     result);
 }
@@ -288,7 +294,7 @@ function scriptView() {
   const result = h('section', { 'aria-live': 'polite' });
   const programs = h('section');
   const source = h('textarea', { id: 'source', required: true, spellcheck: false, rows: 14 });
-  source.value = "async (xplory, input) => {\n  const page = await xplory.read(input.url, { want: ['metadata'] });\n  return page.ok ? page.content.metadata.title : page.failure;\n}";
+  source.value = "async (xplory, input) => {\n  const page = await xplory.read(input.url, { select: { metadata: true } });\n  return page.ok ? page.content.metadata.title : page.failure;\n}";
   const input = h('textarea', { id: 'input', spellcheck: false, rows: 3 });
   input.value = '{"url": "https://example.com/"}';
   const button = h('button', {}, 'Run');

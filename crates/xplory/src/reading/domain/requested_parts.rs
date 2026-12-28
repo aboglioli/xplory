@@ -20,7 +20,6 @@ pub enum Part {
     Fields,
     Screenshot,
     Network,
-    Captured,
     Accessibility,
     File,
 }
@@ -28,25 +27,24 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestedParts(BTreeSet<Part>);
 
-pub(super) const ALL_PARTS: [Part; 15] = [
-    Part::Metadata,
-    Part::Text,
-    Part::Markdown,
-    Part::Html,
-    Part::Links,
-    Part::Data,
-    Part::Assets,
-    Part::Http,
-    Part::Matches,
-    Part::Fields,
-    Part::Screenshot,
-    Part::Network,
-    Part::Captured,
-    Part::Accessibility,
-    Part::File,
-];
-
 impl Part {
+    pub const ALL: [Self; 14] = [
+        Self::Metadata,
+        Self::Text,
+        Self::Markdown,
+        Self::Html,
+        Self::Links,
+        Self::Data,
+        Self::Assets,
+        Self::Http,
+        Self::Matches,
+        Self::Fields,
+        Self::Screenshot,
+        Self::Network,
+        Self::Accessibility,
+        Self::File,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Metadata => "metadata",
@@ -61,17 +59,13 @@ impl Part {
             Self::Fields => "fields",
             Self::Screenshot => "screenshot",
             Self::Network => "network",
-            Self::Captured => "captured",
             Self::Accessibility => "accessibility",
             Self::File => "file",
         }
     }
 
     pub fn needs_browser(&self) -> bool {
-        matches!(
-            self,
-            Self::Screenshot | Self::Network | Self::Captured | Self::Accessibility
-        )
+        matches!(self, Self::Screenshot | Self::Network | Self::Accessibility)
     }
 }
 
@@ -79,11 +73,11 @@ impl FromStr for Part {
     type Err = DomainError;
 
     fn from_str(text: &str) -> Result<Self> {
-        ALL_PARTS
+        Self::ALL
             .into_iter()
             .find(|part| part.as_str() == text)
             .ok_or_else(|| {
-                DomainError::validation("want", format!("does not know the part {text}"))
+                DomainError::validation("select", format!("does not know the part {text}"))
             })
     }
 }
@@ -93,7 +87,7 @@ impl RequestedParts {
         let parts: BTreeSet<Part> = parts.into_iter().collect();
         if parts.is_empty() {
             return Err(DomainError::validation(
-                "want",
+                "select",
                 "must name at least one part",
             ));
         }
@@ -137,7 +131,7 @@ mod tests {
 
     #[test]
     fn every_part_parses_from_its_own_name() {
-        for part in ALL_PARTS {
+        for part in Part::ALL {
             assert_eq!(part.as_str().parse::<Part>().unwrap(), part);
         }
         assert!("everything".parse::<Part>().is_err());

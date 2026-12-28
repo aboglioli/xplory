@@ -7,9 +7,11 @@ use bytes::Bytes;
 use xplory_address::WebAddress;
 
 use crate::access::contract::Caller;
-use crate::browsing::contract::{BrowsingFacade, SessionStep, SessionStepCommand};
+use crate::browsing::contract::{BrowsingFacade, RunSessionCommand, SessionView, SessionViewDto};
 use crate::kernel::{DomainError, Result};
-use crate::reading::domain::{OpenPageReader, OpenPageSnapshot, PagePicture};
+use crate::reading::domain::{
+    DrivenPage, OpenPageReader, OpenPageSnapshot, PagePicture, PageVisit,
+};
 
 pub struct LocalOpenPageReader {
     browsing: Arc<dyn BrowsingFacade>,
@@ -23,47 +25,39 @@ impl LocalOpenPageReader {
 
 #[async_trait]
 impl OpenPageReader for LocalOpenPageReader {
-    async fn snapshot(
-        &self,
-        caller: &Caller,
-        page: &str,
-        picture: Option<PagePicture>,
-    ) -> Result<OpenPageSnapshot> {
-        let step = |step: SessionStep| SessionStepCommand {
-            caller: caller.clone(),
-            session_id: page.to_owned(),
-            step,
-        };
-        let shown = self
+    async fn drive(&self, caller: &Caller, page: &str, visit: PageVisit) -> Result<DrivenPage> {
+        let view = visit.should_take_a_snapshot.then_some(match visit.picture {
+            None => SessionView::Markup,
+            Some(PagePicture::Visible) => SessionView::WithViewportPicture,
+            Some(PagePicture::Whole) => SessionView::WithWholePicture,
+        });
+        let run = self
             .browsing
-            .run_session_step(step(SessionStep::Content))
+            .run_session(RunSessionCommand {
+                caller: caller.clone(),
+                session_id: page.to_owned(),
+                steps: visit.steps,
+                view,
+            })
             .await?;
-        let address = shown
-            .url
-            .as_deref()
-            .and_then(|url| WebAddress::new(url).ok())
-            .ok_or_else(|| {
-                DomainError::conflict(
-                    "the session has not opened a page yet; send a goto step first",
-                )
-            })?;
-        let picture = match picture {
-            None => None,
-            Some(picture) => self
-                .browsing
-                .run_session_step(step(SessionStep::Screenshot {
-                    full_page: picture == PagePicture::Whole,
-                }))
-                .await?
-                .screenshot_base64
-                .and_then(|encoded| STANDARD.decode(encoded).ok())
-                .map(Bytes::from),
-        };
-        Ok(OpenPageSnapshot {
-            address,
-            markup: shown.content.unwrap_or_default(),
-            is_truncated: shown.is_truncated,
-            picture,
+        Ok(DrivenPage {
+            steps: run.steps,
+            snapshot: run.view.map(snapshot).transpose()?,
         })
     }
+}
+
+fn snapshot(view: SessionViewDto) -> Result<OpenPageSnapshot> {
+    let unreadable = |what: &str| DomainError::unavailable(format!("the browser returned {what}"));
+    Ok(OpenPageSnapshot {
+        address: WebAddress::new(&view.url)
+            .map_err(|_| unreadable("an address that cannot be read"))?,
+        markup: view.content,
+        is_truncated: view.is_truncated,
+        picture: view
+            .screenshot_base64
+            .map(|encoded| STANDARD.decode(encoded).map(Bytes::from))
+            .transpose()
+            .map_err(|_| unreadable("a screenshot that cannot be decoded"))?,
+    })
 }

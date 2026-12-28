@@ -11,8 +11,8 @@ use crate::kernel::{Clock, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::postgres::TestDatabase;
 use crate::reading::domain::{
     BodyDigest, BodyStore, FailureCode, Part, ReadEffort, ReadFailure, ReadIntent, ReadRecord,
-    ReadRecordQuery, ReadRecordRepository, ReadStep, ReadVia, RequestHash, RequestedParts,
-    StoredContent, TraceOutcome, TraceStep,
+    ReadRecordQuery, ReadRecordRepository, ReadStep, RequestHash, RequestedParts, StoredContent,
+    TraceOutcome, TraceStep,
 };
 
 use super::{
@@ -28,7 +28,6 @@ fn intent(key: u128, hash: Option<&str>) -> ReadIntent {
         key_id: KeyId::new(Uuid::from_u128(key)),
         address: WebAddress::new("https://example.com/a?b=1").unwrap(),
         parts: RequestedParts::new([Part::Metadata, Part::Links]).unwrap(),
-        via: ReadVia::Program("prices".to_owned()),
         request_hash: hash.map(|hash| RequestHash::new(hash).unwrap()),
     }
 }

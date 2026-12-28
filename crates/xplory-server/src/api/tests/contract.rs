@@ -129,10 +129,13 @@ pub(super) fn check_answer(
         return;
     };
     let media_type = media_type.unwrap().split(';').next().unwrap();
-    let schema = content
-        .get(media_type)
-        .or_else(|| content.get("application/octet-stream"))
-        .unwrap_or_else(|| panic!("{method} {path} {status} answers {media_type}"));
+    let Some(schema) = content.get(media_type) else {
+        assert!(
+            content.get("application/octet-stream").is_some(),
+            "{method} {path} {status} answers {media_type}"
+        );
+        return;
+    };
     if !matches!(media_type, JSON | PROBLEM) {
         return;
     }
@@ -289,6 +292,61 @@ fn examples(document: &str) -> Vec<(String, String)> {
         }
     }
     found
+}
+
+#[test]
+fn a_body_the_service_refuses_by_its_shape_is_refused_by_its_schema_too() {
+    let url = "https://example.com/";
+    let read = |select: Value| json!({ "url": url, "select": select });
+    for body in [
+        read(json!({ "text": true, "links": true, "metadata": true })),
+        read(json!({ "text": { "max_chars": 5 }, "html": { "offset": 5 } })),
+        read(json!({ "matches": { "query": "a" } })),
+        read(json!({ "matches": { "query": { "a": "a" }, "limit": 5 } })),
+        read(json!({ "network": { "url_contains": ["/a"], "body": true } })),
+        read(
+            json!({ "network": { "url_contains": ["/a"], "body": { "fields": { "a": "$.a" } } } }),
+        ),
+        read(json!({ "screenshot": { "inline": true } })),
+        read(json!({ "fields": { "a": { "selector": "b", "exclude": "i" } } })),
+        json!({ "url": url, "page": { "render": false }, "scope": { "include": "main" } }),
+    ] {
+        let violations = request_violations(&Method::POST, "/v1/read", &body);
+        assert!(violations.is_empty(), "{body} {violations:#?}");
+    }
+    for body in [
+        read(json!({ "text": false })),
+        read(json!({ "text": null })),
+        read(json!({ "text": {} })),
+        read(json!({ "metadata": false })),
+        read(json!({ "links": { "max_chars": 5 } })),
+        read(json!({ "html": { "main_content": true } })),
+        read(json!({ "program": true })),
+        read(json!({ "matches": true })),
+        read(json!({ "matches": { "limit": 1 } })),
+        read(json!({ "network": { "body": false } })),
+        json!({ "url": url, "want": ["text"] }),
+        json!({ "url": url, "via": "browser" }),
+        json!({ "url": url, "page": { "render": "auto" } }),
+        json!({ "url": url, "scope": { "include": ["main"] } }),
+        json!({ "url": url, "scope": ["main"] }),
+        json!({ "select": { "text": true } }),
+    ] {
+        let violations = request_violations(&Method::POST, "/v1/read", &body);
+        assert!(!violations.is_empty(), "{body} fits the schema");
+    }
+}
+
+#[test]
+fn the_parts_of_an_answer_are_named_as_the_parts_of_a_selection() {
+    let names = |schema: &str| -> BTreeSet<&String> {
+        DESCRIPTION["components"]["schemas"][schema]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect()
+    };
+    assert_eq!(names("SelectOptions"), names("ReadContentDto"));
 }
 
 #[test]

@@ -59,17 +59,19 @@ impl ChangeNotifier for WebhookChangeNotifier {
     }
 
     async fn notify(&self, _destination: &DestinationName, notice: &ChangeNotice) -> Result<()> {
-        let body = json!({
+        let mut body = json!({
             "id": notice.due.check_id.to_string(),
             "watch_id": notice.watch_id.to_string(),
             "watch": notice.watch_name,
-            "url": notice.address,
             "kind": notice.due.kind.as_str(),
             "before": notice.due.before,
             "now": notice.due.now,
             "checked_at": notice.due.checked_at.to_rfc3339(),
-        })
-        .to_string();
+        });
+        if let Some(address) = &notice.address {
+            body["url"] = json!(address);
+        }
+        let body = body.to_string();
         let status = self
             .client
             .post(&self.settings.address)

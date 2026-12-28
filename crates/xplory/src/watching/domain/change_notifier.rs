@@ -37,7 +37,7 @@ pub struct DueNotice {
 pub struct ChangeNotice {
     pub watch_id: WatchId,
     pub watch_name: String,
-    pub address: String,
+    pub address: Option<String>,
     pub due: DueNotice,
 }
 

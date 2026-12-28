@@ -1,8 +1,12 @@
 mod facade;
+mod network_filter;
 mod page_action;
 
 pub use facade::{
     AccessibleNode, BrowserTrafficDto, BrowsingFacade, PageExchangeDto, RenderPageCommand,
-    RenderedPageDto, SessionDto, SessionStep, SessionStepCommand, SessionStepDto,
+    RenderedPageDto, RunSessionCommand, SessionDto, SessionRunDto, SessionStep, SessionStepCommand,
+    SessionStepDto, SessionView, SessionViewDto,
 };
+pub use network_filter::NetworkFilter;
 pub use page_action::{BlockedResource, PageAction, Viewport};
+pub(crate) use page_action::{check_filled, check_selector};

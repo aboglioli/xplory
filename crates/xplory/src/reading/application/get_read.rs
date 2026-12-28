@@ -7,7 +7,9 @@ use crate::reading::contract::ReadId;
 use crate::reading::domain::{BodyStore, ReadOutcome, ReadRecordQuery, ReadRecordRepository};
 
 use super::content_archive::ContentArchive;
-use super::read_dto::{ReadContentDto, ReadDto};
+use super::read_dto::ReadDto;
+
+const MAX_PAGE_SIZE: usize = 200;
 
 #[derive(Debug, Clone)]
 pub struct GetReadQuery {
@@ -57,14 +59,11 @@ impl GetRead {
                 record.is_readable_by(query.caller.key_id(), query.caller.can(Capability::Admin))
             })
             .ok_or_else(|| DomainError::not_found("read", id))?;
-        let content = match record.content() {
-            Some(stored) => Some(ReadContentDto {
-                trail: None,
-                ..self.archive.open(stored).await?
-            }),
+        let answer = match record.content() {
+            Some(stored) => Some(self.archive.open(stored).await?),
             None => None,
         };
-        let read = ReadDto::new(&record, content);
+        let read = ReadDto::new(&record, answer);
         let ReadOutcome::ServedFromCache { source, .. } = record.outcome() else {
             return Ok(read);
         };
@@ -85,7 +84,13 @@ impl ListReads {
         if query.should_include_every_key {
             query.caller.require(Capability::Admin)?;
         }
-        let limit = query.limit.unwrap_or(self.page_size).clamp(1, 200);
+        let limit = query.limit.unwrap_or(self.page_size);
+        if !(1..=MAX_PAGE_SIZE).contains(&limit) {
+            return Err(DomainError::validation(
+                "limit",
+                format!("must be between 1 and {MAX_PAGE_SIZE}"),
+            ));
+        }
         let before = query
             .cursor
             .as_deref()
@@ -94,15 +99,17 @@ impl ListReads {
                     .map_err(|_| DomainError::validation("cursor", "is not a cursor of this list"))
             })
             .transpose()?;
-        let records = self
+        let mut records = self
             .records
             .search(&ReadRecordQuery {
                 key_id: (!query.should_include_every_key).then(|| query.caller.key_id()),
                 before,
-                limit,
+                limit: limit + 1,
             })
             .await?;
-        let next_cursor = (records.len() == limit)
+        let has_more = records.len() > limit;
+        records.truncate(limit);
+        let next_cursor = has_more
             .then(|| records.last().map(|record| record.id().to_string()))
             .flatten();
         Ok(Listed::page(

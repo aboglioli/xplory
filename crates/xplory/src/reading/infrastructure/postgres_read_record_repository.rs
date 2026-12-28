@@ -17,11 +17,11 @@ use crate::postgres::{PostgresDatabase, database_error, version_column};
 use crate::reading::contract::ReadId;
 use crate::reading::domain::{
     BodyDigest, FailureCode, Part, ReadEffort, ReadFailure, ReadIntent, ReadOutcome, ReadRecord,
-    ReadRecordQuery, ReadRecordRepository, ReadRetention, ReadVia, ReadWay, RequestHash,
-    RequestedParts, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
+    ReadRecordQuery, ReadRecordRepository, ReadRetention, ReadWay, RequestHash, RequestedParts,
+    RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
 };
 
-const COLUMNS: &str = "id, key_id, address, parts, via, request_hash, outcome, step, final_address, status, \
+const COLUMNS: &str = "id, key_id, address, parts, request_hash, outcome, step, final_address, status, \
     content_digest, content_bytes, failure_code, failure_detail, source_read_id, cost, elapsed_ms, trace, \
     recorded_at, version";
 
@@ -138,14 +138,13 @@ impl ReadRecordRepository for PostgresReadRecordRepository {
             .collect();
         let written = sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO reading.reads ({COLUMNS}) VALUES \
-             ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) \
+             ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) \
              ON CONFLICT DO NOTHING"
         )))
         .bind(record.id().as_uuid())
         .bind(intent.key_id.as_uuid())
         .bind(intent.address.as_str())
         .bind(&parts)
-        .bind(intent.via.to_string())
         .bind(intent.request_hash.as_ref().map(RequestHash::as_str))
         .bind(outcome)
         .bind(step)
@@ -274,7 +273,6 @@ fn record_from_row(row: &PgRow) -> Result<ReadRecord> {
                     .map(|part| Part::from_str(part))
                     .collect::<Result<Vec<_>>>()?,
             )?,
-            via: ReadVia::from_str(row.try_get::<&str, _>("via").map_err(database_error)?)?,
             request_hash: text("request_hash")?
                 .map(|hash| RequestHash::new(&hash))
                 .transpose()?,

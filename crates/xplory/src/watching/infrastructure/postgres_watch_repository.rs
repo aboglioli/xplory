@@ -22,7 +22,7 @@ use crate::watching::domain::{
 
 use super::watch_checks::{recorded_checks, verdict};
 
-const COLUMNS: &str = "id, owner, name, address, request, condition, every_minutes, notify, \
+const COLUMNS: &str = "id, owner, name, source, condition, every_minutes, notify, \
     last_observation, noticed_observation, last_checked_at, failures, last_failure, due_notice, \
     paused_because, created_at, next_check_at, removed_at, version";
 
@@ -131,21 +131,20 @@ impl WatchRepository for PostgresWatchRepository {
         let statement = match changes.expected() {
             None => format!(
                 "INSERT INTO watching.watches ({COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
-                 $11, $12, $13, $14, $15, $16, $17, $18, $19) ON CONFLICT DO NOTHING"
+                 $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT DO NOTHING"
             ),
-            Some(_) => "UPDATE watching.watches SET owner = $2, name = $3, address = $4, request = $5, \
-                 condition = $6, every_minutes = $7, notify = $8, last_observation = $9, \
-                 noticed_observation = $10, last_checked_at = $11, failures = $12, last_failure = $13, \
-                 due_notice = $14, paused_because = $15, created_at = $16, next_check_at = $17, \
-                 removed_at = $18, version = $19 WHERE id = $1 AND version = $20"
+            Some(_) => "UPDATE watching.watches SET owner = $2, name = $3, source = $4, \
+                 condition = $5, every_minutes = $6, notify = $7, last_observation = $8, \
+                 noticed_observation = $9, last_checked_at = $10, failures = $11, last_failure = $12, \
+                 due_notice = $13, paused_because = $14, created_at = $15, next_check_at = $16, \
+                 removed_at = $17, version = $18 WHERE id = $1 AND version = $19"
                 .to_owned(),
         };
         let query = sqlx::query(sqlx::AssertSqlSafe(statement))
             .bind(watch.id().as_uuid())
             .bind(watch.owner().as_uuid())
             .bind(plan.name.as_str())
-            .bind(plan.address.as_str())
-            .bind(&plan.request)
+            .bind(json(&plan.source)?)
             .bind(json(&plan.condition)?)
             .bind(i32::try_from(plan.every.minutes()).unwrap_or(i32::MAX))
             .bind(
@@ -240,8 +239,7 @@ fn watch_from_row(row: &PgRow) -> Result<Watch> {
         owner: KeyId::new(row.try_get::<Uuid, _>("owner").map_err(database_error)?),
         plan: WatchPlan {
             name: row.try_get("name").map_err(database_error)?,
-            address: row.try_get("address").map_err(database_error)?,
-            request: row.try_get("request").map_err(database_error)?,
+            source: column(row, "source")?.ok_or_else(|| unreadable("source"))?,
             condition: column(row, "condition")?.ok_or_else(|| unreadable("condition"))?,
             every: CheckInterval::new(
                 u32::try_from(every).map_err(|_| unreadable("every_minutes"))?,

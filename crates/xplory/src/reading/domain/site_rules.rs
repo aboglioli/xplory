@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::kernel::{DomainError, Result};
 
-use super::read_plan::ReadVia;
+use super::read_plan::RenderPolicy;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SiteRule {
@@ -10,7 +10,7 @@ pub struct SiteRule {
     pub pause: Option<Duration>,
     pub concurrency: Option<usize>,
     pub proxy: Option<String>,
-    pub via: Option<ReadVia>,
+    pub render: RenderPolicy,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -34,7 +34,7 @@ impl SiteRule {
             pause: None,
             concurrency: None,
             proxy: None,
-            via: None,
+            render: RenderPolicy::Automatic,
         })
     }
 

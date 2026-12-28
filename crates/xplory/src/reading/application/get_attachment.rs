@@ -68,7 +68,7 @@ impl GetAttachment {
             })
             .ok_or_else(missing)?;
         let stored = record.content().ok_or_else(missing)?;
-        let content = self.archive.open(stored).await?;
+        let content = self.archive.open(stored).await?.content.unwrap_or_default();
         let (name, media_type, encoded) = match query.kind {
             AttachmentKind::Screenshot => content
                 .screenshot

@@ -4,10 +4,13 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{AccessibleNode, BlockedResource, PageAction, Viewport};
+use crate::browsing::contract::{
+    AccessibleNode, BlockedResource, NetworkFilter, PageAction, Viewport,
+};
 use crate::kernel::OriginScope;
 
 use super::document_fetcher::{RequestCookie, RequestHeader, Reuse};
+use super::open_page_reader::PagePicture;
 use super::read_failure::ReadFailure;
 
 #[async_trait]
@@ -30,12 +33,10 @@ pub struct RenderRequest {
     pub profile: Option<String>,
     pub proxy: Option<String>,
     pub blocked: Vec<BlockedResource>,
-    pub captures: Vec<String>,
+    pub network: Option<NetworkFilter>,
+    pub picture: Option<PagePicture>,
     pub should_include_frames: bool,
     pub should_obey_robots: bool,
-    pub should_capture_screenshot: bool,
-    pub should_capture_full_page: bool,
-    pub should_record_network: bool,
     pub should_capture_accessibility: bool,
 }
 
@@ -50,7 +51,6 @@ pub struct RenderedPage {
     pub reuse: Reuse,
     pub screenshot: Option<Bytes>,
     pub network: Option<Vec<NetworkExchange>>,
-    pub captured: Option<Vec<NetworkExchange>>,
     pub accessibility: Option<Vec<AccessibleNode>>,
     pub elapsed: Duration,
 }

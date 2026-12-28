@@ -16,6 +16,7 @@ pub struct FieldRules(BTreeMap<String, FieldRule>);
 pub struct FieldRule {
     place: FieldPlace,
     value: FieldValue,
+    exclude: Option<String>,
     takes_all: bool,
     is_optional: bool,
 }
@@ -122,6 +123,7 @@ impl FieldRule {
                 attribute,
             },
             value,
+            exclude: None,
             takes_all: false,
             is_optional: false,
         })
@@ -147,6 +149,7 @@ impl FieldRule {
         Ok(Self {
             place: FieldPlace::Data(path.to_owned()),
             value,
+            exclude: None,
             takes_all: false,
             is_optional: false,
         })
@@ -174,6 +177,32 @@ impl FieldRule {
         }
     }
 
+    pub fn without(self, exclude: &str) -> Result<Self> {
+        if exclude.trim().is_empty() || exclude.len() > MAX_SELECTOR_CHARS {
+            return Err(invalid("has an empty or oversized exclude"));
+        }
+        let holds_content = matches!(
+            self.place,
+            FieldPlace::Element {
+                attribute: None,
+                ..
+            }
+        );
+        if !holds_content {
+            return Err(invalid(
+                "exclude leaves elements out of an element; an attribute or a path into data has none",
+            ));
+        }
+        Ok(Self {
+            exclude: Some(exclude.trim().to_owned()),
+            ..self
+        })
+    }
+
+    pub fn exclude(&self) -> Option<&str> {
+        self.exclude.as_deref()
+    }
+
     pub fn place(&self) -> &FieldPlace {
         &self.place
     }
@@ -199,8 +228,8 @@ impl FieldRule {
             FieldValue::Object(fields) => fields.canonical(),
         };
         format!(
-            "[{:?},{},{},{value}]",
-            self.place, self.takes_all, self.is_optional
+            "[{:?},{:?},{},{},{value}]",
+            self.place, self.exclude, self.takes_all, self.is_optional
         )
     }
 }
@@ -220,7 +249,7 @@ fn split_attribute(place: &str) -> (Option<String>, Option<String>) {
 }
 
 fn invalid(message: impl Into<String>) -> DomainError {
-    DomainError::validation("select.fields", message)
+    DomainError::validation("fields", message)
 }
 
 #[cfg(test)]
@@ -319,6 +348,18 @@ mod tests {
         assert!(text("@class").every_match().is_err());
         assert!(text(":scope").every_match().is_err());
         assert!(text("li").every_match().unwrap().every_match().is_err());
+    }
+
+    #[test]
+    fn only_the_content_of_an_element_can_leave_something_out() {
+        let kept = text("article").without(" .ad ").unwrap();
+        assert_eq!(kept.exclude(), Some(".ad"));
+        assert_ne!(kept.canonical(), text("article").canonical());
+        assert!(text(":scope").without(".ad").is_ok());
+        for place in ["a@href", "$.price"] {
+            assert!(text(place).without(".ad").is_err(), "{place}");
+        }
+        assert!(text("article").without(" ").is_err());
     }
 
     #[test]

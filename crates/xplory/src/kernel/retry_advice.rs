@@ -8,7 +8,7 @@ pub enum RetryAdvice {
     Never,
     /// The same request may work after a while.
     Later,
-    /// The same request may work with `via: browser`.
+    /// The same request may work with `page.render: true`.
     WithBrowser,
     /// The request has to change first: see `detail`.
     WithChanges,

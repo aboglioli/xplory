@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::reading::domain::{PageRenderer, Part, ReadStep, ReadWay, SiteMetadataResolver};
 
 use super::ReadSettings;
-use super::read_dto::WantedPart;
+use super::read_dto::PartDto;
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -13,20 +13,17 @@ use super::read_dto::WantedPart;
 pub struct ReadWayDto {
     /// The way as answers name it in `via` and `trace`.
     pub way: String,
-    /// What to send in `via` to force it. Without it, only `auto` uses this way.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
     /// Whether this server can use it now.
     pub available: bool,
     pub cost: u64,
-    /// The `want` parts this way can answer.
-    pub answers: Vec<WantedPart>,
+    /// The parts of `select` this way can answer.
+    pub answers: Vec<PartDto>,
     /// Whether `request.headers` and `request.cookies` reach the site this way.
     pub sends_request_options: bool,
     /// Whether the `page` group works this way.
     pub drives_a_page: bool,
-    /// Whether the `select` group works this way.
-    pub selects_content: bool,
+    /// Whether `scope` works this way.
+    pub scopes_content: bool,
 }
 
 pub struct DescribeWays {
@@ -71,16 +68,16 @@ impl DescribeWays {
         let step = way.step();
         ReadWayDto {
             way: way.to_string(),
-            via: step.can_be_forced().then(|| step.as_str().to_owned()),
             available,
             cost: self.settings.cost_of(step).units(),
-            answers: WantedPart::ALL
+            answers: Part::ALL
                 .into_iter()
-                .filter(|part| step.answers(Part::from(*part)))
+                .filter(|part| step.answers(*part))
+                .map(PartDto::from)
                 .collect(),
-            sends_request_options: step.can_be_forced(),
+            sends_request_options: step.asks_the_page(),
             drives_a_page: step.drives_a_page(),
-            selects_content: step.reads_the_body(),
+            scopes_content: step.reads_the_body(),
         }
     }
 }

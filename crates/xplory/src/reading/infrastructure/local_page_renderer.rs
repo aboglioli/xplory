@@ -10,7 +10,8 @@ use xplory_address::WebAddress;
 use crate::browsing::contract::{BrowsingFacade, PageExchangeDto, RenderPageCommand};
 use crate::kernel::DomainError;
 use crate::reading::domain::{
-    FailureCode, NetworkExchange, PageRenderer, ReadFailure, RenderRequest, RenderedPage,
+    FailureCode, NetworkExchange, PagePicture, PageRenderer, ReadFailure, RenderRequest,
+    RenderedPage,
 };
 
 use super::answer_reuse::reuse_of;
@@ -59,12 +60,11 @@ impl PageRenderer for LocalPageRenderer {
                 profile: request.profile.clone(),
                 proxy: request.proxy.clone(),
                 blocked: request.blocked.clone(),
-                captures: request.captures.clone(),
+                network: request.network.clone(),
                 should_include_frames: request.should_include_frames,
                 should_obey_robots: request.should_obey_robots,
-                should_capture_screenshot: request.should_capture_screenshot,
-                should_capture_full_page: request.should_capture_full_page,
-                should_record_network: request.should_record_network,
+                should_capture_screenshot: request.picture.is_some(),
+                should_capture_full_page: request.picture == Some(PagePicture::Whole),
                 should_capture_accessibility: request.should_capture_accessibility,
             })
             .await
@@ -90,7 +90,6 @@ impl PageRenderer for LocalPageRenderer {
                 .transpose()
                 .map_err(|_| malformed("a screenshot that cannot be decoded"))?,
             network: rendered.network.map(exchanges),
-            captured: rendered.captured.map(exchanges),
             accessibility: rendered.accessibility,
             elapsed: Duration::from_millis(rendered.elapsed_ms),
         })
@@ -125,7 +124,7 @@ fn failure(error: DomainError) -> ReadFailure {
         ("render_unavailable", FailureCode::RenderUnavailable),
         ("navigation_failed", FailureCode::Unreachable),
         ("element_not_found", FailureCode::InvalidSelection),
-        ("script_failed", FailureCode::ProgramFailed),
+        ("script_failed", FailureCode::ActionFailed),
     ];
     for (marker, code) in known {
         if let Some(position) = message.find(&format!("{marker}: ")) {
@@ -144,7 +143,7 @@ mod tests {
     use crate::browsing::application::{
         BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings,
     };
-    use crate::browsing::contract::{PageAction, Viewport};
+    use crate::browsing::contract::{NetworkFilter, PageAction, Viewport};
     use crate::browsing::domain::{
         BrowseFailure, BrowseFailureKind, BrowseResult, DestinationGuard,
     };
@@ -209,13 +208,11 @@ mod tests {
             viewport: Viewport::DESKTOP,
             profile: None,
             blocked: Vec::new(),
-            captures: Vec::new(),
+            network: Some(NetworkFilter::everything()),
+            picture: Some(PagePicture::Visible),
             should_include_frames: false,
             proxy: None,
             should_obey_robots: true,
-            should_capture_screenshot: true,
-            should_capture_full_page: false,
-            should_record_network: true,
             should_capture_accessibility: false,
         }
     }

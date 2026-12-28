@@ -1,6 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use scraper::{ElementRef, Selector};
+use ego_tree::NodeId;
+use ego_tree::iter::Edge;
+use scraper::{ElementRef, Html, Selector};
 use serde_json::{Map, Number, Value};
 use serde_json_path::JsonPath;
 use xplory_address::WebAddress;
@@ -21,7 +23,7 @@ const LARGEST_WHOLE_NUMBER: f64 = 9_007_199_254_740_992.0;
 const ADDRESS_ATTRIBUTES: [&str; 4] = ["href", "src", "action", "poster"];
 
 pub(super) struct FieldExtraction<'a> {
-    base: &'a WebAddress,
+    base: Option<&'a WebAddress>,
     left_chars: usize,
     found: BTreeMap<String, Findings>,
 }
@@ -45,14 +47,15 @@ impl<'a> FieldExtraction<'a> {
     pub(super) fn of(
         scope: FieldScope<'_>,
         rules: &FieldRules,
-        base: &'a WebAddress,
+        base: Option<&'a WebAddress>,
+        path: &str,
     ) -> (Value, Vec<SelectionNote>) {
         let mut extraction = Self {
             base,
             left_chars: MAX_TOTAL_CHARS,
             found: BTreeMap::new(),
         };
-        let value = extraction.object(scope, rules, "select.fields");
+        let value = extraction.object(scope, rules, path);
         (value, extraction.notes())
     }
 
@@ -172,6 +175,32 @@ impl<'a> FieldExtraction<'a> {
         rule: &FieldRule,
         path: &str,
     ) -> Value {
+        if let Some(excluded) = rule.exclude().and_then(|text| Selector::parse(text).ok()) {
+            let excluded: HashSet<NodeId> = element
+                .select(&excluded)
+                .map(|element| element.id())
+                .collect();
+            if !excluded.is_empty() {
+                let (copy, id) = copied_without(element, &excluded);
+                return copy
+                    .tree
+                    .get(id)
+                    .and_then(ElementRef::wrap)
+                    .map_or(Value::Null, |pruned| {
+                        self.content_value(pruned, attribute, rule, path)
+                    });
+            }
+        }
+        self.content_value(element, attribute, rule, path)
+    }
+
+    fn content_value(
+        &mut self,
+        element: ElementRef<'_>,
+        attribute: Option<&str>,
+        rule: &FieldRule,
+        path: &str,
+    ) -> Value {
         if let FieldValue::Object(rules) = rule.value() {
             self.findings(path).has_value = true;
             self.left_chars = self.left_chars.saturating_sub(1);
@@ -215,8 +244,8 @@ impl<'a> FieldExtraction<'a> {
             return value.to_owned();
         }
         self.base
-            .join(value)
-            .map_or_else(|_| value.to_owned(), |address| address.as_str().to_owned())
+            .and_then(|base| base.join(value).ok())
+            .map_or_else(|| value.to_owned(), |address| address.as_str().to_owned())
     }
 
     fn bounded(&mut self, text: String, path: &str) -> String {
@@ -256,6 +285,35 @@ impl<'a> FieldExtraction<'a> {
             })
             .collect()
     }
+}
+
+fn copied_without(element: ElementRef<'_>, excluded: &HashSet<NodeId>) -> (Html, NodeId) {
+    let mut copy = Html::new_fragment();
+    let mut place = copy.tree.root().id();
+    let mut above: Vec<_> = element.ancestors().collect();
+    above.pop();
+    for node in above.into_iter().rev().chain([*element]) {
+        if let Some(mut parent) = copy.tree.get_mut(place) {
+            place = parent.append(node.value().clone()).id();
+        }
+    }
+    let mut copied_by_original = HashMap::from([(element.id(), place)]);
+    for edge in element.traverse().skip(1) {
+        let Edge::Open(node) = edge else {
+            continue;
+        };
+        if excluded.contains(&node.id()) {
+            continue;
+        }
+        let parent = node
+            .parent()
+            .and_then(|parent| copied_by_original.get(&parent.id()).copied());
+        if let Some(mut parent) = parent.and_then(|parent| copy.tree.get_mut(parent)) {
+            let copied = parent.append(node.value().clone()).id();
+            copied_by_original.insert(node.id(), copied);
+        }
+    }
+    (copy, place)
 }
 
 pub(super) fn check_path(path: &str) -> Result<(), &'static str> {

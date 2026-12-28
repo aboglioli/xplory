@@ -5,9 +5,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use tokio::task::yield_now;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{AccessibleNode, PageAction};
+use crate::browsing::contract::{AccessibleNode, NetworkFilter, PageAction};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
     Landing, PageExchange, PageOptions,
@@ -33,6 +34,7 @@ struct MemoryBrowserPage {
     script_by_address: HashMap<String, MemoryPageScript>,
     journal: Arc<Mutex<Vec<String>>>,
     open_pages: Arc<Mutex<usize>>,
+    network: Option<NetworkFilter>,
     state: Mutex<MemoryPageState>,
 }
 
@@ -133,6 +135,7 @@ impl BrowserEngine for MemoryBrowserEngine {
                 .clone(),
             journal: Arc::clone(&self.journal),
             open_pages: Arc::clone(&self.open_pages),
+            network: options.network.clone(),
             state: Mutex::new(MemoryPageState {
                 cookies: options.cookies.clone(),
                 ..MemoryPageState::default()
@@ -144,6 +147,7 @@ impl BrowserEngine for MemoryBrowserEngine {
 #[async_trait]
 impl BrowserPage for MemoryBrowserPage {
     async fn goto(&self, address: &WebAddress) -> BrowseResult<Landing> {
+        yield_now().await;
         self.note(format!("goto {address}"));
         let Some(script) = self.script_by_address.get(address.as_str()) else {
             return Err(BrowseFailure::new(
@@ -185,6 +189,7 @@ impl BrowserPage for MemoryBrowserPage {
     }
 
     async fn evaluate(&self, script: &str, argument: &Value) -> BrowseResult<Value> {
+        yield_now().await;
         self.note(format!(
             "evaluate {}",
             script.chars().take(24).collect::<String>()
@@ -199,6 +204,7 @@ impl BrowserPage for MemoryBrowserPage {
     }
 
     async fn perform(&self, action: &PageAction) -> BrowseResult<()> {
+        yield_now().await;
         self.note(format!(
             "perform {}",
             serde_json::to_string(action).unwrap_or_default()
@@ -239,6 +245,11 @@ impl BrowserPage for MemoryBrowserPage {
         state
             .address
             .iter()
+            .filter(|address| {
+                self.network
+                    .as_ref()
+                    .is_some_and(|filter| filter.admits(address.as_str()))
+            })
             .map(|address| PageExchange {
                 address: address.as_str().to_owned(),
                 method: "GET".to_owned(),

@@ -22,18 +22,7 @@ interface Xplory {
   log(...values: unknown[]): void;
 }
 
-type Part =
-  | 'metadata' | 'text' | 'markdown' | 'html' | 'links' | 'data' | 'assets'
-  | 'http' | 'screenshot' | 'network' | 'accessibility' | 'file';
-
 interface ReadOptions {
-  /**
-   * Besides what an option already names: `select.fields`, `select.query`, `page.capture`, `page.full_page` and
-   * `page.inline_screenshot`. Without it only those come back; without any of them, `metadata` and `markdown`.
-   */
-  want?: Part[];
-  /** `auto` uses the cheapest way that can do everything asked. A way that cannot is refused, never ignored. */
-  via?: 'auto' | 'partial' | 'fetch' | 'browser' | `program:${string}`;
   /** How the site is asked. Works on every way. Headers and cookies go only to the origin asked for; `accept`,
    * `accept-language` and `user-agent` also follow a redirect or a request of the page to another one. */
   request?: {
@@ -43,53 +32,72 @@ interface ReadOptions {
     /** A proxy of the server, by name. */
     proxy?: string;
   };
-  /** A live page. Any option of it means the read uses the browser. */
+  /** A live page. Any option of it but `render: false` means the read uses the browser. */
   page?: {
+    /** `true` always uses a browser, `false` never does. Without it, only when the page needs one. */
+    render?: boolean;
     wait_for?: string;
     actions?: Action[];
     viewport?: { width: number; height: number };
     profile?: string;
-    /** Return a screenshot of the whole page. */
-    full_page?: boolean;
-    /** Return the screenshot as `content.screenshot.base64`. */
-    inline_screenshot?: boolean;
     /** Kinds of resources the page does not load. */
     block?: ('image' | 'font' | 'media' | 'stylesheet')[];
-    /** Parts of addresses; matching responses come back with their body in `content.captured`. */
-    capture?: string[];
     /** Read same-site frames in the place of their `iframe`. */
     include_frames?: boolean;
   };
-  /** Which content to keep. Works over http and the browser alike. */
+  /** The part of the page to work on. It applies to every part taken from the markup, but not to `metadata` and `data`. */
+  scope?: { include?: string; exclude?: string };
+  /** What to return; `content` has the same keys. Without it, `metadata` and `markdown`. */
   select?: {
-    /** Work only on what matches. Applies to every part but `metadata` and `data`. */
-    include?: string;
-    exclude?: string;
-    /** Keep the article, for `text`, `markdown` and `matches`. */
-    main_content?: boolean;
-    /** Free text; adds `matches`. */
-    query?: string;
+    metadata?: true;
+    markdown?: true | TextOptions;
+    text?: true | TextOptions;
+    html?: true | { max_chars?: number; offset?: number };
     /** The values to take, by name; `content.fields` has the same shape. */
     fields?: Record<string, Field>;
-    max_chars?: number;
-    /** Characters of `text`, `markdown` and `html` to skip: send the `next_offset` of the answer before to read on. */
-    offset?: number;
+    /** The passages where the words of a query appear most: a list for one query, a list under each name for several. */
+    matches?: {
+      query: string | Record<string, string>;
+      main_content?: boolean;
+      /** At most 5, for each query. */
+      limit?: number;
+      /** At most 600, for each passage. */
+      max_chars?: number;
+    };
+    links?: true;
+    data?: true;
+    assets?: true;
+    http?: true;
+    file?: true;
+    screenshot?: true | { full_page?: boolean; inline?: boolean };
+    /** `body` needs `url_contains`: `true` for the text of each answer, `fields` for values of its JSON, by JSONPath. */
+    network?: true | { url_contains?: string[]; body?: true | { fields: Record<string, Field> } };
+    accessibility?: true;
   };
   limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number; timeout_ms?: number };
+}
+
+interface TextOptions {
+  /** Keep the article, without menus and sidebars. */
+  main_content?: boolean;
+  max_chars?: number;
+  /** Characters to skip: send the `next_offset` of the note before to read on. */
+  offset?: number;
 }
 
 /**
  * Written in the shape the value comes back in: `'h1'` is a text, `'a@href'` an attribute, `['.tag']` a list of every
  * match, `{ selector, fields }` an object. Inside `fields`, `':scope'` is the element itself and `'@class'` one of its attributes.
- * With `optional: true` a field that is not there is no reason to try a browser, and leaves no note.
+ * `exclude` leaves out of the element what it matches. With `optional: true` a field that is not there is no reason to try a browser, and leaves no note.
  * A place that starts with `$` is a JSONPath: `'$..price'` looks in the `data` of a page, in the whole document when the address
  * answers JSON, and inside `fields` in the value found or in the JSON written in the element.
  */
 type Field =
   | string
   | [Field]
-  | { selector: string; fields: Record<string, Field>; optional?: boolean }
-  | { selector: string; as: 'number' | 'html' | 'markdown'; optional?: boolean }
+  | { selector: string; fields: Record<string, Field>; exclude?: string; optional?: boolean }
+  | { selector: string; as: 'number' | 'html' | 'markdown'; exclude?: string; optional?: boolean }
+  | { selector: string; exclude: string; optional?: boolean }
   | { selector: string; optional: true };
 
 /** `iframe#pay >> button` reaches inside a frame of the same site. */
@@ -128,7 +136,8 @@ interface Exchange {
   status?: number;
   resource_kind: string;
   content_type?: string;
-  body?: string;
+  /** The text of the answer, or the values `body.fields` took from it. */
+  body?: unknown;
   truncated?: boolean;
 }
 
@@ -150,19 +159,25 @@ interface Content {
     headers: { name: string; value: string }[];
     redirects: number; elapsed_ms: number; truncated: boolean;
   };
-  matches?: string[];
+  matches?: string[] | Record<string, string[]>;
   fields?: Record<string, unknown>;
-  /** `base64` is present only when the read asked for `page.inline_screenshot`. */
+  /** `base64` is present only when the read asked for `select.screenshot.inline`. */
   screenshot?: { media_type: string; bytes: number; url?: string; base64?: string };
   /** The bytes the site sent, kept on the server at `url`. */
   file?: { name: string; media_type: string; bytes: number; url: string };
   network?: Exchange[];
-  captured?: Exchange[];
   accessibility?: { role: string; name?: string; value?: string }[];
-  /** Parts that are not whole. While one has a `next_offset`, there is more of it. */
-  truncated?: { part: Part; total_chars: number; offset: number; returned_chars: number; next_offset?: number }[];
-  /** What an option of `select` could not do, such as a selector that matched nothing. */
-  notes?: { option: string; code: 'no_match' | 'not_a_number' | 'no_article' | 'cut' | 'not_markup' | 'page_cut' }[];
+}
+
+/** Something an option asked for that came back incomplete. A text that was cut says how much of it came back. */
+interface Note {
+  option: string;
+  code: 'no_match' | 'not_a_number' | 'no_article' | 'cut' | 'page_cut' | 'not_markup' | 'not_json' | 'unavailable';
+  total_chars?: number;
+  offset?: number;
+  returned_chars?: number;
+  /** While it is there, there is more of the text. */
+  next_offset?: number;
 }
 
 interface Read {
@@ -183,6 +198,7 @@ interface Read {
   /** Present when `ok` is false. */
   failure?: Failure;
   content?: Content;
+  notes?: Note[];
   trace: { step: string; outcome: string; detail: string; cost: number; elapsed_ms: number }[];
 }
 

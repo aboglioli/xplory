@@ -44,13 +44,16 @@ impl ChangeNotifier for NtfyChangeNotifier {
             NoticeKind::ConditionMet => "bell",
             NoticeKind::CannotBeRead => "warning",
         };
-        let mut request = self.client.post(&self.settings.server).json(&json!({
+        let mut message = json!({
             "topic": self.settings.topic,
             "title": notice.title(),
             "message": notice.text(),
-            "click": notice.address,
             "tags": [tag],
-        }));
+        });
+        if let Some(address) = &notice.address {
+            message["click"] = json!(address);
+        }
+        let mut request = self.client.post(&self.settings.server).json(&message);
         if let Some(token) = &self.settings.token {
             request = request.bearer_auth(token);
         }

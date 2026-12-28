@@ -11,7 +11,7 @@ use crate::reading::contract::{
 
 use super::body_store::BodyDigest;
 use super::read_failure::ReadFailure;
-use super::read_plan::{ReadStep, ReadVia, ReadWay};
+use super::read_plan::{ReadStep, ReadWay};
 use super::requested_parts::RequestedParts;
 
 #[async_trait]
@@ -85,7 +85,6 @@ pub struct ReadIntent {
     pub key_id: KeyId,
     pub address: WebAddress,
     pub parts: RequestedParts,
-    pub via: ReadVia,
     pub request_hash: Option<RequestHash>,
 }
 
@@ -185,7 +184,6 @@ impl ReadRecord {
                 address: intent.address.as_str().to_owned(),
                 final_address: content.final_address.as_str().to_owned(),
                 parts: part_names(&intent.parts),
-                via: intent.via.to_string(),
                 step: way.to_string(),
                 status: content.status,
                 content_digest: content.digest.as_str().to_owned(),
@@ -227,7 +225,6 @@ impl ReadRecord {
                 key_id: intent.key_id,
                 address: intent.address.as_str().to_owned(),
                 parts: part_names(&intent.parts),
-                via: intent.via.to_string(),
                 failure_code: failure.code().as_str().to_owned(),
                 failure_detail: failure.detail().to_owned(),
                 cost: effort.cost.units(),
@@ -275,7 +272,6 @@ impl ReadRecord {
                 address: intent.address.as_str().to_owned(),
                 final_address: content.final_address.as_str().to_owned(),
                 parts: part_names(&intent.parts),
-                via: intent.via.to_string(),
                 source_read_id: source.id,
                 status: content.status,
                 content_digest: content.digest.as_str().to_owned(),
@@ -391,7 +387,6 @@ mod tests {
             key_id: KeyId::new(Uuid::from_u128(9)),
             address: WebAddress::new("https://example.com/a").unwrap(),
             parts: RequestedParts::new([Part::Metadata, Part::Markdown]).unwrap(),
-            via: ReadVia::Auto,
             request_hash: request_hash.map(|hash| RequestHash::new(hash).unwrap()),
         }
     }

@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{AccessibleNode, BlockedResource, PageAction, Viewport};
+use crate::browsing::contract::{
+    AccessibleNode, BlockedResource, NetworkFilter, PageAction, Viewport,
+};
 
 use super::scoped_headers::ScopedHeaders;
 
@@ -57,18 +59,9 @@ pub struct PageOptions {
     pub headers: ScopedHeaders,
     pub cookies: Vec<BrowserCookie>,
     pub blocked: Vec<BlockedResource>,
-    pub captures: Vec<String>,
+    pub network: Option<NetworkFilter>,
     pub should_include_frames: bool,
     pub proxy: Option<String>,
-    pub should_record_exchanges: bool,
-}
-
-impl PageOptions {
-    pub fn captures(&self, address: &str) -> bool {
-        self.captures
-            .iter()
-            .any(|part| address.contains(part.as_str()))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

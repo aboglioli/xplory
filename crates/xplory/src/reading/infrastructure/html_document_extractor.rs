@@ -14,10 +14,10 @@ use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{
-    ContentSelection, DocumentExtractor, DocumentKind, ExtractedParts, ExtractionRequest,
-    FailureCode, FieldPlace, FieldRules, FieldValue, LinkKind, MetadataSource, PageDocument,
-    PageLink, PageMetadata, PageResource, PageSignals, PageTrail, Part, ReadFailure, ResourceKind,
-    SelectionGap, SelectionNote, Sourced, StructuredData,
+    DataPicker, DocumentExtractor, DocumentKind, ExtractedParts, ExtractionRequest, FailureCode,
+    FieldPlace, FieldRules, FieldValue, FoundPassages, LinkKind, MetadataSource, PageDocument,
+    PageLink, PageMetadata, PageResource, PageScope, PageSignals, PageTrail, Part, Picked,
+    ReadFailure, ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
 };
 
 use super::field_extraction::{FieldExtraction, FieldScope, check_path};
@@ -63,11 +63,10 @@ const IMAGE_KEYS: [(&str, MetadataSource); 4] = [
     ("twitter:image", MetadataSource::Twitter),
     ("twitter:image:src", MetadataSource::Twitter),
 ];
+const READABLE_PARTS: [Part; 3] = [Part::Text, Part::Markdown, Part::Matches];
 const MAX_LINKS: usize = 5000;
 const MAX_LINKED_DATA_BLOCKS: usize = 100;
 const MAX_LINK_TEXT: usize = 200;
-const MAX_EXCERPTS: usize = 5;
-const MAX_EXCERPT_LENGTH: usize = 600;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct HtmlDocumentExtractor;
@@ -81,10 +80,10 @@ struct HeadValues {
 #[async_trait]
 impl DocumentExtractor for HtmlDocumentExtractor {
     fn check(&self, request: &ExtractionRequest) -> Result<()> {
-        let selection = &request.selection;
+        let scope = &request.scope;
         for (option, selector) in [
-            ("select.include", &selection.include),
-            ("select.exclude", &selection.exclude),
+            ("scope.include", &scope.include),
+            ("scope.exclude", &scope.exclude),
         ] {
             if let Some(selector) = selector {
                 check_selector(option, selector)?;
@@ -115,6 +114,45 @@ impl DocumentExtractor for HtmlDocumentExtractor {
                 )
             })?
     }
+}
+
+#[async_trait]
+impl DataPicker for HtmlDocumentExtractor {
+    fn check_rules(&self, option: &str, rules: &FieldRules) -> Result<()> {
+        if rules.reads_elements() {
+            return Err(DomainError::validation(
+                option,
+                "takes only paths that start with $: the body is JSON, not markup",
+            ));
+        }
+        check_fields(option, rules)
+    }
+
+    async fn pick(&self, documents: Vec<String>, rules: &FieldRules, option: &str) -> Vec<Picked> {
+        let count = documents.len();
+        let rules = rules.clone();
+        let option = option.to_owned();
+        spawn_blocking(move || {
+            documents
+                .iter()
+                .map(|document| picked(document, &rules, &option))
+                .collect()
+        })
+        .await
+        .unwrap_or_else(|_| vec![Picked::NotData; count])
+    }
+}
+
+fn picked(document: &str, rules: &FieldRules, option: &str) -> Picked {
+    let Ok(data) = serde_json::from_str::<Value>(document) else {
+        return Picked::NotData;
+    };
+    let scope = FieldScope {
+        element: None,
+        data: Some(&data),
+    };
+    let (values, notes) = FieldExtraction::of(scope, rules, None, option);
+    Picked::Values(values, notes)
 }
 
 struct Selected {
@@ -153,7 +191,7 @@ fn extract_parts(
         .as_ref()
         .map(|trail| followed(trail, &page, &base, &document.address))
         .transpose()?;
-    let selected = selected(page, document, &request.selection)?;
+    let selected = selected(page, document, &request.scope)?;
     parts.notes = selected.notes;
     if wants(Part::Links) {
         parts.links = Some(links(&selected.html, &base, &document.address));
@@ -168,44 +206,48 @@ fn extract_parts(
             element: Some(selected.html.root_element()),
             data: data.as_ref(),
         };
-        let (fields, notes) = FieldExtraction::of(scope, rules, &base);
+        let (fields, notes) = FieldExtraction::of(scope, rules, Some(&base), "select.fields");
         parts.fields = Some(fields);
         parts.notes.extend(notes);
     }
-    if wants(Part::Text) || wants(Part::Markdown) || wants(Part::Matches) {
-        let whole = if request.selection.is_whole_page() {
+    if READABLE_PARTS.into_iter().any(wants) {
+        let whole = if request.scope.is_whole_page() {
             document.content.clone()
         } else {
             selected.html.html()
         };
-        let article = request
-            .selection
-            .should_keep_main_content_only
-            .then(|| main_content(&whole, &document.address));
-        if article == Some(None) {
+        let reads_the_article = |part: Part| wants(part) && request.article_parts.contains(&part);
+        let article = READABLE_PARTS
+            .into_iter()
+            .any(reads_the_article)
+            .then(|| main_content(&whole, &document.address))
+            .flatten();
+        if article.is_none() {
             parts
                 .notes
-                .push(note("select.main_content", SelectionGap::NoArticle));
+                .extend(article_notes(request, SelectionGap::NoArticle));
         }
-        let article = article.flatten();
-        let text = match &article {
-            Some(article) => visible_text(Html::parse_document(article).root_element()),
-            None => visible_text(selected.html.root_element()),
+        let article_for = |part| article.as_deref().filter(|_| reads_the_article(part));
+        let article_text = article
+            .as_deref()
+            .map(|article| visible_text(Html::parse_document(article).root_element()));
+        let page_text = visible_text(selected.html.root_element());
+        let text_for = |part| {
+            article_text
+                .as_ref()
+                .filter(|_| reads_the_article(part))
+                .unwrap_or(&page_text)
         };
         if wants(Part::Markdown) {
-            parts.markdown = Some(markdown(article.as_deref().unwrap_or(&whole)));
+            parts.markdown = Some(markdown(article_for(Part::Markdown).unwrap_or(&whole)));
         }
-        if wants(Part::Matches) {
-            let matches = matching_passages(&text, request.query.as_deref());
-            if matches.is_empty() {
-                parts
-                    .notes
-                    .push(note("select.query", SelectionGap::NoMatch));
-            }
-            parts.matches = Some(matches);
+        if let Some(passages) = &request.passages {
+            let found = passages.find_in(text_for(Part::Matches));
+            parts.notes.extend(unanswered(&found));
+            parts.matches = Some(found);
         }
         if wants(Part::Text) {
-            parts.text = Some(text);
+            parts.text = Some(text_for(Part::Text).clone());
         }
     }
     if wants(Part::Html) {
@@ -217,19 +259,18 @@ fn extract_parts(
 fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> ExtractedParts {
     let text = clean_text(&document.content);
     let wants = |part| request.parts.contains(part);
-    let matches = wants(Part::Matches).then(|| matching_passages(&text, request.query.as_deref()));
-    let selection = &request.selection;
+    let matches = request
+        .passages
+        .as_ref()
+        .map(|passages| passages.find_in(&text));
     let mut notes: Vec<SelectionNote> = [
-        ("select.include", selection.include.is_some()),
-        ("select.exclude", selection.exclude.is_some()),
-        (
-            "select.main_content",
-            selection.should_keep_main_content_only,
-        ),
+        ("scope.include", request.scope.include.is_some()),
+        ("scope.exclude", request.scope.exclude.is_some()),
     ]
     .into_iter()
     .filter(|(_, is_given)| *is_given)
-    .map(|(option, _)| note(option, SelectionGap::NotMarkup))
+    .map(|(option, _)| SelectionNote::new(option, SelectionGap::NotMarkup))
+    .chain(article_notes(request, SelectionGap::NotMarkup))
     .collect();
     let fields = request.fields.as_ref().map(|rules| {
         let data: Option<Value> = serde_json::from_str(&document.content).ok();
@@ -237,13 +278,12 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
             element: None,
             data: data.as_ref(),
         };
-        let (fields, gaps) = FieldExtraction::of(scope, rules, &document.address);
+        let (fields, gaps) =
+            FieldExtraction::of(scope, rules, Some(&document.address), "select.fields");
         notes.extend(gaps);
         fields
     });
-    if matches.as_ref().is_some_and(Vec::is_empty) {
-        notes.push(note("select.query", SelectionGap::NoMatch));
-    }
+    notes.extend(matches.iter().flat_map(unanswered));
     ExtractedParts {
         fields,
         trail: request.trail.as_ref().map(|_| Vec::new()),
@@ -264,11 +304,22 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
     }
 }
 
-fn note(option: &str, gap: SelectionGap) -> SelectionNote {
-    SelectionNote {
-        option: option.to_owned(),
-        gap,
-    }
+fn article_notes(
+    request: &ExtractionRequest,
+    gap: SelectionGap,
+) -> impl Iterator<Item = SelectionNote> + '_ {
+    request
+        .article_parts
+        .iter()
+        .map(move |part| SelectionNote::new(format!("select.{}.main_content", part.as_str()), gap))
+}
+
+fn unanswered(found: &FoundPassages) -> Vec<SelectionNote> {
+    found
+        .unanswered()
+        .into_iter()
+        .map(|query| SelectionNote::new(format!("select.matches.{query}"), SelectionGap::NoMatch))
+        .collect()
 }
 
 fn check_selector(option: &str, selector: &str) -> Result<()> {
@@ -288,6 +339,9 @@ fn check_fields(path: &str, rules: &FieldRules) -> Result<()> {
             FieldPlace::Element { selector: None, .. } => {}
             FieldPlace::Data(place) => check_path(place)
                 .map_err(|reason| DomainError::validation(&path, format!("{reason}: {place}")))?,
+        }
+        if let Some(exclude) = rule.exclude() {
+            check_selector(&path, exclude)?;
         }
         match rule.value() {
             FieldValue::Object(rules) => check_fields(&path, rules),
@@ -638,20 +692,20 @@ fn resources(html: &Html, base: &WebAddress) -> Vec<PageResource> {
 fn selected(
     mut html: Html,
     document: &PageDocument,
-    selection: &ContentSelection,
+    scope: &PageScope,
 ) -> StdResult<Selected, ReadFailure> {
-    if selection.is_whole_page() {
+    if scope.is_whole_page() {
         return Ok(Selected {
             html,
             markup: document.content.clone(),
             notes: Vec::new(),
         });
     }
-    let excluded: Vec<NodeId> = match &selection.exclude {
+    let excluded: Vec<NodeId> = match &scope.exclude {
         Some(exclude) => html.select(&selector(exclude)?).map(|e| e.id()).collect(),
         None => Vec::new(),
     };
-    let included = match &selection.include {
+    let included = match &scope.include {
         Some(include) => Some(outermost(&html, &selector(include)?)),
         None => None,
     };
@@ -659,7 +713,7 @@ fn selected(
         return Ok(Selected {
             html: Html::parse_document(""),
             markup: String::new(),
-            notes: vec![note("select.include", SelectionGap::NoMatch)],
+            notes: vec![SelectionNote::new("scope.include", SelectionGap::NoMatch)],
         });
     }
     let beside = included
@@ -799,46 +853,11 @@ pub(super) fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn matching_passages(text: &str, query: Option<&str>) -> Vec<String> {
-    let passages: Vec<&str> = text.lines().collect();
-    let words: Vec<String> = query
-        .unwrap_or_default()
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    let is_telling = |word: &String| word.chars().count() > 2;
-    let has_telling_words = words.iter().any(is_telling);
-    let terms: Vec<String> = words
-        .into_iter()
-        .filter(|word| !has_telling_words || is_telling(word))
-        .collect();
-    let truncated = |passage: &str| passage.chars().take(MAX_EXCERPT_LENGTH).collect::<String>();
-    let mut scored: Vec<(usize, usize, &str)> = passages
-        .iter()
-        .enumerate()
-        .map(|(position, passage)| {
-            let lowered = passage.to_lowercase();
-            let score = terms
-                .iter()
-                .map(|term| lowered.matches(term.as_str()).count())
-                .sum();
-            (score, position, *passage)
-        })
-        .filter(|(score, _, _)| *score > 0)
-        .collect();
-    scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
-    scored.truncate(MAX_EXCERPTS);
-    scored.sort_by_key(|(_, position, _)| *position);
-    scored
-        .into_iter()
-        .map(|(_, _, passage)| truncated(passage))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::reading::domain::{FieldRule, RequestedParts};
+    use crate::reading::domain::{
+        FieldRule, PassageQueries, PassageQuery, PassageSearch, RequestedParts,
+    };
 
     use super::*;
 
@@ -891,7 +910,7 @@ mod tests {
     async fn extract(
         content: &str,
         parts: &[Part],
-        selection: ContentSelection,
+        scope: PageScope,
         query: Option<&str>,
     ) -> ExtractedParts {
         HtmlDocumentExtractor
@@ -899,8 +918,12 @@ mod tests {
                 &document(content),
                 &ExtractionRequest {
                     parts: RequestedParts::new(parts.iter().copied()).unwrap(),
-                    selection,
-                    query: query.map(str::to_owned),
+                    scope,
+                    article_parts: Vec::new(),
+                    passages: query.map(|text| {
+                        let query = PassageQueries::One(PassageQuery::new(text).unwrap());
+                        PassageSearch::new(query, None, None).unwrap()
+                    }),
                     fields: None,
                     trail: None,
                 },
@@ -911,7 +934,7 @@ mod tests {
 
     #[tokio::test]
     async fn open_graph_wins_over_twitter_and_html_for_the_title() {
-        let parts = extract(PAGE, &[Part::Metadata], ContentSelection::default(), None).await;
+        let parts = extract(PAGE, &[Part::Metadata], PageScope::default(), None).await;
         let metadata = parts.metadata.unwrap();
         let title = metadata.title.unwrap();
         assert_eq!(title.value, "Auriculares Nova X");
@@ -938,7 +961,7 @@ mod tests {
         let parts = extract(
             PAGE,
             &[Part::Metadata, Part::Assets],
-            ContentSelection::default(),
+            PageScope::default(),
             None,
         )
         .await;
@@ -967,7 +990,7 @@ mod tests {
     #[tokio::test]
     async fn the_html_title_and_the_default_icon_are_the_fallbacks() {
         let page = "<html><head><title> Plain   title </title></head><body></body></html>";
-        let metadata = extract(page, &[Part::Metadata], ContentSelection::default(), None)
+        let metadata = extract(page, &[Part::Metadata], PageScope::default(), None)
             .await
             .metadata
             .unwrap();
@@ -983,7 +1006,7 @@ mod tests {
 
     #[tokio::test]
     async fn text_leaves_out_scripts_styles_and_the_head() {
-        let text = extract(PAGE, &[Part::Text], ContentSelection::default(), None)
+        let text = extract(PAGE, &[Part::Text], PageScope::default(), None)
             .await
             .text
             .unwrap();
@@ -1000,10 +1023,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_selection_keeps_the_included_part_and_drops_the_excluded_one() {
-        let selection = ContentSelection {
+        let selection = PageScope {
             include: Some("main".to_owned()),
             exclude: Some(".ad, a".to_owned()),
-            should_keep_main_content_only: false,
         };
         let parts = extract(PAGE, &[Part::Text, Part::Markdown], selection, None).await;
         let text = parts.text.unwrap();
@@ -1019,14 +1041,15 @@ mod tests {
     async fn select(
         content: &str,
         parts: &[Part],
-        selection: ContentSelection,
+        scope: PageScope,
         fields: Option<FieldRules>,
         trail: Option<PageTrail>,
     ) -> ExtractedParts {
         let request = ExtractionRequest {
             parts: RequestedParts::new(parts.iter().copied()).unwrap(),
-            selection,
-            query: None,
+            scope,
+            article_parts: Vec::new(),
+            passages: None,
             fields,
             trail,
         };
@@ -1037,11 +1060,10 @@ mod tests {
             .unwrap()
     }
 
-    fn within(include: Option<&str>, exclude: Option<&str>) -> ContentSelection {
-        ContentSelection {
+    fn within(include: Option<&str>, exclude: Option<&str>) -> PageScope {
+        PageScope {
             include: include.map(str::to_owned),
             exclude: exclude.map(str::to_owned),
-            should_keep_main_content_only: false,
         }
     }
 
@@ -1109,7 +1131,7 @@ mod tests {
         let parts = select(
             CATALOG,
             &[Part::Fields],
-            ContentSelection::default(),
+            PageScope::default(),
             Some(fields),
             None,
         )
@@ -1138,6 +1160,53 @@ mod tests {
                 ("select.fields.offers.price", SelectionGap::NotANumber),
                 ("select.fields.untitled", SelectionGap::NoMatch),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_element_can_leave_out_what_does_not_belong_to_its_value() {
+        let offer = rules([("store", one("a")), ("state", one("i"))]);
+        let fields = rules([
+            ("words", one(".offers li").without("b, i").unwrap()),
+            (
+                "markup",
+                a(FieldValue::Html, ".offers li").without("i").unwrap(),
+            ),
+            (
+                "offers",
+                a(FieldValue::Object(offer), ".offers li")
+                    .without("i")
+                    .unwrap()
+                    .every_match()
+                    .unwrap(),
+            ),
+            ("same", one("h1").without(".nothing").unwrap()),
+            ("outer", one("li:has(i)").without("ul li i").unwrap()),
+        ]);
+        let parts = select(
+            CATALOG,
+            &[Part::Fields],
+            PageScope::default(),
+            Some(fields),
+            None,
+        )
+        .await;
+        assert_eq!(
+            parts.fields.clone().unwrap(),
+            json!({
+                "words": "Store A",
+                "markup": "<li class=\"offer\"><a href=\"a?x=1\">Store A</a><b>90</b></li>",
+                "offers": [
+                    { "store": "Store A", "state": null },
+                    { "store": "Store B", "state": null }
+                ],
+                "same": "Nova X",
+                "outer": "Store A90",
+            })
+        );
+        assert_eq!(
+            gaps(&parts),
+            [("select.fields.offers.state", SelectionGap::NoMatch)]
         );
     }
 
@@ -1188,7 +1257,7 @@ mod tests {
         let parts = select(
             PRODUCT,
             &[Part::Fields],
-            ContentSelection::default(),
+            PageScope::default(),
             Some(fields),
             None,
         )
@@ -1229,8 +1298,9 @@ mod tests {
         let check = |place: &str| {
             HtmlDocumentExtractor.check(&ExtractionRequest {
                 parts: RequestedParts::only(Part::Fields),
-                selection: ContentSelection::default(),
-                query: None,
+                scope: PageScope::default(),
+                article_parts: Vec::new(),
+                passages: None,
                 fields: Some(rules([("value", one(place))])),
                 trail: None,
             })
@@ -1256,7 +1326,7 @@ mod tests {
         let parts = select(
             &page,
             &[Part::Fields],
-            ContentSelection::default(),
+            PageScope::default(),
             Some(rules([("twice", one("$..*..*")), ("once", one("$..zero"))])),
             None,
         )
@@ -1274,8 +1344,9 @@ mod tests {
     async fn a_json_document_answers_paths_and_says_selectors_have_nothing_to_select() {
         let request = ExtractionRequest {
             parts: RequestedParts::only(Part::Fields),
-            selection: within(Some("main"), None),
-            query: None,
+            scope: within(Some("main"), None),
+            article_parts: Vec::new(),
+            passages: None,
             fields: Some(rules([
                 ("ids", every("$.items[*].id")),
                 ("total", one("$.total")),
@@ -1300,7 +1371,7 @@ mod tests {
         assert_eq!(
             gaps(&parts),
             [
-                ("select.include", SelectionGap::NotMarkup),
+                ("scope.include", SelectionGap::NotMarkup),
                 ("select.fields.rows", SelectionGap::NotMarkup),
                 ("select.fields.title", SelectionGap::NotMarkup),
             ]
@@ -1385,7 +1456,7 @@ mod tests {
         assert_eq!(nowhere.text.as_deref(), Some(""));
         assert_eq!(nowhere.html.as_deref(), Some(""));
         assert!(nowhere.links.as_ref().unwrap().is_empty());
-        assert_eq!(gaps(&nowhere), [("select.include", SelectionGap::NoMatch)]);
+        assert_eq!(gaps(&nowhere), [("scope.include", SelectionGap::NoMatch)]);
         let nothing_left = select(
             CATALOG,
             &[Part::Text, Part::Html],
@@ -1417,31 +1488,35 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_without_an_article_is_kept_whole_and_says_so() {
-        let selection = || ContentSelection {
-            should_keep_main_content_only: true,
-            ..ContentSelection::default()
+        let read = async |page: &str| {
+            let request = ExtractionRequest {
+                parts: RequestedParts::new([Part::Text, Part::Markdown]).unwrap(),
+                scope: PageScope::default(),
+                article_parts: vec![Part::Text],
+                passages: None,
+                fields: None,
+                trail: None,
+            };
+            HtmlDocumentExtractor
+                .extract(&document(page), &request)
+                .await
+                .unwrap()
         };
-        let bare = select(
-            "<html><body></body></html>",
-            &[Part::Text],
-            selection(),
-            None,
-            None,
-        )
-        .await;
+        let bare = read("<html><body></body></html>").await;
         assert_eq!(
             gaps(&bare),
-            [("select.main_content", SelectionGap::NoArticle)]
+            [("select.text.main_content", SelectionGap::NoArticle)]
         );
         let paragraph = "The reader keeps this long sentence, with commas, because it is prose. ";
         let page = format!(
             "<html><body><nav><a href=/a>Menu</a></nav><article><h1>Title</h1><p>{0}</p><p>{0}</p></article></body></html>",
             paragraph.repeat(10)
         );
-        let article = select(&page, &[Part::Text], selection(), None, None).await;
+        let article = read(&page).await;
         assert!(gaps(&article).is_empty());
         let text = article.text.unwrap();
         assert!(text.contains("long sentence") && !text.contains("Menu"));
+        assert!(article.markdown.unwrap().contains("Menu"));
     }
 
     #[tokio::test]
@@ -1455,7 +1530,7 @@ mod tests {
         let parts = select(
             &page,
             &[Part::Fields],
-            ContentSelection::default(),
+            PageScope::default(),
             Some(fields),
             None,
         )
@@ -1476,8 +1551,9 @@ mod tests {
     fn a_selector_that_is_not_css_is_refused_by_its_name() {
         let request = |include: &str, next: &str, inner: &str| ExtractionRequest {
             parts: RequestedParts::only(Part::Fields),
-            selection: within(Some(include), None),
-            query: None,
+            scope: within(Some(include), None),
+            article_parts: Vec::new(),
+            passages: None,
             fields: Some(rules([(
                 "items",
                 a(FieldValue::Object(rules([("name", one(inner))])), "li"),
@@ -1487,7 +1563,7 @@ mod tests {
         let check = |request| HtmlDocumentExtractor.check(&request);
         assert!(check(request("main", "a", "b")).is_ok());
         for (broken, option) in [
-            (request("main[", "a", "b"), "select.include"),
+            (request("main[", "a", "b"), "scope.include"),
             (request("main", "a[[", "b"), "follow.next"),
             (request("main", "a", "b[["), "select.fields.items.name"),
         ] {
@@ -1498,7 +1574,7 @@ mod tests {
 
     #[tokio::test]
     async fn links_are_absolute_classified_and_without_duplicates_or_other_schemes() {
-        let links = extract(PAGE, &[Part::Links], ContentSelection::default(), None)
+        let links = extract(PAGE, &[Part::Links], PageScope::default(), None)
             .await
             .links
             .unwrap();
@@ -1536,7 +1612,7 @@ mod tests {
 
     #[tokio::test]
     async fn linked_data_blocks_are_parsed_and_invalid_ones_skipped() {
-        let structured = extract(PAGE, &[Part::Data], ContentSelection::default(), None)
+        let structured = extract(PAGE, &[Part::Data], PageScope::default(), None)
             .await
             .data
             .unwrap();
@@ -1551,12 +1627,15 @@ mod tests {
         let matches = extract(
             PAGE,
             &[Part::Matches],
-            ContentSelection::default(),
+            PageScope::default(),
             Some("micrófono tienda"),
         )
         .await
         .matches
         .unwrap();
+        let FoundPassages::One(matches) = matches else {
+            panic!("{matches:?}");
+        };
         assert_eq!(matches.len(), 2);
         assert!(matches[0].contains("micrófono"));
         assert!(matches[1].contains("tienda"));
@@ -1566,14 +1645,9 @@ mod tests {
             ("xl", vec!["Size: XL"]),
             ("blue", vec![]),
         ] {
-            let parts = extract(
-                page,
-                &[Part::Matches],
-                ContentSelection::default(),
-                Some(query),
-            )
-            .await;
-            assert_eq!(parts.matches.as_ref().unwrap(), &found);
+            let parts = extract(page, &[Part::Matches], PageScope::default(), Some(query)).await;
+            let expected = found.iter().map(|text| (*text).to_owned()).collect();
+            assert_eq!(parts.matches, Some(FoundPassages::One(expected)));
             assert_eq!(gaps(&parts).is_empty(), !found.is_empty());
         }
     }
@@ -1581,14 +1655,14 @@ mod tests {
     #[tokio::test]
     async fn signals_count_scripts_and_notice_a_request_for_scripting() {
         let shell = "<html><body><div id=app></div><noscript>You need to enable JavaScript to run this app.</noscript><script src=a.js></script><script src=b.js></script></body></html>";
-        let signals = extract(shell, &[Part::Text], ContentSelection::default(), None)
+        let signals = extract(shell, &[Part::Text], PageScope::default(), None)
             .await
             .signals;
         assert_eq!(signals.script_count, 2);
         assert_eq!(signals.text_length, 0);
         assert!(signals.asks_for_scripting);
         assert!(signals.has_empty_container);
-        let full = extract(PAGE, &[Part::Text], ContentSelection::default(), None)
+        let full = extract(PAGE, &[Part::Text], PageScope::default(), None)
             .await
             .signals;
         assert!(!full.asks_for_scripting);
@@ -1602,7 +1676,7 @@ mod tests {
         let parts = extract(
             page,
             &[Part::Metadata, Part::Text],
-            ContentSelection::default(),
+            PageScope::default(),
             None,
         )
         .await;
@@ -1622,8 +1696,9 @@ mod tests {
                 &plain,
                 &ExtractionRequest {
                     parts: RequestedParts::new([Part::Text, Part::Data, Part::Links]).unwrap(),
-                    selection: ContentSelection::default(),
-                    query: None,
+                    scope: PageScope::default(),
+                    article_parts: Vec::new(),
+                    passages: None,
                     fields: None,
                     trail: None,
                 },

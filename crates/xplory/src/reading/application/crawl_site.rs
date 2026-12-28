@@ -10,9 +10,11 @@ use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{CrawlFrontier, CrawlScope, CrawlTarget, PageTrail, PathPattern};
 
+use super::asked::group;
 use super::read_dto::FailureDto;
-use super::read_page::{ReadPage, ReadPageCommand, ReadPageRequest};
+use super::read_page::ReadPage;
 use super::read_pages::{BatchReadDto, ReadDefaults};
+use super::read_request::ReadPageCommand;
 
 const PAGES_AT_ONCE: usize = 4;
 const DEFAULT_SECONDS: u64 = 120;
@@ -27,12 +29,12 @@ pub struct CrawlRequest {
     /// The page to start from.
     #[cfg_attr(feature = "openapi", schema(example = "https://example.com/docs/"))]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "group")]
     pub follow: FollowOptions,
-    /// What to ask of every page, as in a batch. Ask only for `links` to map a site.
-    #[serde(default)]
+    /// What to ask of every page, as in a batch. Ask only for `http` to map a site.
+    #[serde(default, deserialize_with = "group")]
     pub read: ReadDefaults,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "group")]
     pub limits: CrawlLimits,
 }
 
@@ -224,33 +226,23 @@ impl CrawlSite {
         options: &ReadDefaults,
         next: Option<&str>,
     ) -> Result<(BatchReadDto, WebAddress, Vec<WebAddress>)> {
-        let request = ReadPageRequest {
-            url: target.address.to_string(),
-            want: options.want.clone().unwrap_or_default(),
-            via: options.via.clone(),
-            request: options.request.clone().unwrap_or_default(),
-            page: options.page.clone(),
-            select: options.select.clone().unwrap_or_default(),
-            limits: options.limits.clone().unwrap_or_default(),
-        };
         let command = ReadPageCommand {
             home: Some(home.clone()),
             trail: Some(next.map_or(PageTrail::Links, |selector| {
                 PageTrail::Next(selector.to_owned())
             })),
-            ..request.into_command(caller.clone())
+            ..options
+                .request_for(target.address.to_string())
+                .into_command(caller.clone())
         };
-        let mut read = self.read_page.execute(command).await?;
+        let read = self.read_page.execute(command).await?;
         let landed_on = read
             .final_url
             .as_deref()
             .and_then(|url| WebAddress::new(url).ok())
             .unwrap_or_else(|| target.address.clone());
         let links = read
-            .content
-            .as_mut()
-            .and_then(|content| content.trail.take())
-            .unwrap_or_default()
+            .trail
             .iter()
             .filter_map(|url| WebAddress::new(url).ok())
             .collect();

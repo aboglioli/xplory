@@ -49,11 +49,13 @@ is the one place that chooses implementations and builds every context from sett
 - What a caller sends belongs to one origin, the home of the read (`OriginScope`): the address asked for, or the start of
   the crawl. `accept`, `accept-language` and `user-agent` are the only headers that leave it, in every adapter.
 - Caller headers in a browser page are written by request interception (`ScopedHeaders`), never by a page-wide extra-headers setting, which would send them to every third party.
-- A read request has four groups (`request`, `page`, `select`, `limits`) and `ReadStep` owns the table of what
-  each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan` is built from `ReadNeeds`: `auto`
-  keeps only the ways that meet every need, and a forced way that does not is a validation error naming the
-  group. An option is never dropped silently; a new option declares which ways honour it in that table, and
-  `GET /v1/capabilities` publishes it through `DescribeWays`.
+- A read request has five groups (`request`, `page`, `scope`, `select`, `limits`) and `ReadStep` owns the table of what
+  each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan` is built from `ReadNeeds` and a `RenderPolicy`
+  (`page.render`: absent, `true` or `false`) and keeps only the ways that meet every need; when none is left, the error names the option that
+  asked for what is missing. A new option declares which ways honour it in that table, and `GET /v1/capabilities` publishes it through
+  `DescribeWays`.
+- The keys of `select` are the keys of `content`. A part is `true` or an object with its options (`Asked`, `AskedWith`); `false`, `null` and an
+  object that sets nothing are refused, so there is one way to write each request. A new option goes inside the part it changes.
 - Retention removes expired reads and their stored content without recording events: it is housekeeping, not
   a change a consumer could act on. Rows go first, in batches. Bodies go in a sweep that keeps every body a read still
   names and every body stored or reused lately, so a crash or a failed removal leaves nothing that the next sweep misses.
@@ -98,12 +100,13 @@ is the one place that chooses implementations and builds every context from sett
   a value, or the JSON written in an element. A path may use `..` twice, and data too deep to search twice is `cut`.
 - An answer leaves out what is not known; `null` only appears inside `fields`, in what a script or page returned, and nowhere else.
 - An error names the exact option that was sent (`page.wait_for`, `read.via`, `steps[1].url`), never its group.
-- A session has one call: the whole request is checked, then its steps run, then the page is read.
-- A watch compares exactly one thing; a `read` that asks for more is refused, not narrowed.
-- An option that names a part asks for it: that part is not a value of `want`. Give a part one way to be asked for.
+- A session has one call: the whole request is checked, then its steps run, then the page is read, all under one lease of the session, so
+  two calls never mix.
+- A watch compares exactly one thing: one part of `read.select`, or what the program in `run` returns. It never answers the values of headers,
+  cookies and typed texts, nor the input of the program.
 - No option of a request is ignored in silence: one that cannot apply is a `422`, and a selection that found nothing is a
-  note in `content.notes`. `include` and `exclude` prune the page, so nested selectors still see its ancestors.
-- The links a crawl follows (`trail`) are taken from the whole page, whatever `select` keeps, and never leave the crawl.
+  note in `notes`, beside `content`. `scope` prunes the page, so nested selectors still see its ancestors.
+- The links a crawl follows (`trail`) are taken from the whole page, whatever `scope` and `select` keep, and never leave the crawl.
 - A crawl is not an aggregate: it is a use case over reads, and the history holds its pages, not the crawl.
 - A frame of another site cannot be read or driven: the browser isolates it in another process. The error says so.
 - A document that is not a page (PDF, JSON, text) never goes to the browser (`PageSignals::is_plain_text`).
@@ -114,7 +117,7 @@ is the one place that chooses implementations and builds every context from sett
 - The web interface is plain files in `crates/xplory-server/src/web`, embedded in the executable, with no build
   step and no dependency. It is a client of `/v1` like any other. Everything from a page is written as text, never
   as markup, and its content policy allows nothing from another origin.
-- A read through a program costs what its run cost, and `limits.max_cost` is refused with it: the run has its own limits.
+- The body of a file or a screenshot is served as it was stored: the admission layer adds `usage` only to answers it generated (`StoredBytes`).
 
 ## Naming
 

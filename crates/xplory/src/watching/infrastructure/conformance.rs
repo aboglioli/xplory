@@ -10,6 +10,7 @@ use crate::kernel::{Clock, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::postgres::TestDatabase;
 use crate::watching::domain::{
     CheckInterval, DestinationName, Observation, Watch, WatchCondition, WatchPlan, WatchRepository,
+    WatchedSource,
 };
 
 use super::{MemoryWatchRepository, PostgresWatchRepository};
@@ -19,8 +20,10 @@ fn watch(owner: u128, clock: &MemoryClock) -> Watch {
         KeyId::new(Uuid::from_u128(owner)),
         WatchPlan {
             name: "Price".to_owned(),
-            address: "https://shop.example/p/1".to_owned(),
-            request: json!({ "url": "https://shop.example/p/1", "want": ["text"] }),
+            source: WatchedSource::Page {
+                address: "https://shop.example/p/1".to_owned(),
+                request: json!({ "url": "https://shop.example/p/1", "select": { "text": true } }),
+            },
             condition: WatchCondition::FallsBelow { value: 99.5 },
             every: CheckInterval::new(30).unwrap(),
             notify: vec![DestinationName::new("phone").unwrap()],

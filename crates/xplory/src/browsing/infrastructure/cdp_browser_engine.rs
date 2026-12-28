@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{AccessibleNode, BlockedResource, PageAction};
+use crate::browsing::contract::{AccessibleNode, BlockedResource, NetworkFilter, PageAction};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
     Landing, PageExchange, PageOptions, ScopedHeaders,
@@ -48,7 +48,8 @@ const MAX_EXCHANGES: usize = 2000;
 const MAX_CAPTURED_BODIES: usize = 20;
 const MAX_CAPTURED_CHARS: usize = 200_000;
 const MAX_ACCESSIBILITY_NODES: usize = 3000;
-const MAX_WAIT_ACTION: Duration = Duration::from_secs(15);
+const MAX_WAIT_ACTION: Duration = PageAction::LONGEST_WAIT;
+const MAX_WAIT_FOR_BODIES: Duration = Duration::from_secs(2);
 const NAVIGATION_GRACE: Duration = Duration::from_secs(8);
 const SETTLE_SCRIPT: &str = r#"() => new Promise((resolve) => {
   const quiet = 300, limit = 3000, started = Date.now();
@@ -233,6 +234,7 @@ struct CdpBrowserPage {
     page: Page,
     timeout: Duration,
     exchanges: Arc<Mutex<Vec<PageExchange>>>,
+    due_bodies: Arc<AtomicUsize>,
     recorder: Option<JoinHandle<()>>,
     header_writer: Option<JoinHandle<()>>,
     landing: Arc<Mutex<Landing>>,
@@ -397,10 +399,16 @@ impl CdpBrowserEngine {
         let landing_watcher =
             watch_landing(&page, Arc::clone(&landing), Arc::clone(&answered)).await?;
         let exchanges = Arc::new(Mutex::new(Vec::new()));
-        let recorder = if options.should_record_exchanges || !options.captures.is_empty() {
-            Some(record_exchanges(&page, options.clone(), Arc::clone(&exchanges)).await?)
-        } else {
-            None
+        let due_bodies = Arc::new(AtomicUsize::new(0));
+        let recorder = match &options.network {
+            Some(filter) => {
+                let recording = Recording {
+                    exchanges: Arc::clone(&exchanges),
+                    due_bodies: Arc::clone(&due_bodies),
+                };
+                Some(record_exchanges(&page, filter.clone(), recording).await?)
+            }
+            None => None,
         };
         Ok(Box::new(CdpBrowserPage {
             connection: Arc::clone(connection),
@@ -408,6 +416,7 @@ impl CdpBrowserEngine {
             page,
             timeout: options.timeout,
             exchanges,
+            due_bodies,
             recorder,
             header_writer,
             landing,
@@ -722,7 +731,7 @@ impl BrowserPage for CdpBrowserPage {
                 self.settle().await;
             }
             PageAction::Wait { milliseconds } => {
-                sleep(Duration::from_millis(*milliseconds).min(MAX_WAIT_ACTION)).await;
+                sleep(Duration::from_millis(*milliseconds)).await;
             }
         }
         Ok(())
@@ -781,6 +790,10 @@ impl BrowserPage for CdpBrowserPage {
     }
 
     async fn exchanges(&self) -> Vec<PageExchange> {
+        let deadline = Instant::now() + MAX_WAIT_FOR_BODIES;
+        while self.due_bodies.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            sleep(POLL_INTERVAL).await;
+        }
         self.exchanges
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -906,10 +919,15 @@ async fn watch_landing(
     }))
 }
 
+struct Recording {
+    exchanges: Arc<Mutex<Vec<PageExchange>>>,
+    due_bodies: Arc<AtomicUsize>,
+}
+
 async fn record_exchanges(
     page: &Page,
-    options: PageOptions,
-    recorded: Arc<Mutex<Vec<PageExchange>>>,
+    filter: NetworkFilter,
+    recording: Recording,
 ) -> BrowseResult<JoinHandle<()>> {
     let mut requests = page
         .event_listener::<EventRequestWillBeSent>()
@@ -928,6 +946,10 @@ async fn record_exchanges(
         let mut method_by_request = HashMap::new();
         let mut awaited = HashMap::new();
         let mut finished_early = HashSet::new();
+        let Recording {
+            exchanges: recorded,
+            due_bodies,
+        } = recording;
         let mut bodies = 0_usize;
         loop {
             let ready = tokio::select! {
@@ -938,8 +960,7 @@ async fn record_exchanges(
                 }
                 Some(event) = responses.next() => {
                     let method = method_by_request.remove(&event.request_id);
-                    let is_captured = options.captures(&event.response.url);
-                    if !options.should_record_exchanges && !is_captured {
+                    if !filter.admits(&event.response.url) {
                         continue;
                     }
                     let mut recorded = recorded.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -956,10 +977,11 @@ async fn record_exchanges(
                         body: None,
                         is_truncated: false,
                     });
-                    if !is_captured || bodies >= MAX_CAPTURED_BODIES {
+                    if !filter.should_keep_bodies || bodies >= MAX_CAPTURED_BODIES {
                         continue;
                     }
                     bodies += 1;
+                    due_bodies.fetch_add(1, Ordering::SeqCst);
                     if !finished_early.remove(&event.request_id) {
                         awaited.insert(event.request_id.clone(), index);
                         continue;
@@ -978,19 +1000,19 @@ async fn record_exchanges(
                 else => break,
             };
             let (request_id, index) = ready;
-            let Ok(body) = page.execute(GetResponseBodyParams::new(request_id)).await else {
-                continue;
-            };
-            if body.base64_encoded {
-                continue;
-            }
+            let body = page
+                .execute(GetResponseBodyParams::new(request_id))
+                .await
+                .ok()
+                .filter(|body| !body.base64_encoded);
             let mut recorded = recorded
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(exchange) = recorded.get_mut(index) {
+            if let (Some(exchange), Some(body)) = (recorded.get_mut(index), body) {
                 exchange.is_truncated = body.body.chars().count() > MAX_CAPTURED_CHARS;
                 exchange.body = Some(body.body.chars().take(MAX_CAPTURED_CHARS).collect());
             }
+            due_bodies.fetch_sub(1, Ordering::SeqCst);
         }
     }))
 }

@@ -9,12 +9,13 @@ use serde_json::Value;
 use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result, RetryAdvice};
 
+use super::asked::{given_group, group};
 use super::read_dto::{
-    FailureCodeDto, FailureDto, ReadContentDto, ReadDto, TraceStepDto, WantedPart,
+    FailureCodeDto, FailureDto, ReadContentDto, ReadDto, ReadNoteDto, TraceStepDto,
 };
-use super::read_page::{
-    LimitOptions, PageOptions, ReadPage, ReadPageRequest, RequestOptions, SelectOptions,
-};
+use super::read_page::ReadPage;
+use super::read_request::{LimitOptions, PageOptions, ReadPageRequest, RequestOptions};
+use super::select_options::{ScopeOptions, SelectOptions};
 
 const MAX_READS: usize = 20;
 const READS_AT_ONCE: usize = 4;
@@ -27,12 +28,12 @@ const MAX_KEY_CHARS: usize = 100;
 #[serde(deny_unknown_fields)]
 pub struct ReadPagesRequest {
     /// What every read asks unless it says otherwise.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "group")]
     pub defaults: ReadDefaults,
     /// Between 1 and 20 reads.
     #[cfg_attr(feature = "openapi", schema(value_type = Vec<BatchReadRequest>, min_items = 1, max_items = 20))]
     pub reads: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "group")]
     pub limits: BatchLimits,
 }
 
@@ -41,15 +42,20 @@ pub struct ReadPagesRequest {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReadDefaults {
-    pub want: Option<Vec<WantedPart>>,
-    #[cfg_attr(
-        feature = "openapi",
-        schema(pattern = "^(auto|partial|fetch|browser|program:[a-z0-9_-]+)$")
-    )]
-    pub via: Option<String>,
+    #[serde(deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub request: Option<RequestOptions>,
+    #[serde(deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub page: Option<PageOptions>,
+    #[serde(deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub scope: Option<ScopeOptions>,
+    #[serde(deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub select: Option<SelectOptions>,
+    #[serde(deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub limits: Option<LimitOptions>,
 }
 
@@ -64,21 +70,20 @@ pub struct BatchReadRequest {
     pub key: Option<String>,
     #[cfg_attr(feature = "openapi", schema(example = "https://example.com/article"))]
     pub url: String,
-    #[serde(default)]
-    pub want: Option<Vec<WantedPart>>,
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "openapi",
-        schema(pattern = "^(auto|partial|fetch|browser|program:[a-z0-9_-]+)$")
-    )]
-    pub via: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub request: Option<RequestOptions>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub page: Option<PageOptions>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub scope: Option<ScopeOptions>,
+    #[serde(default, deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub select: Option<SelectOptions>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given_group")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub limits: Option<LimitOptions>,
 }
 
@@ -132,6 +137,9 @@ pub struct BatchReadDto {
     pub failure: Option<FailureDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<ReadContentDto>,
+    /// What came back incomplete and why. Absent when nothing did.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ReadNoteDto>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trace: Vec<TraceStepDto>,
 }
@@ -212,6 +220,31 @@ impl ReadPages {
     }
 }
 
+impl ReadDefaults {
+    pub(super) fn request_for(&self, url: String) -> ReadPageRequest {
+        self.filling(BatchReadRequest {
+            key: None,
+            url,
+            request: None,
+            page: None,
+            scope: None,
+            select: None,
+            limits: None,
+        })
+    }
+
+    fn filling(&self, read: BatchReadRequest) -> ReadPageRequest {
+        ReadPageRequest {
+            url: read.url,
+            request: chosen(read.request, &self.request),
+            page: chosen(read.page, &self.page),
+            scope: chosen(read.scope, &self.scope),
+            select: chosen(read.select, &self.select),
+            limits: chosen(read.limits, &self.limits),
+        }
+    }
+}
+
 impl BatchReadDto {
     pub(super) fn read(key: Option<String>, read: ReadDto) -> Self {
         Self {
@@ -230,6 +263,7 @@ impl BatchReadDto {
             recorded_at: Some(read.recorded_at),
             failure: read.failure,
             content: read.content,
+            notes: read.notes,
             trace: read.trace,
         }
     }
@@ -251,9 +285,14 @@ impl BatchReadDto {
             recorded_at: None,
             failure: Some(failure),
             content: None,
+            notes: Vec::new(),
             trace: Vec::new(),
         }
     }
+}
+
+fn chosen<T: Clone + Default>(own: Option<T>, default: &Option<T>) -> T {
+    own.or_else(|| default.clone()).unwrap_or_default()
 }
 
 fn batch_read(read: Value, defaults: &ReadDefaults) -> BatchRead {
@@ -268,31 +307,12 @@ fn batch_read(read: Value, defaults: &ReadDefaults) -> BatchRead {
         .and_then(|read| {
             if read
                 .key
+                .as_ref()
                 .is_some_and(|key| key.chars().count() > MAX_KEY_CHARS)
             {
                 return Err(format!("key is text of at most {MAX_KEY_CHARS} characters"));
             }
-            Ok(ReadPageRequest {
-                url: read.url,
-                want: read
-                    .want
-                    .or_else(|| defaults.want.clone())
-                    .unwrap_or_default(),
-                via: read.via.or_else(|| defaults.via.clone()),
-                request: read
-                    .request
-                    .or_else(|| defaults.request.clone())
-                    .unwrap_or_default(),
-                page: read.page.or_else(|| defaults.page.clone()),
-                select: read
-                    .select
-                    .or_else(|| defaults.select.clone())
-                    .unwrap_or_default(),
-                limits: read
-                    .limits
-                    .or_else(|| defaults.limits.clone())
-                    .unwrap_or_default(),
-            })
+            Ok(defaults.filling(read))
         });
     BatchRead { key, url, request }
 }

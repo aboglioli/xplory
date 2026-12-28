@@ -28,68 +28,98 @@ async fn a_read_that_cannot_work_is_refused_naming_exactly_what_was_sent() {
     for (options, field) in [
         (json!({ "url": 5 }), "url"),
         (json!({ "url": "ftp://example.com/" }), "url"),
-        (json!({ "want": "text" }), "want"),
-        (json!({ "want": ["text", "everything"] }), "want[1]"),
-        (json!({ "want": ["fields"] }), "want[0]"),
-        (json!({ "want": ["matches"] }), "want[0]"),
-        (json!({ "want": ["captured"] }), "want[0]"),
-        (json!({ "want": ["file", "screenshot"] }), "want"),
-        (json!({ "via": "http" }), "via"),
-        (json!({ "via": "program:" }), "via"),
-        (json!({ "via": "partial", "want": ["text"] }), "want"),
+        (json!({ "want": ["text"] }), "want"),
+        (json!({ "via": "browser" }), "via"),
+        (json!({ "include": "main" }), "include"),
+        (json!({ "select": "text" }), "select"),
+        (json!({ "scope": ["main"] }), "scope"),
+        (json!({ "page": null }), "page"),
+        (json!({ "select": { "matches": ["a"] } }), "select.matches"),
+        (json!({ "select": ["text"] }), "select"),
         (
-            json!({ "via": "partial", "want": ["metadata"], "select": { "exclude": "nav" } }),
-            "select.exclude",
+            json!({ "select": { "everything": true } }),
+            "select.everything",
+        ),
+        (json!({ "select": { "program": true } }), "select.program"),
+        (json!({ "select": { "captured": true } }), "select.captured"),
+        (
+            json!({ "select": { "metadata": false } }),
+            "select.metadata",
+        ),
+        (json!({ "select": { "text": false } }), "select.text"),
+        (json!({ "select": { "text": null } }), "select.text"),
+        (json!({ "select": { "text": {} } }), "select.text"),
+        (
+            json!({ "select": { "text": { "main_content": false } } }),
+            "select.text",
         ),
         (
-            json!({ "via": "partial", "select": { "query": "a" } }),
-            "select.query",
+            json!({ "select": { "links": { "limit": 5 } } }),
+            "select.links",
+        ),
+        (json!({ "select": { "fields": true } }), "select.fields"),
+        (json!({ "select": { "matches": true } }), "select.matches"),
+        (
+            json!({ "select": { "matches": { "limit": 1 } } }),
+            "select.matches.query",
         ),
         (
-            json!({ "via": "partial", "select": { "fields": { "a": "a" } } }),
-            "select.fields",
+            json!({ "select": { "file": true, "screenshot": true } }),
+            "select.file",
         ),
-        (json!({ "via": "fetch", "want": ["screenshot"] }), "want"),
-        (json!({ "via": "fetch", "want": ["network"] }), "want"),
-        (json!({ "via": "fetch", "want": ["accessibility"] }), "want"),
-        (json!({ "via": "browser", "want": ["file"] }), "want"),
+        (json!({ "page": { "render": "auto" } }), "page.render"),
+        (json!({ "page": { "render": null } }), "page.render"),
         (
-            json!({ "via": "fetch", "page": { "wait_for": "h1" } }),
+            json!({ "page": { "render": false }, "select": { "screenshot": true } }),
+            "select.screenshot",
+        ),
+        (
+            json!({ "page": { "render": false }, "select": { "network": true } }),
+            "select.network",
+        ),
+        (
+            json!({ "page": { "render": false }, "select": { "accessibility": true } }),
+            "select.accessibility",
+        ),
+        (
+            json!({ "page": { "render": true }, "select": { "file": true } }),
+            "select.file",
+        ),
+        (
+            json!({ "page": { "render": false, "wait_for": "h1" } }),
             "page.wait_for",
         ),
         (
-            json!({ "via": "fetch", "page": { "actions": [{ "do": "reload" }] } }),
+            json!({ "page": { "render": false, "actions": [{ "do": "reload" }] } }),
             "page.actions",
         ),
         (
-            json!({ "via": "fetch", "page": { "viewport": { "width": 1, "height": 1 } } }),
+            json!({ "page": { "render": false, "viewport": { "width": 1, "height": 1 } } }),
             "page.viewport",
         ),
         (
-            json!({ "via": "fetch", "page": { "profile": "shop" } }),
+            json!({ "page": { "render": false, "profile": "shop" } }),
             "page.profile",
         ),
         (
-            json!({ "via": "fetch", "page": { "block": ["image"] } }),
+            json!({ "page": { "render": false, "block": ["image"] } }),
             "page.block",
         ),
         (
-            json!({ "via": "fetch", "page": { "include_frames": true } }),
+            json!({ "page": { "render": false, "include_frames": true } }),
             "page.include_frames",
         ),
+        (json!({ "page": { "capture": ["/api"] } }), "page.capture"),
+        (json!({ "page": { "full_page": true } }), "page.full_page"),
+        (json!({ "page": { "wait_for": " " } }), "page.wait_for"),
         (
-            json!({ "via": "fetch", "page": { "capture": ["/api"] } }),
-            "page.capture",
+            json!({ "page": { "actions": [{ "do": "wait", "milliseconds": 1 }, { "do": "wait", "milliseconds": 0 }] } }),
+            "page.actions[1].milliseconds",
         ),
         (
-            json!({ "via": "fetch", "page": { "full_page": true } }),
-            "page.full_page",
+            json!({ "page": { "actions": [{ "do": "click", "selector": " " }] } }),
+            "page.actions[0].selector",
         ),
-        (
-            json!({ "via": "fetch", "page": { "inline_screenshot": true } }),
-            "page.inline_screenshot",
-        ),
-        (json!({ "page": { "capture": [""] } }), "page.capture"),
         (json!({ "page": { "block": ["ads"] } }), "page.block[0]"),
         (
             json!({ "page": { "viewport": { "width": 1, "height": 1, "scale": 2 } } }),
@@ -126,35 +156,72 @@ async fn a_read_that_cannot_work_is_refused_naming_exactly_what_was_sent() {
         ),
         (json!({ "request": { "proxy": "home" } }), "request.proxy"),
         (json!({ "request": { "method": "POST" } }), "request.method"),
+        (json!({ "scope": "main" }), "scope"),
+        (json!({ "scope": { "include": "main[" } }), "scope.include"),
+        (json!({ "scope": { "exclude": "" } }), "scope.exclude"),
         (
-            json!({ "select": { "include": "main[" } }),
-            "select.include",
-        ),
-        (json!({ "select": { "exclude": "" } }), "select.exclude"),
-        (json!({ "select": { "query": "" } }), "select.query"),
-        (
-            json!({ "want": ["text"], "select": { "max_chars": 0 } }),
-            "select.max_chars",
+            json!({ "scope": { "main_content": true } }),
+            "scope.main_content",
         ),
         (
-            json!({ "want": ["links"], "select": { "max_chars": 5 } }),
-            "select.max_chars",
+            json!({ "scope": { "exclude": "nav" }, "select": { "metadata": true } }),
+            "scope",
         ),
         (
-            json!({ "want": ["links"], "select": { "offset": 5 } }),
-            "select.offset",
+            json!({ "scope": { "include": "main" }, "select": { "data": true } }),
+            "scope",
         ),
         (
-            json!({ "want": ["html"], "select": { "main_content": true } }),
-            "select.main_content",
+            json!({ "scope": { "include": "main" }, "select": { "fields": { "a": "$..a" } } }),
+            "scope",
         ),
         (
-            json!({ "want": ["data"], "select": { "include": "main" } }),
-            "select.include",
+            json!({ "select": { "matches": { "query": "" } } }),
+            "select.matches.query",
         ),
         (
-            json!({ "select": { "include": "main", "fields": { "a": "$..a" } } }),
-            "select.include",
+            json!({ "select": { "matches": { "query": { "a": " " } } } }),
+            "select.matches.query.a",
+        ),
+        (
+            json!({ "select": { "matches": { "query": "a", "limit": 6 } } }),
+            "select.matches.limit",
+        ),
+        (
+            json!({ "select": { "matches": { "query": "a", "max_chars": 601 } } }),
+            "select.matches.max_chars",
+        ),
+        (
+            json!({ "select": { "text": { "max_chars": 0 } } }),
+            "select.text.max_chars",
+        ),
+        (
+            json!({ "select": { "text": { "length": 5 } } }),
+            "select.text.length",
+        ),
+        (
+            json!({ "select": { "html": { "main_content": true } } }),
+            "select.html.main_content",
+        ),
+        (
+            json!({ "select": { "network": { "url_contains": [""] } } }),
+            "select.network.url_contains[0]",
+        ),
+        (
+            json!({ "select": { "network": { "body": true } } }),
+            "select.network.body",
+        ),
+        (
+            json!({ "select": { "network": { "url_contains": ["/api"], "body": { "fields": { "a": "h1" } } } } }),
+            "select.network.body.fields",
+        ),
+        (
+            json!({ "select": { "screenshot": { "quality": 5 } } }),
+            "select.screenshot.quality",
+        ),
+        (
+            json!({ "select": { "fields": { "a": { "selector": "li", "exclude": "b[" } } } }),
+            "select.fields.a",
         ),
         (json!({ "select": { "fields": {} } }), "select.fields"),
         (
@@ -211,23 +278,6 @@ async fn a_read_that_cannot_work_is_refused_naming_exactly_what_was_sent() {
         ),
         (json!({ "limits": { "max_bytes": 0 } }), "limits.max_bytes"),
         (json!({ "limits": { "max_cost": -1 } }), "limits.max_cost"),
-        (json!({ "via": "program:p", "want": ["text"] }), "want"),
-        (
-            json!({ "via": "program:p", "request": { "cookies": { "a": "b" } } }),
-            "request.cookies",
-        ),
-        (
-            json!({ "via": "program:p", "page": { "full_page": true } }),
-            "page.full_page",
-        ),
-        (
-            json!({ "via": "program:p", "select": { "main_content": true } }),
-            "select.main_content",
-        ),
-        (
-            json!({ "via": "program:p", "limits": { "max_bytes": 5 } }),
-            "limits.max_bytes",
-        ),
     ] {
         let mut body = json!({ "url": "https://example.com/" });
         body.as_object_mut()
@@ -239,24 +289,6 @@ async fn a_read_that_cannot_work_is_refused_naming_exactly_what_was_sent() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-#[tokio::test]
-async fn a_part_an_option_names_says_which_option_when_it_is_asked_for_in_want() {
-    let server = Server::start(true).await;
-    let key = server.key(&["read"], 60, 0).await;
-    for (part, option) in [
-        ("fields", "select.fields"),
-        ("matches", "select.query"),
-        ("captured", "page.capture"),
-    ] {
-        let body = json!({ "url": "https://example.com/", "want": [part] });
-        let problem = refused(&server, &key, Method::POST, "/v1/read", body).await;
-        assert!(
-            problem["detail"].as_str().unwrap().contains(option),
-            "{problem}"
-        );
-    }
 }
 
 #[tokio::test]
@@ -288,6 +320,18 @@ async fn every_other_request_is_refused_naming_its_field_too() {
             "/v1/batch",
             json!({ "reads": [], "limits": { "max_age_seconds": 1 } }),
             "limits.max_age_seconds",
+        ),
+        (
+            Method::POST,
+            "/v1/batch",
+            json!({ "reads": [], "defaults": { "scope": ["main"] } }),
+            "defaults.scope",
+        ),
+        (
+            Method::POST,
+            "/v1/crawl",
+            json!({ "url": url, "follow": [3] }),
+            "follow",
         ),
         (
             Method::POST,
@@ -334,19 +378,19 @@ async fn every_other_request_is_refused_naming_its_field_too() {
         (
             Method::POST,
             "/v1/crawl",
-            json!({ "url": url, "read": { "via": "partial", "want": ["metadata"] } }),
+            json!({ "url": url, "read": { "select": { "file": true }, "page": { "render": true } } }),
+            "read.select.file",
+        ),
+        (
+            Method::POST,
+            "/v1/crawl",
+            json!({ "url": url, "read": { "via": "browser" } }),
             "read.via",
         ),
         (
             Method::POST,
             "/v1/crawl",
-            json!({ "url": url, "read": { "via": "program:p" } }),
-            "read.via",
-        ),
-        (
-            Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "read": { "via": "fetch", "page": { "wait_for": "a" } } }),
+            json!({ "url": url, "read": { "page": { "render": false, "wait_for": "a" } } }),
             "read.page.wait_for",
         ),
         (
@@ -394,50 +438,68 @@ async fn every_other_request_is_refused_naming_its_field_too() {
         (
             Method::POST,
             "/v1/watches",
-            json!({ "url": url, "condition": changes, "read": { "want": ["text", "links"] } }),
-            "read.want",
-        ),
-        (
-            Method::POST,
-            "/v1/watches",
-            json!({ "url": url, "condition": changes, "read": { "want": ["http"] } }),
-            "read.want",
-        ),
-        (
-            Method::POST,
-            "/v1/watches",
-            json!({ "url": url, "condition": changes, "read": { "want": ["text"], "select": { "query": "a" } } }),
-            "read.want",
-        ),
-        (
-            Method::POST,
-            "/v1/watches",
-            json!({ "url": url, "condition": changes, "read": { "select": { "query": "a", "fields": { "a": "b" } } } }),
+            json!({ "url": url, "condition": changes, "read": { "select": { "text": true, "links": true } } }),
             "read.select",
         ),
         (
             Method::POST,
             "/v1/watches",
-            json!({ "url": url, "condition": changes, "read": { "page": { "full_page": true } } }),
-            "read.page.full_page",
+            json!({ "url": url, "condition": changes, "read": { "select": { "http": true } } }),
+            "read.select",
         ),
         (
             Method::POST,
             "/v1/watches",
-            json!({ "url": url, "condition": changes, "read": { "page": { "capture": ["/a"] } } }),
-            "read.page.capture",
+            json!({ "url": url, "condition": changes, "read": { "select": { "matches": { "query": "a" }, "fields": { "a": "b" } } } }),
+            "read.select",
+        ),
+        (
+            Method::POST,
+            "/v1/watches",
+            json!({ "url": url, "condition": changes, "read": { "select": { "screenshot": { "full_page": true } } } }),
+            "read.select",
+        ),
+        (
+            Method::POST,
+            "/v1/watches",
+            json!({ "url": url, "condition": changes, "read": { "limits": { "max_age_seconds": 5 } } }),
+            "read.limits.max_age_seconds",
+        ),
+        (
+            Method::POST,
+            "/v1/watches",
+            json!({ "condition": changes }),
+            "url",
+        ),
+        (
+            Method::POST,
+            "/v1/watches",
+            json!({ "condition": changes, "read": { "select": { "text": true } } }),
+            "url",
+        ),
+        (
+            Method::POST,
+            "/v1/watches",
+            json!({ "url": url, "condition": changes, "run": { "program": "p" } }),
+            "run",
+        ),
+        (
+            Method::POST,
+            "/v1/watches",
+            json!({ "condition": changes, "read": {}, "run": { "program": "p" } }),
+            "run",
+        ),
+        (
+            Method::POST,
+            "/v1/watches",
+            json!({ "condition": changes, "run": {} }),
+            "run.program",
         ),
         (
             Method::POST,
             "/v1/watches",
             json!({ "url": url, "condition": changes, "read": { "select": { "fields": { "a": "$[" } } } }),
             "read.select.fields.a",
-        ),
-        (
-            Method::POST,
-            "/v1/watches",
-            json!({ "url": url, "condition": changes, "read": { "via": "program:p", "want": ["text"] } }),
-            "read.want",
         ),
         (Method::POST, "/v1/search", json!({}), "query"),
         (Method::POST, "/v1/search", json!({ "query": " " }), "query"),
@@ -553,26 +615,32 @@ async fn every_other_request_is_refused_naming_its_field_too() {
         (
             Method::POST,
             "/v1/sessions/x",
+            json!({ "steps": [{ "do": "reload" }, { "do": "click", "selector": "" }] }),
+            "steps[1].selector",
+        ),
+        (
+            Method::POST,
+            "/v1/sessions/x",
             json!({ "steps": vec![json!({ "do": "reload" }); 51] }),
             "steps",
         ),
         (
             Method::POST,
             "/v1/sessions/x",
-            json!({ "want": ["file"] }),
-            "want",
+            json!({ "select": { "file": true } }),
+            "select.file",
         ),
         (
             Method::POST,
             "/v1/sessions/x",
             json!({ "page": { "wait_for": "a" } }),
-            "page.wait_for",
+            "page",
         ),
         (
             Method::POST,
             "/v1/sessions/x",
-            json!({ "select": { "main_content": true, "fields": { "a": "a" } } }),
-            "select.main_content",
+            json!({ "select": { "screenshot": { "inline": true } } }),
+            "select.screenshot.inline",
         ),
     ] {
         let problem = refused(&server, &key, method.clone(), path, body.clone()).await;

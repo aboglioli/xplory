@@ -1,48 +1,36 @@
 use std::collections::BTreeMap;
-use std::result::Result as StdResult;
 
-use serde::de::Error;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::browsing::contract::AccessibleNode;
 use crate::kernel::{DomainError, ErrorCode, RetryAdvice};
 use crate::reading::domain::{
-    ExtractedParts, FailureCode, LinkKind, NetworkExchange, PageLink, PageMetadata, PageResource,
-    Part, ReadOutcome, ReadRecord, ResourceKind, SelectionGap, SelectionNote, Sourced,
-    StructuredData, TraceOutcome, TraceStep,
+    ExtractedParts, FailureCode, FoundPassages, LinkKind, NetworkExchange, PageLink, PageMetadata,
+    PageResource, Part, ReadOutcome, ReadRecord, ResourceKind, SelectionGap, SelectionNote,
+    Sourced, StructuredData, TraceOutcome, TraceStep,
 };
 
-/// One part of a page. `screenshot`, `network` and `accessibility` need a browser. The parts an option names are
-/// asked for with that option alone: `fields` with `select.fields`, `matches` with `select.query`, `captured` with
-/// `page.capture`.
+use super::selection::{TextWindow, TextWindows};
+
+/// One part of a page, named like its key in `select` and in `content`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WantedPart {
-    /// Title, description, image, icon and the like.
+pub enum PartDto {
     Metadata,
-    /// The visible text, without markup.
     Text,
-    /// The content with its structure kept: headings, lists, links, tables.
     Markdown,
-    /// The markup of the page, after `select`.
     Html,
-    /// The links of the page.
     Links,
-    /// The data the site embeds for machines: JSON-LD, OpenGraph, Twitter cards.
     Data,
-    /// The stylesheets and scripts the page references.
     Assets,
-    /// The HTTP facts of the answer: headers, redirects, time.
     Http,
-    /// A PNG of the page.
+    Matches,
+    Fields,
     Screenshot,
-    /// The requests the page made.
     Network,
-    /// The accessibility tree of the page.
     Accessibility,
-    /// The answer of the site as it was sent, whatever it is: an image, a PDF, an archive.
     File,
 }
 
@@ -63,7 +51,7 @@ pub struct ReadDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
     /// How the page was read, as `kind` or `kind:implementation`: `fetch`, `partial`,
-    /// `site:oembed`, `browser:cdp`, `program:<name>`.
+    /// `site:oembed`, `browser:cdp`.
     #[cfg_attr(feature = "openapi", schema(example = "browser:cdp"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
@@ -83,9 +71,15 @@ pub struct ReadDto {
     /// Present when `ok` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<FailureDto>,
-    /// The parts asked for in `want`. Absent in history lists and when the read failed.
+    /// The parts asked for in `select`, under the same keys. Absent in history lists and when the read failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<ReadContentDto>,
+    /// What came back incomplete and why: a selector that matched nothing, a part that was cut. Absent when nothing did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ReadNoteDto>,
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi", schema(ignore))]
+    pub(super) trail: Vec<String>,
     /// Every way that was tried, in order.
     pub trace: Vec<TraceStepDto>,
 }
@@ -127,7 +121,7 @@ pub enum FailureCodeDto {
     BudgetExceeded,
     /// No browser is available.
     RenderUnavailable,
-    ProgramFailed,
+    ActionFailed,
     /// The profile is in use by another page.
     ProfileBusy,
     /// The request is not valid.
@@ -165,7 +159,7 @@ pub enum StepOutcomeDto {
     Skipped,
 }
 
-/// One key per part asked for in `want`; parts not asked for are absent.
+/// One key per part asked for in `select`; parts not asked for are absent.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReadContentDto {
@@ -184,7 +178,7 @@ pub struct ReadContentDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Vec<AssetDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub matches: Option<Vec<String>>,
+    pub matches: Option<MatchesDto>,
     /// The values named in `select.fields`, in the shape they were asked for. What was not found is `null`, or an
     /// empty list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,40 +190,45 @@ pub struct ReadContentDto {
     pub screenshot: Option<ScreenshotDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<Vec<ExchangeDto>>,
-    /// The responses the page received from the addresses in `page.capture`, with their bodies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub captured: Option<Vec<ExchangeDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accessibility: Option<Vec<AccessibleNode>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<FileDto>,
-    /// What a program returned, when the read went through one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<Value>))]
-    pub program: Option<Value>,
-    /// The parts that are not whole. While one has a `next_offset`, there is more of it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub truncated: Vec<TruncatedPartDto>,
-    /// What an option of `select` could not do: a selector that matched nothing, an article that was not found.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<SelectionNoteDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(ignore))]
-    pub(super) trail: Option<Vec<String>>,
 }
 
+/// The passages of `select.matches`, in the shape of its `query`: a list for one query, or a list under each name.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SelectionNoteDto {
+#[serde(untagged)]
+pub enum MatchesDto {
+    One(Vec<String>),
+    Named(BTreeMap<String, Vec<String>>),
+}
+
+/// Something an option asked for that came back incomplete.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadNoteDto {
     /// The option, with dots for nesting: `select.fields.offers.price`.
     pub option: String,
-    pub code: SelectionGapDto,
+    pub code: ReadNoteCode,
+    /// The length of the whole part, in characters, when a text was cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_chars: Option<usize>,
+    /// Where the returned piece starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_chars: Option<usize>,
+    /// Repeat the request with this as the `offset` of the same part to read on. Absent when the end was reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SelectionGapDto {
+pub enum ReadNoteCode {
     /// Nothing on the page matches it.
     NoMatch,
     /// It matched, but at least one match has no number in it.
@@ -242,6 +241,10 @@ pub enum SelectionGapDto {
     PageCut,
     /// The document is not a web page: a PDF, a text or a JSON has no elements for a CSS selector.
     NotMarkup,
+    /// The body of a request is not one whole JSON document, so nothing was taken from it.
+    NotJson,
+    /// The browser did not keep the body of a request, or it is not text.
+    Unavailable,
 }
 
 /// What the page or its site says about itself. What is not known is absent.
@@ -345,7 +348,7 @@ pub struct HeaderDto {
 }
 
 /// A screenshot is fetched from `url`; it is also inlined as `base64` when the read asked for
-/// `page.inline_screenshot`.
+/// `select.screenshot.inline`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotDto {
@@ -376,7 +379,7 @@ pub struct FileDto {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExchangeDto {
     pub url: String,
     pub method: String,
@@ -387,45 +390,31 @@ pub struct ExchangeDto {
     pub resource_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
-    /// Only on captured responses.
+    /// Only with `select.network.body`: the text of the answer, or the values taken from its JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Value>))]
+    pub body: Option<Value>,
+    /// The end of `body` was left out. Absent when it is whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
 }
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TruncatedPartDto {
-    pub part: WantedPart,
-    /// The length of the whole part, in characters.
-    pub total_chars: usize,
-    /// Where the returned piece starts.
-    pub offset: usize,
-    pub returned_chars: usize,
-    /// Repeat the request with this as `select.offset` to read on. Absent when the end was reached.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_offset: Option<usize>,
-}
-
-impl WantedPart {
-    pub const ALL: [Self; 12] = [
-        Self::Metadata,
-        Self::Text,
-        Self::Markdown,
-        Self::Html,
-        Self::Links,
-        Self::Data,
-        Self::Assets,
-        Self::Http,
-        Self::Screenshot,
-        Self::Network,
-        Self::Accessibility,
-        Self::File,
-    ];
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct ReadAnswer {
+    pub(super) content: Option<ReadContentDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) notes: Vec<ReadNoteDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) trail: Vec<String>,
 }
 
 impl ReadDto {
-    pub fn new(record: &ReadRecord, content: Option<ReadContentDto>) -> Self {
+    pub(super) fn new(record: &ReadRecord, answer: Option<ReadAnswer>) -> Self {
+        let ReadAnswer {
+            content,
+            notes,
+            trail,
+        } = answer.unwrap_or_default();
         let (via, failure, cached_from) = match record.outcome() {
             ReadOutcome::Resolved { way, .. } => (Some(way.to_string()), None, None),
             ReadOutcome::ServedFromCache { source, .. } => (None, None, Some(source.to_string())),
@@ -456,7 +445,12 @@ impl ReadDto {
             elapsed_ms: record.effort().elapsed_ms,
             recorded_at: record.recorded_at().to_rfc3339(),
             failure,
-            content: content.map(|content| content.linking_what_is_stored_with(&id)),
+            content: record
+                .content()
+                .and(content)
+                .map(|content| content.linking_what_is_stored_with(&id)),
+            notes,
+            trail,
             trace: record
                 .effort()
                 .trace
@@ -547,7 +541,7 @@ impl From<FailureCode> for FailureCodeDto {
             FailureCode::InvalidSelection => Self::InvalidSelection,
             FailureCode::BudgetExceeded => Self::BudgetExceeded,
             FailureCode::RenderUnavailable => Self::RenderUnavailable,
-            FailureCode::ProgramFailed => Self::ProgramFailed,
+            FailureCode::ActionFailed => Self::ActionFailed,
             FailureCode::ProfileBusy => Self::ProfileBusy,
         }
     }
@@ -663,123 +657,135 @@ impl From<NetworkExchange> for ExchangeDto {
             status: exchange.status,
             resource_kind: exchange.resource_kind,
             content_type: exchange.content_type,
-            body: exchange.body,
+            body: exchange.body.map(Value::String),
             truncated: exchange.is_truncated,
         }
     }
 }
 
-impl<'de> Deserialize<'de> for WantedPart {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> StdResult<Self, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        if let Some(part) = Self::ALL
-            .into_iter()
-            .find(|part| Part::from(*part).as_str() == name)
-        {
-            return Ok(part);
-        }
-        let option = match name.as_str() {
-            "fields" => "select.fields",
-            "matches" => "select.query",
-            "captured" => "page.capture",
-            _ => {
-                let known = Self::ALL.map(|part| Part::from(part).as_str()).join(", ");
-                return Err(D::Error::custom(format!(
-                    "there is no part {name}; ask for any of {known}"
-                )));
-            }
-        };
-        Err(D::Error::custom(format!(
-            "{name} is not asked for in want: send {option} and it comes back"
-        )))
-    }
-}
-
-impl From<WantedPart> for Part {
-    fn from(part: WantedPart) -> Self {
+impl From<Part> for PartDto {
+    fn from(part: Part) -> Self {
         match part {
-            WantedPart::Metadata => Self::Metadata,
-            WantedPart::Text => Self::Text,
-            WantedPart::Markdown => Self::Markdown,
-            WantedPart::Html => Self::Html,
-            WantedPart::Links => Self::Links,
-            WantedPart::Data => Self::Data,
-            WantedPart::Assets => Self::Assets,
-            WantedPart::Http => Self::Http,
-            WantedPart::Screenshot => Self::Screenshot,
-            WantedPart::Network => Self::Network,
-            WantedPart::Accessibility => Self::Accessibility,
-            WantedPart::File => Self::File,
+            Part::Metadata => Self::Metadata,
+            Part::Text => Self::Text,
+            Part::Markdown => Self::Markdown,
+            Part::Html => Self::Html,
+            Part::Links => Self::Links,
+            Part::Data => Self::Data,
+            Part::Assets => Self::Assets,
+            Part::Http => Self::Http,
+            Part::Matches => Self::Matches,
+            Part::Fields => Self::Fields,
+            Part::Screenshot => Self::Screenshot,
+            Part::Network => Self::Network,
+            Part::Accessibility => Self::Accessibility,
+            Part::File => Self::File,
         }
     }
 }
 
-impl From<SelectionNote> for SelectionNoteDto {
+impl From<FoundPassages> for MatchesDto {
+    fn from(found: FoundPassages) -> Self {
+        match found {
+            FoundPassages::One(passages) => Self::One(passages),
+            FoundPassages::Named(passages) => Self::Named(passages),
+        }
+    }
+}
+
+impl From<SelectionNote> for ReadNoteDto {
     fn from(note: SelectionNote) -> Self {
         Self {
             option: note.option,
             code: match note.gap {
-                SelectionGap::NoMatch => SelectionGapDto::NoMatch,
-                SelectionGap::NotANumber => SelectionGapDto::NotANumber,
-                SelectionGap::NoArticle => SelectionGapDto::NoArticle,
-                SelectionGap::Cut => SelectionGapDto::Cut,
-                SelectionGap::PageCut => SelectionGapDto::PageCut,
-                SelectionGap::NotMarkup => SelectionGapDto::NotMarkup,
+                SelectionGap::NoMatch => ReadNoteCode::NoMatch,
+                SelectionGap::NotANumber => ReadNoteCode::NotANumber,
+                SelectionGap::NoArticle => ReadNoteCode::NoArticle,
+                SelectionGap::Cut => ReadNoteCode::Cut,
+                SelectionGap::PageCut => ReadNoteCode::PageCut,
+                SelectionGap::NotMarkup => ReadNoteCode::NotMarkup,
+                SelectionGap::NotJson => ReadNoteCode::NotJson,
+                SelectionGap::Unavailable => ReadNoteCode::Unavailable,
             },
+            total_chars: None,
+            offset: None,
+            returned_chars: None,
+            next_offset: None,
         }
     }
 }
 
-impl ReadContentDto {
-    pub(super) fn of(extracted: ExtractedParts, offset: usize, max_chars: usize) -> Self {
-        let mut truncated = Vec::new();
-        let mut bounded = |part: WantedPart, whole: Option<String>| {
+impl ReadAnswer {
+    pub(super) fn of(extracted: ExtractedParts, windows: &TextWindows) -> Self {
+        let mut notes: Vec<ReadNoteDto> =
+            extracted.notes.into_iter().map(ReadNoteDto::from).collect();
+        let mut shown = |option: &str, whole: Option<String>, window: TextWindow| {
             whole.map(|text| {
-                let total_chars = text.chars().count();
-                if offset == 0 && total_chars <= max_chars {
-                    return text;
-                }
-                let offset = offset.min(total_chars);
-                let returned_chars = max_chars.min(total_chars - offset);
-                let end = offset + returned_chars;
-                let piece: String = text.chars().skip(offset).take(returned_chars).collect();
-                truncated.push(TruncatedPartDto {
-                    part,
-                    total_chars,
-                    offset,
-                    returned_chars,
-                    next_offset: (end < total_chars).then_some(end),
-                });
+                let (piece, note) = window.cut(option, text);
+                notes.extend(note);
                 piece
             })
         };
-        let text = bounded(WantedPart::Text, extracted.text);
-        let markdown = bounded(WantedPart::Markdown, extracted.markdown);
-        let html = bounded(WantedPart::Html, extracted.html);
+        let text = shown("select.text", extracted.text, windows.text);
+        let markdown = shown("select.markdown", extracted.markdown, windows.markdown);
+        let html = shown("select.html", extracted.html, windows.html);
         Self {
-            metadata: extracted.metadata.map(MetadataDto::from),
-            text,
-            markdown,
-            html,
-            links: extracted
-                .links
-                .map(|links| links.into_iter().map(LinkDto::from).collect()),
-            data: extracted.data.map(DataDto::from),
-            assets: extracted
-                .assets
-                .map(|assets| assets.into_iter().map(AssetDto::from).collect()),
-            matches: extracted.matches,
-            fields: extracted.fields,
-            truncated,
-            notes: extracted
-                .notes
-                .into_iter()
-                .map(SelectionNoteDto::from)
-                .collect(),
+            content: Some(ReadContentDto {
+                metadata: extracted.metadata.map(MetadataDto::from),
+                text,
+                markdown,
+                html,
+                links: extracted
+                    .links
+                    .map(|links| links.into_iter().map(LinkDto::from).collect()),
+                data: extracted.data.map(DataDto::from),
+                assets: extracted
+                    .assets
+                    .map(|assets| assets.into_iter().map(AssetDto::from).collect()),
+                matches: extracted.matches.map(MatchesDto::from),
+                fields: extracted.fields,
+                ..ReadContentDto::default()
+            }),
+            notes,
             trail: extracted
                 .trail
-                .map(|trail| trail.iter().map(ToString::to_string).collect()),
-            ..Self::default()
+                .unwrap_or_default()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
         }
+    }
+
+    pub(super) fn note(&mut self, option: &str, gap: SelectionGap) {
+        let note = ReadNoteDto::from(SelectionNote::new(option, gap));
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
+    }
+
+    pub(super) fn content_mut(&mut self) -> &mut ReadContentDto {
+        self.content.get_or_insert_default()
+    }
+}
+
+impl TextWindow {
+    fn cut(&self, option: &str, text: String) -> (String, Option<ReadNoteDto>) {
+        let total_chars = text.chars().count();
+        if self.offset == 0 && total_chars <= self.max_chars {
+            return (text, None);
+        }
+        let offset = self.offset.min(total_chars);
+        let returned_chars = self.max_chars.min(total_chars - offset);
+        let end = offset + returned_chars;
+        let piece = text.chars().skip(offset).take(returned_chars).collect();
+        let note = ReadNoteDto {
+            option: option.to_owned(),
+            code: ReadNoteCode::Cut,
+            total_chars: Some(total_chars),
+            offset: Some(offset),
+            returned_chars: Some(returned_chars),
+            next_offset: (end < total_chars).then_some(end),
+        };
+        (piece, Some(note))
     }
 }

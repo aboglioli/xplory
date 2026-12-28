@@ -32,6 +32,7 @@ async fn a_browser_answers_every_page_option_and_every_step() {
     every_step(&server, &key).await;
     a_script_drives_the_page(&server, &key).await;
     a_session_without_a_page(&server, &key).await;
+    two_batches_of_steps_never_mix(&server, &key).await;
 }
 
 async fn every_page_option(server: &Server, key: &str) {
@@ -43,18 +44,20 @@ async fn every_page_option(server: &Server, key: &str) {
         server,
         key,
         json!({
-            "want": ["metadata", "text", "html", "links", "http", "network", "accessibility"],
             "page": {
                 "wait_for": ".item",
                 "actions": [{ "do": "click", "selector": "#more" }, { "do": "wait", "milliseconds": 5 }, { "do": "scroll_to_bottom" }],
                 "viewport": { "width": 400, "height": 300 },
                 "block": ["image", "font"],
-                "capture": ["/api/"],
-                "full_page": true,
-                "inline_screenshot": true,
                 "include_frames": true,
             },
-            "select": { "fields": items, "query": "One Two" },
+            "select": {
+                "metadata": true, "text": true, "html": true, "links": true, "http": true, "accessibility": true,
+                "network": { "url_contains": ["/api/"], "body": true },
+                "screenshot": { "full_page": true, "inline": true },
+                "fields": items,
+                "matches": { "query": "One Two" },
+            },
         }),
     )
     .await;
@@ -62,22 +65,54 @@ async fn every_page_option(server: &Server, key: &str) {
     let content = &read["content"];
     assert_eq!(content["fields"], json!({ "names": ["One", "Two"] }));
     assert!(content["text"].as_str().unwrap().contains("Done"));
-    assert!(content["network"].as_array().unwrap().len() >= 2);
-    assert!(
-        content["captured"][0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("\"total\":2")
-    );
+    let network = content["network"].as_array().unwrap();
+    assert_eq!(network.len(), 1, "{network:?}");
+    assert!(network[0]["body"].as_str().unwrap().contains("\"total\":2"));
     assert!(content["screenshot"]["base64"].is_string());
     assert!(content.get("accessibility").is_some());
     assert!(content["http"]["headers"].is_array());
+
+    let projected = rendered(
+        server,
+        key,
+        json!({
+            "page": { "wait_for": ".item" },
+            "select": { "network": { "url_contains": ["/api/items"], "body": { "fields": {
+                "names": ["$.items[*].name"], "total": "$.total", "missing": "$.missing"
+            } } } },
+        }),
+    )
+    .await;
+    assert_eq!(
+        projected["content"]["network"][0]["body"],
+        json!({ "names": ["One", "Two"], "total": 2, "missing": null }),
+        "{projected}"
+    );
+    assert_eq!(
+        projected["notes"],
+        json!([{ "option": "select.network.body.fields.missing", "code": "no_match" }])
+    );
+    let everything = rendered(server, key, json!({ "select": { "network": true } })).await;
+    let everything = everything["content"]["network"].as_array().unwrap().clone();
+    assert!(everything.len() >= 2);
+    assert!(
+        everything
+            .iter()
+            .all(|exchange| exchange.get("body").is_none())
+    );
+    let nothing = rendered(
+        server,
+        key,
+        json!({ "select": { "network": { "url_contains": ["/never"], "body": true } } }),
+    )
+    .await;
+    assert_eq!(nothing["content"], json!({ "network": [] }));
 
     let (_, document) = server
         .post(
             "/v1/read",
             key,
-            json!({ "url": format!("{}/api/items", server.site), "via": "browser", "select": { "fields": { "ids": ["$.items[*].id"] } } }),
+            json!({ "url": format!("{}/api/items", server.site), "page": { "render": true }, "select": { "fields": { "ids": ["$.items[*].id"] } } }),
         )
         .await;
     assert_eq!(document["content"], json!({ "fields": { "ids": [1, 2] } }));
@@ -138,8 +173,7 @@ async fn every_step(server: &Server, key: &str) {
                     { "do": "reload" },
                     { "do": "wait_for", "selector": ".item" },
                 ],
-                "page": { "full_page": true },
-                "select": { "fields": { "names": [".item"] } },
+                "select": { "screenshot": { "full_page": true }, "fields": { "names": [".item"] } },
             }),
         )
         .await;
@@ -187,7 +221,7 @@ async fn every_step(server: &Server, key: &str) {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(stopped["errors"][0]["field"], "steps[1]");
     let (_, after) = server
-        .post(&path, key, json!({ "want": ["metadata"] }))
+        .post(&path, key, json!({ "select": { "metadata": true } }))
         .await;
     assert_eq!(after["content"]["metadata"]["title"], "Changed");
     let (_, open) = server.get("/v1/sessions", key).await;
@@ -230,7 +264,7 @@ async fn a_session_without_a_page(server: &Server, key: &str) {
         .post(
             &path,
             key,
-            json!({ "steps": [{ "do": "goto", "url": format!("{}/nova", server.site) }], "want": ["http"] }),
+            json!({ "steps": [{ "do": "goto", "url": format!("{}/nova", server.site) }], "select": { "http": true } }),
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{broken}");
@@ -239,4 +273,40 @@ async fn a_session_without_a_page(server: &Server, key: &str) {
         open["items"][0].get("url").is_none(),
         "a request that is not valid does nothing: {open}"
     );
+}
+
+async fn two_batches_of_steps_never_mix(server: &Server, key: &str) {
+    let (_, session) = server.post("/v1/sessions", key, json!({})).await;
+    let path = format!("/v1/sessions/{}", session["id"].as_str().unwrap());
+    let (status, opened) = server
+        .post(
+            &path,
+            key,
+            json!({ "steps": [{ "do": "goto", "url": format!("{}/nova", server.site) }] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    let batch = |name: &str| {
+        let set = json!({ "do": "evaluate", "script": "(name) => { document.title = name; }", "argument": name });
+        let read = json!({ "do": "evaluate", "script": "() => document.title" });
+        json!({
+            "steps": [set, { "do": "wait", "milliseconds": 150 }, read],
+            "select": { "metadata": true }
+        })
+    };
+    let (first, second) = tokio::join!(
+        server.post(&path, key, batch("First")),
+        server.post(&path, key, batch("Second"))
+    );
+    let mut answered = 0;
+    for (name, (status, driven)) in [("First", first), ("Second", second)] {
+        if status == StatusCode::CONFLICT {
+            continue;
+        }
+        assert_eq!(status, StatusCode::OK, "{driven}");
+        assert_eq!(driven["steps"][2]["value"], name);
+        assert_eq!(driven["content"]["metadata"]["title"], name);
+        answered += 1;
+    }
+    assert!(answered >= 1);
 }

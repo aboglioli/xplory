@@ -47,7 +47,7 @@ fn notice() -> ChangeNotice {
     ChangeNotice {
         watch_id: WatchId::new(Uuid::from_u128(1)),
         watch_name: "Auriculares — ñandú".to_owned(),
-        address: "https://shop.example/p/1".to_owned(),
+        address: Some("https://shop.example/p/1".to_owned()),
         due: DueNotice {
             check_id: CheckId::new(Uuid::from_u128(2)),
             kind: NoticeKind::ConditionMet,

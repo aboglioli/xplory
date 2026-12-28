@@ -10,8 +10,8 @@ use xplory::access::contract::Cost;
 use xplory::browsing::application::BrowsingSettings;
 use xplory::browsing::infrastructure::UpstreamProxy;
 use xplory::kernel::DomainError;
-use xplory::reading::domain::SiteRule;
 use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
+use xplory::reading::domain::{RenderPolicy, SiteRule};
 use xplory::scripting::application::ScriptingSettings;
 use xplory::watching::domain::DestinationName;
 use xplory::watching::infrastructure::{NtfySettings, WebhookSettings};
@@ -191,7 +191,7 @@ pub(crate) struct SiteConfig {
     pub(crate) pause_ms: Option<u64>,
     pub(crate) concurrency: Option<usize>,
     pub(crate) proxy: Option<String>,
-    pub(crate) via: Option<String>,
+    pub(crate) render: Option<bool>,
 }
 
 impl SiteConfig {
@@ -201,12 +201,7 @@ impl SiteConfig {
         rule.pause = self.pause_ms.map(Duration::from_millis);
         rule.concurrency = self.concurrency;
         rule.proxy.clone_from(&self.proxy);
-        rule.via = self
-            .via
-            .as_deref()
-            .map(str::parse)
-            .transpose()
-            .map_err(fail)?;
+        rule.render = RenderPolicy::asked(self.render);
         Ok(rule)
     }
 }
@@ -580,10 +575,10 @@ mod tests {
         assert!(parse("[fetch]\nallowed_ports = []\n").is_err());
         assert!(parse("[fetch]\nallow_private = [\"10.0.0.0/99\"]\n").is_err());
         assert!(parse("[fetch]\ntimeout_ms = 0\n").is_err());
-        let site = "[[sites]]\nhost = \"example.com\"\npause_ms = 2000\nvia = \"browser\"\n";
+        let site = "[[sites]]\nhost = \"example.com\"\npause_ms = 2000\nrender = true\n";
         assert_eq!(parse(site).unwrap().sites.len(), 1);
         assert!(parse(&format!("{site}proxy = \"nowhere\"\n")).is_err());
-        assert!(parse("[[sites]]\nhost = \"example.com\"\nvia = \"carrier pigeon\"\n").is_err());
+        assert!(parse("[[sites]]\nhost = \"example.com\"\nrender = \"maybe\"\n").is_err());
         assert!(parse("[[proxies]]\nname = \"eu\"\nurl_env = \"XPLORY_TEST_UNSET\"\n").is_err());
         let ntfy = "[[notices.ntfy]]\nname = \"phone\"\ntopic = \"alerts\"\n";
         assert_eq!(parse(ntfy).unwrap().ntfy[0].server, "https://ntfy.sh");

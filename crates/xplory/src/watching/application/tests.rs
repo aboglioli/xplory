@@ -9,16 +9,19 @@ use crate::access::contract::{Caller, Capability, KeyId};
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::watching::contract::WatchId;
-use crate::watching::domain::{DestinationName, NoticeKind, OwnerStanding, WatchCondition};
+use crate::watching::domain::{
+    DestinationName, NoticeKind, OwnerStanding, WatchCondition, WatchedSource,
+};
 use crate::watching::infrastructure::{
-    MemoryChangeNotifier, MemoryWatchOwnerDirectory, MemoryWatchRepository, MemoryWatchedPageReader,
+    MemoryChangeNotifier, MemoryWatchOwnerDirectory, MemoryWatchRepository,
+    MemoryWatchedSourceReader,
 };
 
 use super::*;
 
 struct Fixture {
     application: WatchingApplication,
-    page: Arc<MemoryWatchedPageReader>,
+    page: Arc<MemoryWatchedSourceReader>,
     owners: Arc<MemoryWatchOwnerDirectory>,
     phone: Arc<MemoryChangeNotifier>,
     events: Arc<MemoryEventLog>,
@@ -39,7 +42,7 @@ fn fixture(page: &str) -> Fixture {
     let owner = caller(1, &[Capability::Read, Capability::Saved]);
     let events = Arc::new(MemoryEventLog::new());
     let clock = Arc::new(MemoryClock::at("2026-12-23T10:00:00Z".parse().unwrap()));
-    let page = Arc::new(MemoryWatchedPageReader::showing(page));
+    let page = Arc::new(MemoryWatchedSourceReader::showing(page));
     let owners = Arc::new(MemoryWatchOwnerDirectory::new(OwnerStanding::Active(
         owner.clone(),
     )));
@@ -48,7 +51,7 @@ fn fixture(page: &str) -> Fixture {
     ));
     let application = WatchingApplication::new(WatchingApplicationDeps {
         watches: Arc::new(MemoryWatchRepository::new(Arc::clone(&events))),
-        pages: Arc::clone(&page) as _,
+        sources: Arc::clone(&page) as _,
         owners: Arc::clone(&owners) as _,
         notifiers: vec![Arc::clone(&phone) as _],
         ids: Arc::new(UuidV7IdGenerator),
@@ -69,8 +72,10 @@ fn command(caller: &Caller, condition: WatchCondition) -> CreateWatchCommand {
     CreateWatchCommand {
         caller: caller.clone(),
         name: None,
-        url: "https://shop.example/p/1".to_owned(),
-        read: json!({ "url": "https://shop.example/p/1" }),
+        source: WatchedSource::Page {
+            address: "https://shop.example/p/1".to_owned(),
+            request: json!({ "url": "https://shop.example/p/1" }),
+        },
         condition,
         every_minutes: 60,
         notify: vec!["phone".to_owned()],
@@ -171,7 +176,7 @@ async fn a_watch_that_could_never_fire_is_refused_when_created() {
         ))
         .await
         .unwrap_err();
-    assert!(refused.to_string().contains("found none in: sold out"));
+    assert!(refused.to_string().contains("there is none in: sold out"));
     fixture.page.show(Err("status 404"));
     let unreadable = fixture
         .application
@@ -304,4 +309,62 @@ async fn the_checks_of_a_watch_are_paged_newest_first() {
     assert_eq!(second.items.len(), 1);
     assert_eq!(second.items[0].result, CheckResultDto::First);
     assert!(second.next_cursor.is_none());
+}
+
+#[tokio::test]
+async fn what_a_watch_was_given_to_send_is_never_returned() {
+    let fixture = fixture("fine");
+    let mut secret = command(&fixture.owner, WatchCondition::Changes);
+    secret.source = WatchedSource::Page {
+        address: "https://shop.example/p/1".to_owned(),
+        request: json!({
+            "url": "https://shop.example/p/1",
+            "request": {
+                "headers": { "authorization": "Bearer hunter2" },
+                "cookies": { "session": "hunter2" }
+            },
+            "page": { "actions": [
+                { "do": "fill", "selector": "#password", "value": "hunter2" },
+                { "do": "upload", "selector": "#id", "file_name": "hunter2", "base64": "hunter2" },
+                { "do": "click", "selector": "#enter" }
+            ] },
+            "select": { "text": true }
+        }),
+    };
+    let created = fixture
+        .application
+        .create_watch
+        .execute(secret)
+        .await
+        .unwrap()
+        .watch;
+    let shown = serde_json::to_string(&created).unwrap();
+    assert!(!shown.contains("hunter2"), "{shown}");
+    let read = created.read.unwrap();
+    assert_eq!(read["request"]["headers"]["authorization"], "redacted");
+    assert_eq!(read["page"]["actions"][0]["selector"], "#password");
+    assert_eq!(read["page"]["actions"][2]["do"], "click");
+    assert_eq!(read["select"], json!({ "text": true }));
+}
+
+#[tokio::test]
+async fn a_watched_program_has_no_address_and_keeps_its_input_to_itself() {
+    let fixture = fixture("42");
+    let mut program = command(&fixture.owner, WatchCondition::Changes);
+    program.source = WatchedSource::Program {
+        name: "prices".to_owned(),
+        input: json!({ "token": "hunter2" }),
+    };
+    let created = fixture
+        .application
+        .create_watch
+        .execute(program)
+        .await
+        .unwrap()
+        .watch;
+    assert_eq!(created.name, "prices");
+    assert_eq!(created.url, None);
+    assert_eq!(created.read, None);
+    let shown = serde_json::to_value(&created).unwrap();
+    assert_eq!(shown["run"], json!({ "program": "prices" }));
 }

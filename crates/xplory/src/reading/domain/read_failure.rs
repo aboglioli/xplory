@@ -17,7 +17,7 @@ pub enum FailureCode {
     InvalidSelection,
     BudgetExceeded,
     RenderUnavailable,
-    ProgramFailed,
+    ActionFailed,
     ProfileBusy,
 }
 
@@ -44,7 +44,7 @@ impl FailureCode {
             Self::InvalidSelection => "invalid_selection",
             Self::BudgetExceeded => "budget_exceeded",
             Self::RenderUnavailable => "render_unavailable",
-            Self::ProgramFailed => "program_failed",
+            Self::ActionFailed => "action_failed",
             Self::ProfileBusy => "profile_busy",
         }
     }
@@ -97,7 +97,7 @@ impl ReadFailure {
             FailureCode::BlockedAddress
             | FailureCode::RobotsDisallowed
             | FailureCode::UnsupportedContent
-            | FailureCode::ProgramFailed => RetryAdvice::Never,
+            | FailureCode::ActionFailed => RetryAdvice::Never,
             FailureCode::HttpError => match self.status {
                 Some(429 | 500..=599) => RetryAdvice::Later,
                 Some(status)

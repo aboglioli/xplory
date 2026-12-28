@@ -41,6 +41,9 @@ pub(crate) struct UsageDto {
     resets_in_seconds: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StoredBytes;
+
 pub(crate) async fn admit(
     State(state): State<ApiState>,
     mut request: Request,
@@ -165,13 +168,15 @@ async fn admission(
 }
 
 async fn with_usage(response: Response, usage: UsageDto) -> Response {
-    let is_json = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|kind| {
-            kind.starts_with("application/json") || kind.starts_with("application/problem+json")
-        });
+    let is_stored = response.extensions().get::<StoredBytes>().is_some();
+    let is_json = !is_stored
+        && response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|kind| {
+                kind.starts_with("application/json") || kind.starts_with("application/problem+json")
+            });
     if !is_json {
         return response;
     }

@@ -7,12 +7,16 @@ The first version. Nothing has been released yet.
 ### Reading
 
 - `POST /v1/read` reads one page the cheapest way that can answer: the site's own description (oEmbed), the start of
-  the page, one plain request, a browser or a stored program.
-- `want` names the parts: metadata with its sources, text, Markdown, HTML, links, data, assets, HTTP facts, matching
-  passages, named fields, screenshot, network, accessibility tree and the file as the site sent it.
+  the page, one plain request or a browser. `page.render` forces or forbids the browser.
+- `select` names the parts to return, and `content` has the same keys: metadata with its sources, text, Markdown, HTML, links, data, assets,
+  HTTP facts, named fields, matching passages, screenshot, network, accessibility tree and the file as the site sent it. Each part has its own
+  options.
 - `select.fields` takes named values in the shape they are written in: texts, attributes, numbers, HTML, Markdown, lists
-  and objects, and `optional` for what a page may not have. A place is a CSS selector, or a JSONPath into the data of the page or a JSON document. `content.notes` tells what a selection did not find.
-- Options in four groups: `request`, `page`, `select` and `limits`. A way that cannot do what was asked is refused.
+  and objects, with `exclude` for what does not belong to a value and `optional` for what a page may not have. A place is a CSS selector, or a
+  JSONPath into the data of the page or a JSON document.
+- `select.matches` answers one query or several named ones. `select.network` keeps the bodies of the addresses named, whole or as JSONPath values.
+- `scope` bounds the area of the page. `notes` tells what was cut, not found or could not be done. Options that contradict each other or have no
+  effect are refused by name.
 - `POST /v1/batch` reads up to 20 pages with shared defaults. `POST /v1/crawl` follows links, or a "next" link, within
   the pages, depth, paths, cost and time given.
 - PDF documents as text, and RSS, Atom, RDF and JSON feeds as pages.
@@ -22,13 +26,13 @@ The first version. Nothing has been released yet.
 ### Browser and scripts
 
 - Rendering, sessions driven and read in one call, and named cookie profiles on a remote Chromium over the DevTools protocol, with page actions,
-  uploads, frames of the same site, blocked resources and captured responses.
+  uploads, frames of the same site, blocked resources and the responses a page receives.
 - JavaScript and TypeScript functions in a bounded QuickJS sandbox, and stored programs.
 
 ### Search and watches
 
 - Web search through SearXNG.
-- Watches that check an address on a schedule and send notices through ntfy or a signed webhook.
+- Watches that check an address or run a stored program on a schedule and send notices through ntfy or a signed webhook.
 
 ### Safety and operation
 

@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
+use crate::browsing::contract::{BlockedResource, NetworkFilter, PageAction, Viewport};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
     DestinationGuard, PageOptions, ScopedHeaders,
@@ -274,10 +274,9 @@ fn options(
         ),
         cookies,
         blocked: Vec::new(),
-        captures: Vec::new(),
+        network: should_record_exchanges.then(NetworkFilter::everything),
         should_include_frames: false,
         proxy: None,
-        should_record_exchanges,
     }
 }
 
@@ -567,7 +566,10 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
         .engine
         .open(&PageOptions {
             blocked: vec![BlockedResource::Image],
-            captures: vec!["/data.json".to_owned()],
+            network: Some(NetworkFilter {
+                url_contains: vec!["/data.json".to_owned()],
+                should_keep_bodies: true,
+            }),
             ..options(&home, Vec::new(), false)
         })
         .await

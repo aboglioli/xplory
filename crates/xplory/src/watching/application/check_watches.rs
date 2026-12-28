@@ -7,7 +7,7 @@ use crate::access::contract::{Caller, Capability};
 use crate::kernel::{Clock, DomainError, ErrorCode, IdGenerator, Result};
 use crate::watching::contract::WatchId;
 use crate::watching::domain::{
-    OwnerStanding, Watch, WatchOwnerDirectory, WatchRepository, WatchedPageReader,
+    OwnerStanding, Watch, WatchOwnerDirectory, WatchRepository, WatchedSourceReader,
 };
 
 use super::notices::Notices;
@@ -19,7 +19,7 @@ const CHECKS_AT_ONCE: usize = 4;
 
 pub struct CheckWatches {
     pub(super) watches: Arc<dyn WatchRepository>,
-    pub(super) pages: Arc<dyn WatchedPageReader>,
+    pub(super) sources: Arc<dyn WatchedSourceReader>,
     pub(super) owners: Arc<dyn WatchOwnerDirectory>,
     pub(super) notices: Arc<Notices>,
     pub(super) ids: Arc<dyn IdGenerator>,
@@ -70,7 +70,7 @@ impl CheckWatches {
     }
 
     async fn check(&self, watch: &mut Watch, caller: &Caller) -> Result<u64> {
-        let seen = match self.pages.observe(caller, &watch.plan().request).await {
+        let seen = match self.sources.observe(caller, &watch.plan().source).await {
             Ok(seen) => seen,
             Err(error) => {
                 let is_refused =

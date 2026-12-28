@@ -420,7 +420,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_typed_script_reads_in_parallel_and_returns_only_its_value() {
         let (outcome, host) = run_with(
-            "async (xplory: Xplory, input: { query: string }): Promise<unknown> => {\n  const found = await xplory.search(input.query, { limit: 2 });\n  const pages = await Promise.all(found.results.map((result: { url: string }) => xplory.read(result.url, { want: ['text'] })));\n  console.log('read', pages.length);\n  return pages.map((page: any) => ({ url: page.url, text: page.content.text }));\n}",
+            "async (xplory: Xplory, input: { query: string }): Promise<unknown> => {\n  const found = await xplory.search(input.query, { limit: 2 });\n  const pages = await Promise.all(found.results.map((result: { url: string }) => xplory.read(result.url, { select: { text: true } })));\n  console.log('read', pages.length);\n  return pages.map((page: any) => ({ url: page.url, text: page.content.text }));\n}",
             json!({ "query": "headphones" }),
             limits(),
         )
@@ -444,11 +444,9 @@ mod tests {
                 json!({ "query": "headphones", "limit": 2 })
             )
         );
-        assert!(
-            calls[1..]
-                .iter()
-                .any(|call| call.1 == json!({ "url": "https://a.example/", "want": ["text"] }))
-        );
+        assert!(calls[1..].iter().any(
+            |call| call.1 == json!({ "url": "https://a.example/", "select": { "text": true } })
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread")]

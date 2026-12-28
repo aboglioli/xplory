@@ -5,22 +5,23 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::TimeDelta;
+use serde_json::json;
 use uuid::Uuid;
 use xplory_address::WebAddress;
 
 use crate::access::contract::{Budget, Caller, Capability, Cost, KeyId};
 use crate::access::infrastructure::MemoryBudgetKeeper;
-use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
+use crate::browsing::contract::{BlockedResource, NetworkFilter, PageAction, SessionStep};
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{DomainError, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::domain::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode, FetchedDocument, MetadataSource,
-    NetworkExchange, OpenPageSnapshot, PageMetadata, PageRenderer, ReadFailure, RenderRequest,
-    RenderedPage, Reuse, SiteMetadataResolver, Sourced,
+    NetworkExchange, OpenPageSnapshot, PageMetadata, PagePicture, PageRenderer, PageTrail,
+    ReadFailure, RenderRequest, RenderedPage, Reuse, SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
-    DisabledProgramReader, EncodingDocumentDecoder, HtmlDocumentExtractor, MemoryBodyStore,
-    MemoryOpenPageReader, MemoryReadRecordRepository, Sha256RequestFingerprinter,
+    EncodingDocumentDecoder, HtmlDocumentExtractor, MemoryBodyStore, MemoryOpenPageReader,
+    MemoryReadRecordRepository, Sha256RequestFingerprinter,
 };
 
 use super::*;
@@ -50,6 +51,7 @@ struct ScriptedRenderer {
     status: u16,
     page: &'static str,
     is_truncated: bool,
+    exchanges: Vec<NetworkExchange>,
     takes: Duration,
     requests: Mutex<Vec<RenderRequest>>,
 }
@@ -129,21 +131,8 @@ impl PageRenderer for ScriptedRenderer {
             content: self.page.to_owned(),
             is_truncated: self.is_truncated,
             reuse: Reuse::SameCaller,
-            screenshot: request
-                .should_capture_screenshot
-                .then(|| Bytes::from_static(b"png")),
-            network: None,
-            captured: (!request.captures.is_empty()).then(|| {
-                vec![NetworkExchange {
-                    address: "https://example.com/api/items".to_owned(),
-                    method: "GET".to_owned(),
-                    status: Some(200),
-                    resource_kind: "fetch".to_owned(),
-                    content_type: Some("application/json".to_owned()),
-                    body: Some(r#"{"items":[1]}"#.to_owned()),
-                    is_truncated: false,
-                }]
-            }),
+            screenshot: request.picture.map(|_| Bytes::from_static(b"png")),
+            network: request.network.as_ref().map(|_| self.exchanges.clone()),
             accessibility: None,
             elapsed: Duration::from_millis(900),
         })
@@ -169,6 +158,7 @@ struct Scene {
     rendered_status: u16,
     rendered: &'static str,
     is_truncated: bool,
+    exchanges: Vec<NetworkExchange>,
     rendering_takes: Duration,
     site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
     budget: Option<u64>,
@@ -184,10 +174,23 @@ impl Default for Scene {
             rendered_status: 200,
             rendered: RENDERED,
             is_truncated: false,
+            exchanges: vec![exchange(Some(r#"{"items":[1]}"#))],
             rendering_takes: Duration::ZERO,
             site_resolvers: Vec::new(),
             budget: None,
         }
+    }
+}
+
+fn exchange(body: Option<&str>) -> NetworkExchange {
+    NetworkExchange {
+        address: "https://example.com/api/items".to_owned(),
+        method: "GET".to_owned(),
+        status: Some(200),
+        resource_kind: "fetch".to_owned(),
+        content_type: Some("application/json".to_owned()),
+        body: body.map(str::to_owned),
+        is_truncated: false,
     }
 }
 
@@ -268,6 +271,7 @@ impl Scene {
             status: self.rendered_status,
             page: self.rendered,
             is_truncated: self.is_truncated,
+            exchanges: self.exchanges,
             takes: self.rendering_takes,
             requests: Mutex::new(Vec::new()),
         });
@@ -282,8 +286,8 @@ impl Scene {
                 fetcher: Arc::<ScriptedFetcher>::clone(&fetcher),
                 decoder: Arc::new(EncodingDocumentDecoder),
                 extractor: Arc::new(HtmlDocumentExtractor),
+                picker: Arc::new(HtmlDocumentExtractor),
                 renderer: Arc::<ScriptedRenderer>::clone(&renderer),
-                programs: Arc::new(DisabledProgramReader),
                 site_resolvers: self.site_resolvers,
                 records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
                 bodies: Arc::<MemoryBodyStore>::clone(&bodies),
@@ -318,42 +322,15 @@ fn caller(capabilities: &[Capability]) -> Caller {
     )
 }
 
-fn command(want: &[&str], via: &str) -> ReadPageCommand {
-    ReadPageCommand {
-        caller: caller(&[Capability::Read, Capability::Render]),
-        url: "https://example.com/article#section".to_owned(),
-        want: want
-            .iter()
-            .map(|part| serde_json::from_value(serde_json::json!(part)).unwrap())
-            .collect(),
-        via: via.to_owned(),
-        headers: Vec::new(),
-        cookies: Vec::new(),
-        timeout_ms: None,
-        max_bytes: None,
-        should_ignore_robots: false,
-        include: None,
-        exclude: None,
-        should_keep_main_content_only: false,
-        query: None,
-        max_age_seconds: None,
-        max_cost: None,
-        max_chars: None,
-        offset: 0,
-        fields: None,
-        trail: None,
-        wait_for: None,
-        actions: Vec::new(),
-        viewport: None,
-        profile: None,
-        should_capture_full_page: false,
-        should_inline_screenshot: false,
-        blocked: Vec::new(),
-        captures: Vec::new(),
-        should_include_frames: false,
-        proxy: None,
-        home: None,
-    }
+fn command(parts: &[&str], render: Option<bool>) -> ReadPageCommand {
+    let select: serde_json::Map<String, serde_json::Value> = parts
+        .iter()
+        .map(|part| ((*part).to_owned(), true.into()))
+        .collect();
+    let mut command = asking(json!({ "select": select }));
+    command.request.url = "https://example.com/article#section".to_owned();
+    command.request.page.render = render;
+    command
 }
 
 #[tokio::test]
@@ -362,7 +339,7 @@ async fn a_readable_page_is_answered_over_http_and_recorded() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["metadata", "markdown", "http"], "auto"))
+        .execute(command(&["metadata", "markdown", "http"], None))
         .await
         .unwrap();
     assert!(read.ok);
@@ -392,7 +369,7 @@ async fn metadata_alone_reads_only_the_head() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["metadata"], "auto"))
+        .execute(command(&["metadata"], None))
         .await
         .unwrap();
     assert_eq!(read.via.as_deref(), Some("partial"));
@@ -408,7 +385,7 @@ async fn a_page_that_needs_scripts_escalates_to_the_browser() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     assert_eq!(read.via.as_deref(), Some("browser:scripted"));
@@ -427,7 +404,7 @@ async fn without_a_browser_the_thin_answer_is_returned_as_it_is() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     assert!(read.ok);
@@ -438,8 +415,8 @@ async fn without_a_browser_the_thin_answer_is_returned_as_it_is() {
 #[tokio::test]
 async fn a_budget_too_small_for_the_browser_keeps_the_http_answer() {
     let fixture = fixture(Ok((200, SHELL)), true);
-    let mut limited = command(&["markdown"], "auto");
-    limited.max_cost = Some(3);
+    let mut limited = command(&["markdown"], None);
+    limited.request.limits.max_cost = Some(3);
     let read = fixture
         .application
         .read_page
@@ -449,8 +426,8 @@ async fn a_budget_too_small_for_the_browser_keeps_the_http_answer() {
     assert_eq!(read.via.as_deref(), Some("fetch"));
     assert_eq!(read.cost, 1);
     assert_eq!(read.trace[1].outcome, StepOutcomeDto::Skipped);
-    let mut too_small = command(&["screenshot"], "auto");
-    too_small.max_cost = Some(3);
+    let mut too_small = command(&["screenshot"], None);
+    too_small.request.limits.max_cost = Some(3);
     let refused = fixture
         .application
         .read_page
@@ -470,7 +447,7 @@ async fn an_http_error_falls_through_to_the_browser() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["text"], "auto"))
+        .execute(command(&["text"], None))
         .await
         .unwrap();
     assert_eq!(read.via.as_deref(), Some("browser:scripted"));
@@ -489,7 +466,7 @@ async fn a_blocked_address_fails_at_once_and_is_recorded() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["text"], "auto"))
+        .execute(command(&["text"], None))
         .await
         .unwrap();
     assert!(!read.ok);
@@ -506,13 +483,13 @@ async fn a_repeated_read_is_served_from_cache_until_it_ages() {
     let first = fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     let second = fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     assert!(second.cached);
@@ -530,7 +507,7 @@ async fn a_repeated_read_is_served_from_cache_until_it_ages() {
     let third = fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     assert!(!third.cached);
@@ -546,18 +523,18 @@ async fn different_parts_or_a_zero_age_do_not_share_the_cache() {
     fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     let other_parts = fixture
         .application
         .read_page
-        .execute(command(&["text"], "auto"))
+        .execute(command(&["text"], None))
         .await
         .unwrap();
     assert!(!other_parts.cached);
-    let mut fresh = command(&["markdown"], "auto");
-    fresh.max_age_seconds = Some(0);
+    let mut fresh = command(&["markdown"], None);
+    fresh.request.limits.max_age_seconds = Some(0);
     assert!(
         !fixture
             .application
@@ -572,8 +549,9 @@ async fn different_parts_or_a_zero_age_do_not_share_the_cache() {
 #[tokio::test]
 async fn a_read_with_credentials_is_never_cached_and_hides_the_cookies_it_received() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut private = command(&["markdown", "http"], "fetch");
-    private.headers = vec![("Authorization".to_owned(), "Bearer abc".to_owned())];
+    let mut private = command(&["markdown", "http"], Some(false));
+    private.request.request.headers =
+        BTreeMap::from([("Authorization".to_owned(), "Bearer abc".to_owned())]);
     let first = fixture
         .application
         .read_page
@@ -597,7 +575,7 @@ async fn a_read_with_credentials_is_never_cached_and_hides_the_cookies_it_receiv
 #[tokio::test]
 async fn capabilities_gate_the_browser_and_ignoring_robots() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut reader_only = command(&["screenshot"], "auto");
+    let mut reader_only = command(&["screenshot"], None);
     reader_only.caller = caller(&[Capability::Read]);
     assert_eq!(
         fixture
@@ -609,8 +587,8 @@ async fn capabilities_gate_the_browser_and_ignoring_robots() {
             .code(),
         ErrorCode::Forbidden
     );
-    let mut ignoring = command(&["text"], "auto");
-    ignoring.should_ignore_robots = true;
+    let mut ignoring = command(&["text"], None);
+    ignoring.request.request.ignore_robots = true;
     assert_eq!(
         fixture
             .application
@@ -621,7 +599,7 @@ async fn capabilities_gate_the_browser_and_ignoring_robots() {
             .code(),
         ErrorCode::Forbidden
     );
-    let mut searcher = command(&["text"], "auto");
+    let mut searcher = command(&["text"], None);
     searcher.caller = caller(&[Capability::Search]);
     assert_eq!(
         fixture
@@ -639,16 +617,11 @@ async fn capabilities_gate_the_browser_and_ignoring_robots() {
 #[tokio::test]
 async fn invalid_input_names_its_field() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut bad_url = command(&["text"], "auto");
-    bad_url.url = "ftp://example.com".to_owned();
-    let mut bad_header = command(&["text"], "auto");
-    bad_header.headers = vec![("Host".to_owned(), "evil".to_owned())];
-    for (invalid, field) in [
-        (bad_url, "url"),
-        (command(&["text"], "teleport"), "via"),
-        (command(&["text"], "partial"), "want"),
-        (bad_header, "header"),
-    ] {
+    let mut bad_url = command(&["text"], None);
+    bad_url.request.url = "ftp://example.com".to_owned();
+    let mut bad_header = command(&["text"], None);
+    bad_header.request.request.headers = BTreeMap::from([("Host".to_owned(), "evil".to_owned())]);
+    for (invalid, field) in [(bad_url, "url"), (bad_header, "header")] {
         let error = fixture
             .application
             .read_page
@@ -661,50 +634,43 @@ async fn invalid_input_names_its_field() {
 }
 
 #[tokio::test]
-async fn long_parts_are_cut_and_named_as_truncated() {
+async fn a_text_cut_short_says_how_much_of_it_came_back() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut short = command(&["text", "markdown"], "fetch");
-    short.max_chars = Some(40);
-    let content = fixture
-        .application
-        .read_page
-        .execute(short)
-        .await
-        .unwrap()
-        .content
-        .unwrap();
-    let text = content.text.unwrap();
-    assert_eq!(text.chars().count(), 40);
-    let cut: Vec<WantedPart> = content.truncated.iter().map(|part| part.part).collect();
-    assert_eq!(cut, [WantedPart::Text, WantedPart::Markdown]);
-    assert_eq!(content.truncated[0].offset, 0);
-    assert_eq!(content.truncated[0].returned_chars, 40);
-    let total_chars = content.truncated[0].total_chars;
-    assert!(total_chars > 40);
-
-    let mut rest = command(&["text"], "fetch");
-    rest.max_chars = Some(40);
-    rest.offset = 40;
-    let next = fixture
-        .application
-        .read_page
-        .execute(rest)
-        .await
-        .unwrap()
-        .content
-        .unwrap();
-    assert_ne!(next.text.unwrap(), text);
-    assert_eq!(next.truncated[0].offset, 40);
-    assert_eq!(content.truncated[0].next_offset, Some(40));
-    assert_eq!(next.truncated[0].total_chars, total_chars);
+    let read = reading(
+        &fixture,
+        asking(json!({ "select": {
+            "text": { "max_chars": 40 },
+            "markdown": { "max_chars": 10, "offset": 5 },
+            "html": true
+        } })),
+    )
+    .await;
+    let content = read.content.unwrap();
+    assert_eq!(content.text.unwrap().chars().count(), 40);
+    assert_eq!(content.markdown.unwrap().chars().count(), 10);
+    assert!(content.html.unwrap().chars().count() > 40);
+    let notes = serde_json::to_value(&read.notes).unwrap();
+    assert_eq!(notes.as_array().unwrap().len(), 2);
+    let total = notes[0]["total_chars"].as_u64().unwrap();
+    assert!(total > 40);
+    assert_eq!(
+        notes[0],
+        json!({
+            "option": "select.text", "code": "cut", "total_chars": total,
+            "offset": 0, "returned_chars": 40, "next_offset": 40
+        })
+    );
+    assert_eq!(notes[1]["option"], "select.markdown");
+    assert_eq!(notes[1]["offset"], 5);
+    assert_eq!(notes[1]["next_offset"], 15);
 }
 
 #[tokio::test]
 async fn a_screenshot_comes_from_the_browser_with_the_requested_options() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut shot = command(&["screenshot", "text"], "auto");
-    shot.wait_for = Some("main".to_owned());
-    shot.should_capture_full_page = true;
+    let mut shot =
+        asking(json!({ "select": { "text": true, "screenshot": { "full_page": true } } }));
+    shot.request.page.wait_for = Some("main".to_owned());
     let read = fixture
         .application
         .read_page
@@ -730,7 +696,10 @@ async fn a_screenshot_comes_from_the_browser_with_the_requested_options() {
         .unwrap();
     assert_eq!(image.media_type, "image/png");
     assert_eq!(image.bytes, b"png");
-    shot.should_inline_screenshot = true;
+    shot.request.select.screenshot = Some(AskedWith::With(ScreenshotOptions {
+        full_page: true,
+        inline: true,
+    }));
     let inlined = fixture.application.read_page.execute(shot).await.unwrap();
     assert_eq!(
         inlined
@@ -743,7 +712,7 @@ async fn a_screenshot_comes_from_the_browser_with_the_requested_options() {
         Some("cG5n")
     );
     let requests = fixture.renderer.requests.lock().unwrap();
-    assert!(requests[0].should_capture_screenshot && requests[0].should_capture_full_page);
+    assert_eq!(requests[0].picture, Some(PagePicture::Whole));
     assert_eq!(requests[0].wait_for.as_deref(), Some("main"));
     assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
 }
@@ -754,7 +723,7 @@ async fn history_shows_a_key_only_its_own_reads() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     let own = fixture
@@ -826,7 +795,7 @@ async fn expired_reads_lose_their_record_and_their_stored_content() {
     fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     assert_eq!(fixture.application.expire_reads.execute().await.unwrap(), 0);
@@ -868,7 +837,7 @@ async fn a_page_that_does_not_exist_fails_without_trying_the_browser() {
         let read = fixture
             .application
             .read_page
-            .execute(command(&["markdown"], "auto"))
+            .execute(command(&["markdown"], None))
             .await
             .unwrap();
         assert!(!read.ok, "{status}");
@@ -888,7 +857,7 @@ async fn a_refusal_a_browser_may_pass_is_tried_in_the_browser() {
         let read = fixture
             .application
             .read_page
-            .execute(command(&["markdown"], "auto"))
+            .execute(command(&["markdown"], None))
             .await
             .unwrap();
         assert!(read.ok, "{status}");
@@ -909,7 +878,7 @@ async fn the_browser_reports_the_response_it_received_and_hides_cookies_of_a_cre
     let open = fixture
         .application
         .read_page
-        .execute(command(&["http"], "browser"))
+        .execute(command(&["http"], Some(true)))
         .await
         .unwrap();
     let response = open.content.unwrap().http.unwrap();
@@ -919,8 +888,8 @@ async fn the_browser_reports_the_response_it_received_and_hides_cookies_of_a_cre
         value: "sid=1".to_owned()
     }));
 
-    let mut signed = command(&["http"], "browser");
-    signed.cookies = vec![("session".to_owned(), "abc".to_owned())];
+    let mut signed = command(&["http"], Some(true));
+    signed.request.request.cookies = BTreeMap::from([("session".to_owned(), "abc".to_owned())]);
     let hidden = fixture.application.read_page.execute(signed).await.unwrap();
     let response = hidden.content.unwrap().http.unwrap();
     assert!(response.headers.contains(&HeaderDto {
@@ -944,7 +913,7 @@ async fn an_error_page_in_the_browser_is_a_failure_not_content() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     assert!(!read.ok);
@@ -961,7 +930,7 @@ async fn an_error_page_in_the_browser_is_a_failure_not_content() {
     let read = forced
         .application
         .read_page
-        .execute(command(&["markdown"], "browser"))
+        .execute(command(&["markdown"], Some(true)))
         .await
         .unwrap();
     assert_eq!(read.failure.unwrap().detail, "the server answered 404");
@@ -979,7 +948,7 @@ async fn a_document_that_is_not_a_page_fails_without_trying_the_browser() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["markdown"], "auto"))
+        .execute(command(&["markdown"], None))
         .await
         .unwrap();
     assert!(!read.ok);
@@ -994,15 +963,32 @@ async fn a_document_that_is_not_a_page_fails_without_trying_the_browser() {
 #[tokio::test]
 async fn a_query_brings_the_passages_that_match_it() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut asking = command(&["metadata"], "auto");
-    asking.query = Some("sufficiency rule".to_owned());
-    let read = fixture.application.read_page.execute(asking).await.unwrap();
-    let content = read.content.unwrap();
-    let matches = content.matches.unwrap();
-    assert!(!matches.is_empty());
-    assert!(matches[0].contains("sufficiency rule"));
-    assert!(content.text.is_none());
-    assert_eq!(read.via.as_deref(), Some("fetch"));
+    let one = reading(
+        &fixture,
+        asking(
+            json!({ "select": { "matches": { "query": "sufficiency rule", "max_chars": 14 } } }),
+        ),
+    )
+    .await;
+    assert_eq!(one.via.as_deref(), Some("fetch"));
+    assert_eq!(
+        serde_json::to_value(one.content.unwrap()).unwrap(),
+        json!({ "matches": ["This paragraph"] })
+    );
+    let named = reading(
+        &fixture,
+        asking(json!({ "select": { "matches": {
+            "query": { "rule": "sufficiency", "nothing": "zeppelin" }, "limit": 1
+        } }, "page": { "render": false } })),
+    )
+    .await;
+    let content = serde_json::to_value(named.content.unwrap()).unwrap();
+    assert_eq!(content["matches"]["nothing"], json!([]));
+    assert_eq!(content["matches"]["rule"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        serde_json::to_value(&named.notes).unwrap(),
+        json!([{ "option": "select.matches.query.nothing", "code": "no_match" }])
+    );
 }
 
 #[tokio::test]
@@ -1017,7 +1003,7 @@ async fn a_site_that_describes_the_address_answers_metadata_without_loading_the_
     let read = fixture
         .application
         .read_page
-        .execute(command(&["metadata"], "auto"))
+        .execute(command(&["metadata"], None))
         .await
         .unwrap();
     assert!(read.ok);
@@ -1042,7 +1028,7 @@ async fn what_the_site_says_survives_a_page_that_refuses_to_load() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["metadata", "markdown"], "auto"))
+        .execute(command(&["metadata", "markdown"], None))
         .await
         .unwrap();
     assert!(read.ok);
@@ -1072,7 +1058,7 @@ async fn what_the_site_says_wins_over_the_page_and_the_page_fills_the_rest() {
     let read = fixture
         .application
         .read_page
-        .execute(command(&["metadata", "markdown"], "auto"))
+        .execute(command(&["metadata", "markdown"], None))
         .await
         .unwrap();
     assert_eq!(read.via.as_deref(), Some("fetch"));
@@ -1100,7 +1086,7 @@ async fn a_site_that_does_not_know_the_address_or_fails_changes_nothing() {
         let read = fixture
             .application
             .read_page
-            .execute(command(&["metadata"], "auto"))
+            .execute(command(&["metadata"], None))
             .await
             .unwrap();
         assert!(read.ok);
@@ -1114,59 +1100,74 @@ async fn a_site_that_does_not_know_the_address_or_fails_changes_nothing() {
 }
 
 #[test]
-fn a_request_is_grouped_and_an_option_outside_its_group_is_refused() {
-    let request: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/","want":["text"],
-            "request":{"headers":{"accept-language":"es"},"ignore_robots":true},
-            "select":{"main_content":true,"query":"price","max_chars":50},
-            "limits":{"max_age_seconds":0,"max_cost":9,"max_bytes":1000,"timeout_ms":2000}}"#,
-    )
-    .unwrap();
-    let command = request.into_command(caller(&[Capability::Read]));
-    assert_eq!(
-        command.headers,
-        [("accept-language".to_owned(), "es".to_owned())]
-    );
-    assert_eq!(command.timeout_ms, Some(2000));
-    assert!(command.should_ignore_robots && command.should_keep_main_content_only);
-    assert_eq!(
-        (command.max_cost, command.max_bytes, command.max_chars),
-        (Some(9), Some(1000), Some(50))
-    );
-    for flat in [
-        r#"{"url":"https://example.com/","wait_for":"main"}"#,
-        r#"{"url":"https://example.com/","include":"main"}"#,
-        r#"{"url":"https://example.com/","page":{"headers":{}}}"#,
-        r#"{"url":"https://example.com/","request":{"timeout_ms":5}}"#,
-        r#"{"url":"https://example.com/","want":["fields"]}"#,
-        r#"{"url":"https://example.com/","want":["matches"]}"#,
-        r#"{"url":"https://example.com/","select":{"include":["main"]}}"#,
+fn an_option_outside_its_place_or_a_switch_that_is_not_true_is_refused() {
+    for refused in [
+        json!({ "want": ["text"] }),
+        json!({ "via": "browser" }),
+        json!({ "wait_for": "main" }),
+        json!({ "include": "main" }),
+        json!({ "page": { "headers": {} } }),
+        json!({ "page": { "render": null } }),
+        json!({ "page": { "capture": ["/api/"] } }),
+        json!({ "request": { "timeout_ms": 5 } }),
+        json!({ "scope": { "include": ["main"] } }),
+        json!({ "select": { "include": "main" } }),
+        json!({ "select": { "program": true } }),
+        json!({ "select": { "text": false } }),
+        json!({ "select": { "text": null } }),
+        json!({ "select": { "text": {} } }),
+        json!({ "select": { "text": { "main_content": false } } }),
+        json!({ "select": { "html": { "main_content": true } } }),
+        json!({ "select": { "links": { "max_chars": 5 } } }),
+        json!({ "select": { "metadata": false } }),
+        json!({ "select": { "fields": true } }),
+        json!({ "select": { "matches": true } }),
+        json!({ "select": { "matches": { "limit": 2 } } }),
+        json!({ "select": { "matches": { "query": ["a"] } } }),
+        json!({ "select": { "network": { "body": true, "fields": {} } } }),
+        json!({ "select": { "network": { "url_contains": ["a"], "body": {} } } }),
+        json!({ "select": { "network": { "url_contains": ["a"], "body": false } } }),
     ] {
+        let mut request = refused.clone();
+        request["url"] = json!("https://example.com/");
         assert!(
-            serde_json::from_str::<ReadPageRequest>(flat).is_err(),
-            "{flat}"
+            serde_json::from_value::<ReadPageRequest>(request).is_err(),
+            "{refused}"
         );
     }
 }
 
+#[test]
+fn a_request_written_out_and_read_again_is_the_same() {
+    let request = json!({
+        "url": "https://example.com/",
+        "request": { "headers": { "accept-language": "es" }, "ignore_robots": true },
+        "page": { "render": true, "wait_for": "h1" },
+        "scope": { "include": "main" },
+        "select": {
+            "metadata": true,
+            "text": { "main_content": true, "max_chars": 50 },
+            "matches": { "query": { "price": "price" }, "limit": 2 },
+            "fields": { "title": "h1", "tags": [{ "selector": ".tag", "exclude": "i" }] },
+            "network": { "url_contains": ["/api/"], "body": { "fields": { "name": "$.name" } } }
+        },
+        "limits": { "max_age_seconds": 0 }
+    });
+    let read: ReadPageRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(read).unwrap(), request);
+}
+
 #[tokio::test]
 async fn anything_that_needs_a_live_page_goes_straight_to_the_browser() {
-    for prepare in [
-        (|command: &mut ReadPageCommand| command.wait_for = Some("main".to_owned()))
-            as fn(&mut ReadPageCommand),
-        |command| command.should_include_frames = true,
-        |command| {
-            command.viewport = Some(Viewport {
-                width: 390,
-                height: 844,
-            })
-        },
-        |command| command.actions = vec![PageAction::ScrollToBottom {}],
+    for page in [
+        json!({ "wait_for": "main" }),
+        json!({ "include_frames": true }),
+        json!({ "viewport": { "width": 390, "height": 844 } }),
+        json!({ "actions": [{ "do": "scroll_to_bottom" }] }),
+        json!({ "render": true }),
     ] {
         let fixture = fixture(Ok((200, ARTICLE)), true);
-        let mut asking = command(&["metadata", "markdown"], "auto");
-        prepare(&mut asking);
-        let read = fixture.application.read_page.execute(asking).await.unwrap();
+        let read = reading(&fixture, asking(json!({ "page": page }))).await;
         assert_eq!(read.via.as_deref(), Some("browser:scripted"));
         assert_eq!(steps(&read), [pair("browser:scripted", "answered")]);
         assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
@@ -1174,36 +1175,10 @@ async fn anything_that_needs_a_live_page_goes_straight_to_the_browser() {
 }
 
 #[tokio::test]
-async fn a_way_that_cannot_do_what_was_asked_is_refused_naming_the_group() {
-    let fixture = fixture(Ok((200, ARTICLE)), true);
-    let mut waiting = command(&["text"], "fetch");
-    waiting.wait_for = Some("main".to_owned());
-    let mut selecting = command(&["metadata"], "partial");
-    selecting.include = Some("main".to_owned());
-    for (asking, field) in [
-        (waiting, "page"),
-        (selecting, "select"),
-        (command(&["text"], "partial"), "want"),
-        (command(&["screenshot"], "fetch"), "want"),
-    ] {
-        let refused = fixture
-            .application
-            .read_page
-            .execute(asking)
-            .await
-            .unwrap_err();
-        assert_eq!(refused.code(), ErrorCode::Validation);
-        assert!(refused.to_string().contains(field), "{refused}");
-    }
-    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
-    assert!(fixture.renderer.requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn a_page_is_needed_and_nothing_can_render_fails_without_a_partial_answer() {
     let fixture = fixture(Ok((200, ARTICLE)), false);
-    let mut waiting = command(&["text"], "auto");
-    waiting.wait_for = Some("main".to_owned());
+    let mut waiting = command(&["text"], None);
+    waiting.request.page.wait_for = Some("main".to_owned());
     let read = fixture.application.read_page.execute(waiting).await;
     let is_refused = match read {
         Ok(read) => !read.ok && read.content.is_none(),
@@ -1231,70 +1206,113 @@ async fn named_fields_come_back_alone_and_never_from_the_head() {
     let content = serde_json::to_value(read.content.unwrap()).unwrap();
     assert_eq!(
         content.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["fields", "notes"]
+        ["fields"]
     );
     assert!(content["fields"]["title"].is_string());
     assert!(content["fields"]["links"].is_array());
-
-    let headless: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/","via":"partial","select":{"fields":{"title":"title"}}}"#,
-    )
-    .unwrap();
-    let refused = fixture
-        .application
-        .read_page
-        .execute(headless.into_command(caller(&[Capability::Read])))
-        .await
-        .unwrap_err();
-    assert!(refused.to_string().contains("select.fields"), "{refused}");
 }
 
 #[tokio::test]
-async fn blocking_and_capturing_use_the_browser_and_return_what_the_page_loaded() {
+async fn the_requests_of_a_page_come_from_the_browser_with_the_bodies_asked_for() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let request: ReadPageRequest = serde_json::from_str(
-        r#"{"url":"https://example.com/article","want":["metadata"],
-            "page":{"block":["image","font"],"capture":["/api/"]}}"#,
+    let read = reading(
+        &fixture,
+        asking(json!({
+            "page": { "block": ["image", "font"] },
+            "select": { "network": { "url_contains": ["/api/"], "body": true } }
+        })),
     )
-    .unwrap();
-    let read = fixture
-        .application
-        .read_page
-        .execute(request.into_command(caller(&[Capability::Read, Capability::Render])))
-        .await
-        .unwrap();
+    .await;
     assert_eq!(read.via.as_deref(), Some("browser:scripted"));
+    assert!(read.notes.is_empty());
     let sent = fixture.renderer.requests.lock().unwrap()[0].clone();
     assert_eq!(
         sent.blocked,
         [BlockedResource::Image, BlockedResource::Font]
     );
-    assert_eq!(sent.captures, ["/api/"]);
-    let captured = read.content.unwrap().captured.unwrap();
-    assert_eq!(captured[0].body.as_deref(), Some(r#"{"items":[1]}"#));
-
-    let mut empty = command(&["metadata"], "auto");
-    empty.captures = vec![" ".to_owned()];
-    let refused = fixture
-        .application
-        .read_page
-        .execute(empty)
-        .await
-        .unwrap_err();
-    assert!(refused.to_string().contains("page.capture"), "{refused}");
-    assert!(
-        serde_json::from_str::<ReadPageRequest>(
-            r#"{"url":"https://example.com/","page":{"block":["script"]}}"#
-        )
-        .is_err()
+    assert_eq!(
+        sent.network,
+        Some(NetworkFilter {
+            url_contains: vec!["/api/".to_owned()],
+            should_keep_bodies: true
+        })
     );
+    let network = read.content.unwrap().network.unwrap();
+    assert_eq!(network[0].body, Some(json!(r#"{"items":[1]}"#)));
+
+    let summary = reading(&fixture, command(&["network"], None)).await;
+    assert!(summary.ok);
+    assert_eq!(
+        fixture.renderer.requests.lock().unwrap()[1].network,
+        Some(NetworkFilter::everything())
+    );
+}
+
+#[tokio::test]
+async fn the_values_of_a_json_body_replace_it_and_a_body_that_is_not_whole_is_never_read() {
+    let mut cut = exchange(Some(r#"{"items":[1]}"#));
+    cut.is_truncated = true;
+    let fixture = Scene {
+        exchanges: vec![
+            exchange(Some(r#"{"items":[{"name":"One"},{"name":"Two"}]}"#)),
+            exchange(Some("<html></html>")),
+            cut,
+            exchange(None),
+        ],
+        ..Scene::default()
+    }
+    .staged();
+    let read = reading(
+        &fixture,
+        asking(json!({ "select": { "network": {
+            "url_contains": ["/api/"],
+            "body": { "fields": { "names": ["$.items[*].name"], "total": "$.total" } }
+        } } })),
+    )
+    .await;
+    let network = read.content.unwrap().network.unwrap();
+    assert_eq!(
+        network[0].body,
+        Some(json!({ "names": ["One", "Two"], "total": null }))
+    );
+    assert!(network[1..].iter().all(|exchange| exchange.body.is_none()));
+    let mut notes: Vec<(String, ReadNoteCode)> = read
+        .notes
+        .into_iter()
+        .map(|note| (note.option, note.code))
+        .collect();
+    notes.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(notes.len(), 4);
+    for code in [
+        ReadNoteCode::Unavailable,
+        ReadNoteCode::Cut,
+        ReadNoteCode::NotJson,
+    ] {
+        assert!(notes.contains(&("select.network.body".to_owned(), code)));
+    }
+    assert!(notes.contains(&(
+        "select.network.body.fields.total".to_owned(),
+        ReadNoteCode::NoMatch
+    )));
+}
+
+#[tokio::test]
+async fn a_binary_file_is_answered_whether_or_not_its_links_are_followed() {
+    let fixture = fixture(Ok((200, "\u{0}\u{1}not a page")), false);
+    let mut file = command(&["file", "http"], None);
+    let alone = reading(&fixture, file.clone()).await;
+    assert!(alone.ok, "{:?}", alone.failure);
+    file.trail = Some(PageTrail::Links);
+    let followed = reading(&fixture, file).await;
+    assert!(followed.ok, "{:?}", followed.failure);
+    assert!(followed.content.unwrap().file.is_some());
 }
 
 #[tokio::test]
 async fn a_rendered_page_larger_than_the_limit_is_refused() {
     let fixture = fixture(Ok((200, SHELL)), true);
-    let mut small = command(&["markdown"], "browser");
-    small.max_bytes = Some(20);
+    let mut small = command(&["markdown"], Some(true));
+    small.request.limits.max_bytes = Some(20);
     let read = fixture.application.read_page.execute(small).await.unwrap();
     assert_eq!(read.failure.unwrap().code, FailureCodeDto::TooLarge);
 }
@@ -1312,41 +1330,35 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
         },
     );
     let browsing = caller(&[Capability::Read, Capability::Render]);
-    let ask = |want: Vec<WantedPart>, select: SelectOptions| {
-        ReadOpenPageCommand::new(
-            browsing.clone(),
-            "session-1".to_owned(),
-            want,
-            select,
-            false,
-        )
+    let ask = |body: serde_json::Value| {
+        let mut read = asking(body).request;
+        ReadOpenPageCommand {
+            caller: browsing.clone(),
+            session_id: "session-1".to_owned(),
+            steps: Vec::new(),
+            scope: std::mem::take(&mut read.scope),
+            select: read.select,
+        }
     };
     let page = fixture
         .application
         .read_open_page
-        .execute(ask(
-            vec![
-                WantedPart::Metadata,
-                WantedPart::Text,
-                WantedPart::Screenshot,
-            ],
-            SelectOptions {
-                max_chars: Some(20),
-                fields: Some(BTreeMap::from([(
-                    "heading".to_owned(),
-                    FieldSpec::First("h1".to_owned()),
-                )])),
-                ..SelectOptions::default()
-            },
-        ))
+        .execute(ask(json!({ "select": {
+            "metadata": true,
+            "screenshot": true,
+            "text": { "max_chars": 20 },
+            "fields": { "heading": "h1" }
+        } })))
         .await
         .unwrap();
-    assert_eq!(page.url, "https://example.com/after-login");
-    assert_eq!(page.content.metadata.unwrap().title.unwrap(), "An article");
-    assert_eq!(page.content.text.unwrap().chars().count(), 20);
-    assert_eq!(page.content.truncated[0].part, WantedPart::Text);
-    assert_eq!(page.content.fields.unwrap()["heading"], "An article");
-    let screenshot = page.content.screenshot.unwrap();
+    assert_eq!(page.url.as_deref(), Some("https://example.com/after-login"));
+    assert_eq!(page.notes[0].option, "select.text");
+    assert_eq!(page.notes[0].next_offset, Some(20));
+    let content = page.content.unwrap();
+    assert_eq!(content.metadata.unwrap().title.unwrap(), "An article");
+    assert_eq!(content.text.unwrap().chars().count(), 20);
+    assert_eq!(content.fields.unwrap()["heading"], "An article");
+    let screenshot = content.screenshot.unwrap();
     assert_eq!(
         (
             screenshot.url,
@@ -1357,43 +1369,55 @@ async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
     );
     assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
 
-    let refused = fixture
+    let mut stepping = ask(json!({}));
+    stepping.steps = vec![SessionStep::Act {
+        action: PageAction::Reload {},
+    }];
+    let stepped = fixture
         .application
         .read_open_page
-        .execute(ask(vec![WantedPart::Http], SelectOptions::default()))
+        .execute(stepping.clone())
         .await
-        .unwrap_err();
-    assert_eq!(refused.code(), ErrorCode::Validation);
-    let whole = |caller: Caller, session: &str| {
-        let select = SelectOptions::default();
-        ReadOpenPageCommand::new(caller, session.to_owned(), Vec::new(), select, false)
+        .unwrap();
+    assert_eq!((stepped.steps.len(), stepped.content), (1, None));
+
+    let code_of = async |command: ReadOpenPageCommand| {
+        fixture
+            .application
+            .read_open_page
+            .execute(command)
+            .await
+            .unwrap_err()
     };
-    let missing = whole(browsing.clone(), "session-2");
+    for (body, field) in [
+        (json!({ "select": { "http": true } }), "select.http"),
+        (json!({ "select": { "file": true } }), "select.file"),
+        (json!({ "select": { "network": true } }), "select.network"),
+        (
+            json!({ "select": { "screenshot": { "inline": true } } }),
+            "select.screenshot.inline",
+        ),
+        (
+            json!({ "select": { "metadata": true }, "scope": { "include": "h1" } }),
+            "scope",
+        ),
+    ] {
+        let refused = code_of(ask(body)).await;
+        assert!(refused.is_about(field), "{refused}");
+    }
+    let mut missing = ask(json!({}));
+    missing.session_id = "session-2".to_owned();
+    assert_eq!(code_of(missing).await.code(), ErrorCode::NotFound);
+    let mut without_a_browser = ask(json!({}));
+    without_a_browser.caller = caller(&[Capability::Read]);
     assert_eq!(
-        fixture
-            .application
-            .read_open_page
-            .execute(missing)
-            .await
-            .unwrap_err()
-            .code(),
-        ErrorCode::NotFound
-    );
-    let without_a_browser = whole(caller(&[Capability::Read]), "session-1");
-    assert_eq!(
-        fixture
-            .application
-            .read_open_page
-            .execute(without_a_browser)
-            .await
-            .unwrap_err()
-            .code(),
+        code_of(without_a_browser).await.code(),
         ErrorCode::Forbidden
     );
 }
 
 fn asking(body: serde_json::Value) -> ReadPageCommand {
-    let mut request = serde_json::json!({ "url": "https://example.com/article" });
+    let mut request = json!({ "url": "https://example.com/article" });
     request
         .as_object_mut()
         .unwrap()
@@ -1407,19 +1431,19 @@ fn asking(body: serde_json::Value) -> ReadPageCommand {
 fn a_field_that_is_not_written_right_says_what_it_takes() {
     for (field, reason) in [
         (
-            serde_json::json!(5),
+            json!(5),
             "a CSS selector or a JSONPath, a list with one field",
         ),
         (
-            serde_json::json!({ "selector": "a", "attribute": "href" }),
+            json!({ "selector": "a", "attribute": "href" }),
             "unknown field `attribute`",
         ),
         (
-            serde_json::json!({ "selector": "a", "as": "date" }),
+            json!({ "selector": "a", "as": "date" }),
             "unknown variant `date`",
         ),
     ] {
-        let error = serde_json::from_value::<ReadPageRequest>(serde_json::json!({
+        let error = serde_json::from_value::<ReadPageRequest>(json!({
             "url": "https://example.com/",
             "select": { "fields": { "value": field } }
         }))
@@ -1432,122 +1456,130 @@ fn a_field_that_is_not_written_right_says_what_it_takes() {
 async fn a_selection_that_cannot_work_is_refused_by_name_before_anything_is_read() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
     for (body, field) in [
+        (json!({ "scope": { "include": "main[" } }), "scope.include"),
+        (json!({ "scope": { "exclude": "" } }), "scope.exclude"),
         (
-            serde_json::json!({ "select": { "include": "main[" } }),
-            "select.include",
+            json!({ "scope": { "include": "main" }, "select": { "metadata": true, "data": true } }),
+            "scope",
         ),
         (
-            serde_json::json!({ "select": { "exclude": "" } }),
-            "select.exclude",
+            json!({ "scope": { "include": "main" }, "select": { "fields": { "a": "$..a" } } }),
+            "scope",
         ),
         (
-            serde_json::json!({ "select": { "fields": { "items": [{ "selector": "li", "fields": { "name": "b[[" } }] } } }),
+            json!({ "select": { "fields": { "items": [{ "selector": "li", "fields": { "name": "b[[" } }] } } }),
             "select.fields.items.name",
         ),
         (
-            serde_json::json!({ "select": { "fields": { "items": ["li", "a"] } } }),
+            json!({ "select": { "fields": { "items": ["li", "a"] } } }),
             "select.fields.items",
         ),
         (
-            serde_json::json!({ "select": { "fields": { "items": [["li"]] } } }),
+            json!({ "select": { "fields": { "items": [["li"]] } } }),
             "select.fields.items",
         ),
         (
-            serde_json::json!({ "select": { "fields": { "title": { "selector": "h1" } } } }),
+            json!({ "select": { "fields": { "title": { "selector": "h1" } } } }),
             "select.fields.title",
         ),
         (
-            serde_json::json!({ "select": { "fields": { "both": { "selector": "li", "as": "html", "fields": { "a": "a" } } } } }),
+            json!({ "select": { "fields": { "both": { "selector": "li", "as": "html", "fields": { "a": "a" } } } } }),
             "select.fields.both",
         ),
         (
-            serde_json::json!({ "want": ["links"], "select": { "main_content": true } }),
-            "select.main_content",
-        ),
-        (
-            serde_json::json!({ "want": ["metadata"], "select": { "include": "main" } }),
-            "select.include",
-        ),
-        (
-            serde_json::json!({ "select": { "query": "  " } }),
-            "select.query",
-        ),
-        (
-            serde_json::json!({ "want": ["links"], "select": { "max_chars": 10 } }),
-            "select.max_chars",
-        ),
-        (
-            serde_json::json!({ "select": { "offset": 10, "fields": { "title": "h1" } } }),
-            "select.offset",
-        ),
-        (
-            serde_json::json!({ "want": ["text"], "select": { "max_chars": 0 } }),
-            "select.max_chars",
-        ),
-        (
-            serde_json::json!({ "limits": { "timeout_ms": 0 } }),
-            "limits.timeout_ms",
-        ),
-        (
-            serde_json::json!({ "limits": { "max_bytes": 0 } }),
-            "limits.max_bytes",
-        ),
-        (
-            serde_json::json!({ "via": "fetch", "page": { "full_page": true } }),
-            "page.full_page",
-        ),
-        (
-            serde_json::json!({ "via": "partial", "select": { "query": "a" } }),
-            "select.query",
-        ),
-        (
-            serde_json::json!({ "via": "partial", "select": { "fields": { "a": "$.a" } } }),
-            "select.fields",
-        ),
-        (
-            serde_json::json!({ "via": "fetch", "page": { "capture": ["/api/"] } }),
-            "page.capture",
-        ),
-        (
-            serde_json::json!({ "via": "fetch", "want": ["screenshot"], "page": { "full_page": true } }),
-            "want",
-        ),
-        (
-            serde_json::json!({ "via": "fetch", "page": { "block": ["image"], "include_frames": true } }),
-            "page.block",
-        ),
-        (
-            serde_json::json!({ "select": { "include": "main", "fields": { "a": "$..a" } } }),
-            "select.include",
-        ),
-        (
-            serde_json::json!({ "select": { "fields": { "a": "$..a[" } } }),
+            json!({ "select": { "fields": { "a": { "selector": "li", "exclude": "b[" } } } }),
             "select.fields.a",
         ),
         (
-            serde_json::json!({ "want": ["file"], "page": { "capture": ["/api/"] } }),
-            "want",
+            json!({ "select": { "fields": { "a": { "selector": "li@class", "exclude": "b" } } } }),
+            "select.fields.a",
         ),
         (
-            serde_json::json!({ "via": "program:prices", "want": ["text"] }),
-            "want",
+            json!({ "select": { "fields": { "a": "$..a[" } } }),
+            "select.fields.a",
         ),
         (
-            serde_json::json!({ "via": "program:prices", "request": { "headers": { "a": "b" } } }),
-            "request.headers",
+            json!({ "select": { "matches": { "query": "  " } } }),
+            "select.matches.query",
         ),
         (
-            serde_json::json!({ "via": "program:prices", "page": { "wait_for": "h1" } }),
+            json!({ "select": { "matches": { "query": {} } } }),
+            "select.matches.query",
+        ),
+        (
+            json!({ "select": { "matches": { "query": { "a": "" } } } }),
+            "select.matches.query.a",
+        ),
+        (
+            json!({ "select": { "matches": { "query": "a", "limit": 6 } } }),
+            "select.matches.limit",
+        ),
+        (
+            json!({ "select": { "matches": { "query": "a", "max_chars": 0 } } }),
+            "select.matches.max_chars",
+        ),
+        (
+            json!({ "select": { "text": { "max_chars": 0 } } }),
+            "select.text.max_chars",
+        ),
+        (
+            json!({ "select": { "network": { "url_contains": ["a", " "] } } }),
+            "select.network.url_contains[1]",
+        ),
+        (
+            json!({ "select": { "network": { "url_contains": vec!["a"; 11] } } }),
+            "select.network.url_contains",
+        ),
+        (
+            json!({ "select": { "network": { "body": true } } }),
+            "select.network.body",
+        ),
+        (
+            json!({ "select": { "network": { "url_contains": ["a"], "body": { "fields": { "a": "h1" } } } } }),
+            "select.network.body.fields",
+        ),
+        (
+            json!({ "select": { "network": { "url_contains": ["a"], "body": { "fields": { "a": "$[" } } } } }),
+            "select.network.body.fields.a",
+        ),
+        (
+            json!({ "page": { "render": false, "wait_for": "h1" } }),
             "page.wait_for",
         ),
         (
-            serde_json::json!({ "via": "program:prices", "select": { "query": "a" } }),
-            "select.query",
+            json!({ "page": { "render": false, "block": ["image"], "include_frames": true } }),
+            "page.block",
         ),
         (
-            serde_json::json!({ "via": "program:prices", "limits": { "timeout_ms": 5 } }),
+            json!({ "page": { "render": false }, "select": { "screenshot": true } }),
+            "select.screenshot",
+        ),
+        (
+            json!({ "page": { "render": false }, "select": { "network": true } }),
+            "select.network",
+        ),
+        (
+            json!({ "page": { "render": true }, "select": { "file": true } }),
+            "select.file",
+        ),
+        (
+            json!({ "select": { "file": true, "network": true } }),
+            "select.file",
+        ),
+        (json!({ "page": { "wait_for": " " } }), "page.wait_for"),
+        (
+            json!({ "page": { "actions": [{ "do": "reload" }, { "do": "click", "selector": "" }] } }),
+            "page.actions[1].selector",
+        ),
+        (
+            json!({ "page": { "actions": [{ "do": "wait", "milliseconds": 0 }] } }),
+            "page.actions[0].milliseconds",
+        ),
+        (
+            json!({ "limits": { "timeout_ms": 0 } }),
             "limits.timeout_ms",
         ),
+        (json!({ "limits": { "max_bytes": 0 } }), "limits.max_bytes"),
     ] {
         let error = fixture
             .application
@@ -1566,24 +1598,21 @@ async fn a_selection_that_cannot_work_is_refused_by_name_before_anything_is_read
 #[tokio::test]
 async fn what_a_selector_did_not_find_is_told_beside_the_content() {
     let fixture = fixture(Ok((200, ARTICLE)), false);
-    let content = fixture
-        .application
-        .read_page
-        .execute(asking(serde_json::json!({
+    let read = reading(
+        &fixture,
+        asking(json!({
             "select": { "fields": { "title": "h1", "price": ".price", "tags": [".tag"] } }
-        })))
-        .await
-        .unwrap()
-        .content
-        .unwrap();
-    let content = serde_json::to_value(content).unwrap();
+        })),
+    )
+    .await;
+    let content = serde_json::to_value(read.content.unwrap()).unwrap();
     assert_eq!(
         content["fields"],
-        serde_json::json!({ "title": "An article", "price": null, "tags": [] })
+        json!({ "title": "An article", "price": null, "tags": [] })
     );
     assert_eq!(
-        content["notes"],
-        serde_json::json!([
+        serde_json::to_value(&read.notes).unwrap(),
+        json!([
             { "option": "select.fields.price", "code": "no_match" },
             { "option": "select.fields.tags", "code": "no_match" },
         ])
@@ -1591,49 +1620,32 @@ async fn what_a_selector_did_not_find_is_told_beside_the_content() {
 }
 
 #[tokio::test]
-async fn an_option_that_names_a_part_asks_for_it() {
+async fn the_answer_has_the_keys_that_were_selected() {
     for (body, parts) in [
-        (serde_json::json!({}), vec!["markdown", "metadata"]),
+        (json!({}), vec!["markdown", "metadata"]),
         (
-            serde_json::json!({ "page": {} }),
+            json!({ "page": {}, "select": {} }),
             vec!["markdown", "metadata"],
         ),
         (
-            serde_json::json!({ "select": { "query": "readable" } }),
-            vec!["matches"],
+            json!({ "scope": { "include": "article" } }),
+            vec!["markdown", "metadata"],
         ),
         (
-            serde_json::json!({ "want": ["text"], "select": { "query": "readable" } }),
+            json!({ "select": { "text": true, "matches": { "query": "readable" } } }),
             vec!["matches", "text"],
         ),
         (
-            serde_json::json!({ "page": { "full_page": true } }),
-            vec!["screenshot"],
-        ),
-        (
-            serde_json::json!({ "page": { "inline_screenshot": true } }),
-            vec!["screenshot"],
-        ),
-        (
-            serde_json::json!({ "page": { "capture": ["/api/"] } }),
-            vec!["captured"],
-        ),
-        (
-            serde_json::json!({
-                "want": ["links"],
-                "page": { "capture": ["/api/"], "full_page": true },
-                "select": { "query": "browser", "fields": { "title": "h1" } }
-            }),
-            vec!["captured", "fields", "links", "matches", "screenshot"],
+            json!({ "select": {
+                "links": true, "screenshot": { "full_page": true }, "network": true,
+                "matches": { "query": "browser" }, "fields": { "title": "h1" }
+            } }),
+            vec!["fields", "links", "matches", "network", "screenshot"],
         ),
     ] {
         let fixture = fixture(Ok((200, ARTICLE)), true);
-        let content = fixture
-            .application
-            .read_page
-            .execute(asking(body.clone()))
+        let content = reading(&fixture, asking(body.clone()))
             .await
-            .unwrap()
             .content
             .unwrap();
         let content = serde_json::to_value(content).unwrap();
@@ -1646,28 +1658,64 @@ async fn an_option_that_names_a_part_asks_for_it() {
 #[tokio::test]
 async fn a_long_part_is_read_to_its_end_following_the_next_offset() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
-    let read = async |select: serde_json::Value| {
-        let body = serde_json::json!({ "want": ["text"], "select": select });
-        fixture
-            .application
-            .read_page
-            .execute(asking(body))
-            .await
-            .unwrap()
-            .content
-            .unwrap()
+    let read = async |text: serde_json::Value| {
+        reading(&fixture, asking(json!({ "select": { "text": text } }))).await
     };
-    let whole = read(serde_json::json!({})).await;
-    assert!(whole.truncated.is_empty());
+    let whole = read(json!(true)).await;
+    assert!(whole.notes.is_empty());
     let mut pieces = String::new();
     let mut offset = Some(0);
     while let Some(from) = offset {
-        let piece = read(serde_json::json!({ "max_chars": 100, "offset": from })).await;
-        pieces.push_str(piece.text.as_deref().unwrap());
-        offset = piece.truncated[0].next_offset;
+        let piece = read(json!({ "max_chars": 100, "offset": from })).await;
+        offset = piece.notes[0].next_offset;
+        pieces.push_str(&piece.content.unwrap().text.unwrap());
         assert!(offset.is_none_or(|next| next > from));
     }
-    assert_eq!(Some(pieces), whole.text);
+    assert_eq!(Some(pieces), whole.content.unwrap().text);
+}
+
+#[tokio::test]
+async fn reads_are_paged_without_an_empty_last_page() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    for part in ["text", "markdown", "html", "links"] {
+        reading(&fixture, command(&[part], None)).await;
+    }
+    let list = |cursor, limit| {
+        fixture.application.list_reads.execute(ListReadsQuery {
+            caller: caller(&[Capability::Read]),
+            cursor,
+            limit: Some(limit),
+            should_include_every_key: false,
+        })
+    };
+    let first = list(None, 2).await.unwrap();
+    let second = list(first.next_cursor.clone(), 2).await.unwrap();
+    assert_eq!((first.items.len(), second.items.len()), (2, 2));
+    assert!(first.next_cursor.is_some() && second.next_cursor.is_none());
+    for limit in [0, 201] {
+        assert!(list(None, limit).await.unwrap_err().is_about("limit"));
+    }
+}
+
+#[tokio::test]
+async fn a_crawl_that_asks_only_for_http_facts_or_files_still_follows_links() {
+    let page = "<html><body><p>Links</p><a href=\"/a\">A</a></body></html>";
+    for part in ["http", "file"] {
+        let fixture = fixture(Ok((200, page)), false);
+        let request = serde_json::from_value(json!({
+            "url": "https://example.com/start",
+            "read": { "select": { part: true } },
+            "follow": { "max_pages": 2 }
+        }))
+        .unwrap();
+        let crawl = fixture
+            .application
+            .crawl_site
+            .execute(caller(&[Capability::Read]), request)
+            .await
+            .unwrap();
+        assert_eq!(crawl.pages.len(), 2, "{part}");
+    }
 }
 
 async fn reading(fixture: &Fixture, command: ReadPageCommand) -> ReadDto {
@@ -1700,16 +1748,12 @@ async fn a_key_without_the_render_permission_never_gets_what_a_browser_read() {
     }
     .staged();
     let renders = [Capability::Read, Capability::Render];
-    let rendered = reading(
-        &fixture,
-        as_key(1, &renders, command(&["markdown"], "auto")),
-    )
-    .await;
+    let rendered = reading(&fixture, as_key(1, &renders, command(&["markdown"], None))).await;
     assert_eq!(rendered.via.as_deref(), Some("browser:scripted"));
     for key in [1, 2] {
         let plain = reading(
             &fixture,
-            as_key(key, &[Capability::Read], command(&["markdown"], "auto")),
+            as_key(key, &[Capability::Read], command(&["markdown"], None)),
         )
         .await;
         assert_eq!(plain.via.as_deref(), Some("fetch"));
@@ -1729,7 +1773,7 @@ async fn what_a_site_sent_to_one_key_is_not_reused_for_another() {
             ..Scene::default()
         }
         .staged();
-        let ask = |key| as_key(key, &[Capability::Read], command(&["text"], "auto"));
+        let ask = |key| as_key(key, &[Capability::Read], command(&["text"], None));
         assert!(!reading(&fixture, ask(1)).await.cached);
         assert_eq!(
             reading(&fixture, ask(1)).await.cached,
@@ -1747,26 +1791,26 @@ async fn what_a_site_sent_to_one_key_is_not_reused_for_another() {
 #[tokio::test]
 async fn a_smaller_byte_limit_is_not_answered_from_a_larger_read() {
     let fixture = Scene::default().staged();
-    reading(&fixture, command(&["text"], "fetch")).await;
-    let mut smaller = command(&["text"], "fetch");
-    smaller.max_bytes = Some(2_000);
+    reading(&fixture, command(&["text"], Some(false))).await;
+    let mut smaller = command(&["text"], Some(false));
+    smaller.request.limits.max_bytes = Some(2_000);
     assert!(!reading(&fixture, smaller).await.cached);
 }
 
 #[tokio::test]
 async fn an_age_longer_than_time_itself_takes_any_stored_answer() {
     let fixture = Scene::default().staged();
-    reading(&fixture, command(&["text"], "auto")).await;
-    let mut ancient = command(&["text"], "auto");
-    ancient.max_age_seconds = Some(u64::MAX);
+    reading(&fixture, command(&["text"], None)).await;
+    let mut ancient = command(&["text"], None);
+    ancient.request.limits.max_age_seconds = Some(u64::MAX);
     assert!(reading(&fixture, ancient).await.cached);
 }
 
 #[tokio::test]
 async fn a_route_in_the_fragment_is_read_with_a_browser() {
     let fixture = Scene::default().staged();
-    let mut routed = command(&["text"], "auto");
-    routed.url = "https://example.com/#/products/123".to_owned();
+    let mut routed = command(&["text"], None);
+    routed.request.url = "https://example.com/#/products/123".to_owned();
     let read = reading(&fixture, routed).await;
     assert_eq!(read.via.as_deref(), Some("browser:scripted"));
     assert_eq!(read.url, "https://example.com/#/products/123");
@@ -1782,22 +1826,22 @@ async fn a_missing_field_is_looked_for_in_the_browser_unless_it_is_optional() {
     .staged();
     let needed = reading(
         &fixture,
-        asking(serde_json::json!({ "select": { "fields": { "price": ".price" } } })),
+        asking(json!({ "select": { "fields": { "price": ".price" } } })),
     )
     .await;
     assert_eq!(needed.via.as_deref(), Some("browser:scripted"));
     let optional = reading(
         &fixture,
-        asking(serde_json::json!({ "select": { "fields": {
+        asking(json!({ "select": { "fields": {
             "title": "h1",
             "price": { "selector": ".price", "optional": true }
         } } })),
     )
     .await;
     assert_eq!(optional.via.as_deref(), Some("fetch"));
+    assert!(optional.notes.is_empty());
     let content = optional.content.unwrap();
     assert_eq!(content.fields.unwrap()["price"], serde_json::Value::Null);
-    assert!(content.notes.is_empty());
 }
 
 #[tokio::test]
@@ -1807,18 +1851,17 @@ async fn a_rendered_page_cut_short_says_so() {
         ..Scene::default()
     }
     .staged();
-    let read = reading(&fixture, command(&["text"], "browser")).await;
-    let content = serde_json::to_value(read.content.unwrap()).unwrap();
+    let read = reading(&fixture, command(&["text"], Some(true))).await;
     assert_eq!(
-        content["notes"],
-        serde_json::json!([{ "option": "page", "code": "page_cut" }])
+        serde_json::to_value(&read.notes).unwrap(),
+        json!([{ "option": "page", "code": "page_cut" }])
     );
 }
 
 #[tokio::test]
 async fn a_damaged_answer_is_an_error_and_never_looks_like_an_absent_one() {
     let fixture = Scene::default().staged();
-    let read = reading(&fixture, command(&["text"], "auto")).await;
+    let read = reading(&fixture, command(&["text"], None)).await;
     fixture.bodies.damage_every_body();
     let opened = fixture
         .application
@@ -1829,7 +1872,7 @@ async fn a_damaged_answer_is_an_error_and_never_looks_like_an_absent_one() {
         })
         .await;
     assert_eq!(opened.unwrap_err().code(), ErrorCode::Unavailable);
-    let again = reading(&fixture, command(&["text"], "auto")).await;
+    let again = reading(&fixture, command(&["text"], None)).await;
     assert!(!again.cached);
 }
 
@@ -1842,8 +1885,8 @@ async fn the_time_limit_covers_every_step_together() {
         ..Scene::default()
     }
     .staged();
-    let mut hurried = command(&["text"], "auto");
-    hurried.timeout_ms = Some(1_500);
+    let mut hurried = command(&["text"], None);
+    hurried.request.limits.timeout_ms = Some(1_500);
     let started = tokio::time::Instant::now();
     let read = reading(&fixture, hurried).await;
     assert!(started.elapsed() <= Duration::from_millis(1_600));
@@ -1864,7 +1907,7 @@ async fn reads_at_the_same_time_never_spend_more_than_the_budget() {
         fixture.application.read_page.execute(as_key(
             1,
             &[Capability::Read],
-            command(&["text"], "fetch"),
+            command(&["text"], Some(false)),
         ))
     };
     let (first, second, third) = tokio::join!(ask(), ask(), ask());
@@ -1885,7 +1928,7 @@ async fn what_a_read_did_not_use_returns_to_the_budget() {
         ..Scene::default()
     }
     .staged();
-    let read = reading(&fixture, command(&["text"], "auto")).await;
+    let read = reading(&fixture, command(&["text"], None)).await;
     assert_eq!(read.cost, 1);
     assert_eq!(fixture.budget.spent(), Cost::new(1));
 }
@@ -1901,7 +1944,7 @@ async fn a_read_nobody_waits_for_still_pays_for_what_it_did() {
     let abandoned = fixture
         .application
         .read_page
-        .execute(command(&["text"], "auto"));
+        .execute(command(&["text"], None));
     let waited = tokio::time::timeout(Duration::from_millis(100), abandoned).await;
     assert!(waited.is_err());
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1919,7 +1962,7 @@ async fn a_crawl_reads_every_page_from_the_origin_it_started_at() {
         ..Scene::default()
     }
     .staged();
-    let request = serde_json::from_value(serde_json::json!({
+    let request = serde_json::from_value(json!({
         "url": "https://example.com/start",
         "read": { "request": { "headers": { "X-Api-Key": "secret" } } },
         "follow": { "other_sites": true, "max_pages": 2 }
@@ -1955,9 +1998,9 @@ async fn a_body_a_later_read_uses_again_outlives_the_first_read() {
         ..Scene::default()
     }
     .staged();
-    reading(&fixture, command(&["text"], "fetch")).await;
+    reading(&fixture, command(&["text"], Some(false))).await;
     fixture.clock.advance(TimeDelta::days(20));
-    let later = reading(&fixture, command(&["text"], "fetch")).await;
+    let later = reading(&fixture, command(&["text"], Some(false))).await;
     fixture.clock.advance(TimeDelta::days(11));
     assert_eq!(fixture.application.expire_reads.execute().await.unwrap(), 1);
     let kept = fixture

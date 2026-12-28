@@ -15,7 +15,7 @@ pub enum Capability {
     Search,
     /// Run scripts and stored programs.
     Run,
-    /// Use the browser: `via: browser`, the `page` group, screenshots and sessions.
+    /// Use the browser: the `page` group of a read, screenshots, network and sessions.
     Render,
     /// Store and remove programs.
     Programs,

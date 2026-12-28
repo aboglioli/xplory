@@ -11,7 +11,8 @@ use xplory_address::WebAddress;
 
 use crate::access::contract::{Budget, Caller, Capability, Cost, KeyId};
 use crate::browsing::contract::{
-    SessionDto, SessionStep, SessionStepCommand, SessionStepDto, Viewport,
+    RunSessionCommand, SessionDto, SessionRunDto, SessionStep, SessionStepCommand, SessionStepDto,
+    SessionView, SessionViewDto, Viewport, check_filled,
 };
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, DestinationGuard, PageOptions, ProfileName,
@@ -83,12 +84,12 @@ pub struct OpenSession {
     budget: Budget,
 }
 
-pub struct RunSessionStep {
+pub struct RunSession {
     registry: Arc<SessionRegistry>,
 }
 
-pub struct RunSessionSteps {
-    run_step: Arc<RunSessionStep>,
+pub struct RunSessionStep {
+    registry: Arc<SessionRegistry>,
 }
 
 pub struct CloseSession {
@@ -266,10 +267,9 @@ impl OpenSession {
                     headers: ScopedHeaders::none(),
                     cookies: Vec::new(),
                     blocked: Vec::new(),
-                    captures: Vec::new(),
+                    network: None,
                     should_include_frames: false,
                     proxy: None,
-                    should_record_exchanges: false,
                 },
                 profile.clone(),
                 registry.settings.page_timeout,
@@ -299,24 +299,16 @@ impl OpenSession {
     }
 }
 
-impl RunSessionStep {
-    pub fn new(registry: Arc<SessionRegistry>) -> Self {
-        Self { registry }
-    }
-
-    pub async fn execute(&self, command: SessionStepCommand) -> Result<SessionStepDto> {
-        command.caller.require(Capability::Render)?;
-        command.step.check(&command.caller)?;
-        let registry = &self.registry;
-        let session = registry.find(&command.caller, &command.session_id)?;
-        let guard = session.open.lock().await;
-        let Some(open) = guard.as_ref() else {
-            return Err(DomainError::not_found("session", &command.session_id));
-        };
-        session.touch(registry.clock.now());
-        let deadline = registry.settings.page_timeout;
-        let step = self.run(open, &command.step);
-        let outcome = match timeout(deadline, step).await {
+impl SessionRegistry {
+    async fn perform(
+        &self,
+        session: &Session,
+        open: &OpenPage,
+        step: &SessionStep,
+    ) -> Result<SessionStepDto> {
+        session.touch(self.clock.now());
+        let deadline = self.settings.page_timeout;
+        let outcome = match timeout(deadline, self.run(open, step)).await {
             Ok(outcome) => outcome,
             Err(_) => Err(BrowseFailure::new(
                 BrowseFailureKind::Timeout,
@@ -327,6 +319,46 @@ impl RunSessionStep {
             session.land(answer.url.clone());
         }
         outcome.map_err(browse_error)
+    }
+
+    async fn show(
+        &self,
+        session: &Session,
+        open: &OpenPage,
+        view: SessionView,
+    ) -> Result<SessionViewDto> {
+        let is_blank = open
+            .page()
+            .map_err(browse_error)?
+            .address()
+            .await
+            .map_err(browse_error)?
+            .is_none();
+        if is_blank {
+            return Err(DomainError::conflict(
+                "the session has not opened a page yet; send a goto step first",
+            ));
+        }
+        let shown = self.perform(session, open, &SessionStep::Content).await?;
+        let full_page = match view {
+            SessionView::Markup => None,
+            SessionView::WithViewportPicture => Some(false),
+            SessionView::WithWholePicture => Some(true),
+        };
+        let screenshot_base64 = match full_page {
+            None => None,
+            Some(full_page) => {
+                self.perform(session, open, &SessionStep::Screenshot { full_page })
+                    .await?
+                    .screenshot_base64
+            }
+        };
+        Ok(SessionViewDto {
+            url: shown.url.unwrap_or_default(),
+            content: shown.content.unwrap_or_default(),
+            is_truncated: shown.is_truncated,
+            screenshot_base64,
+        })
     }
 
     async fn run(&self, open: &OpenPage, step: &SessionStep) -> BrowseResult<SessionStepDto> {
@@ -344,8 +376,7 @@ impl RunSessionStep {
                 let address = WebAddress::new(url).map_err(|error| {
                     BrowseFailure::new(BrowseFailureKind::Navigation, error.to_string())
                 })?;
-                self.registry
-                    .guard
+                self.guard
                     .admit_navigation(&address, !ignore_robots)
                     .await?;
                 answer.status = Some(page.goto(&address).await?.status);
@@ -355,10 +386,7 @@ impl RunSessionStep {
                 answer.value = Some(page.evaluate(script, argument).await?)
             }
             SessionStep::Content => {
-                let kept = KeptText::within(
-                    page.content().await?,
-                    self.registry.settings.max_content_chars,
-                );
+                let kept = KeptText::within(page.content().await?, self.settings.max_content_chars);
                 answer.is_truncated = kept.is_truncated;
                 answer.content = Some(kept.text);
             }
@@ -366,7 +394,7 @@ impl RunSessionStep {
                 let text = page.evaluate(TEXT_SCRIPT, &Value::Null).await?;
                 let kept = KeptText::within(
                     text.as_str().unwrap_or_default().to_owned(),
-                    self.registry.settings.max_content_chars,
+                    self.settings.max_content_chars,
                 );
                 answer.is_truncated = kept.is_truncated;
                 answer.content = Some(kept.text);
@@ -387,12 +415,18 @@ impl RunSessionStep {
     }
 }
 
-impl RunSessionSteps {
-    pub fn new(run_step: Arc<RunSessionStep>) -> Self {
-        Self { run_step }
+impl RunSession {
+    pub fn new(registry: Arc<SessionRegistry>) -> Self {
+        Self { registry }
     }
 
-    pub fn check(&self, caller: &Caller, steps: &[SessionStep]) -> Result<()> {
+    pub async fn execute(&self, command: RunSessionCommand) -> Result<SessionRunDto> {
+        let RunSessionCommand {
+            caller,
+            session_id,
+            steps,
+            view,
+        } = command;
         caller.require(Capability::Render)?;
         if steps.len() > MAX_STEPS {
             return Err(DomainError::validation(
@@ -400,48 +434,77 @@ impl RunSessionSteps {
                 format!("takes at most {MAX_STEPS} steps"),
             ));
         }
-        steps
-            .iter()
-            .enumerate()
-            .try_for_each(|(index, step)| step.check(caller).map_err(|error| at_step(index, error)))
-    }
-
-    pub async fn execute(
-        &self,
-        caller: &Caller,
-        session_id: &str,
-        steps: Vec<SessionStep>,
-    ) -> Result<Vec<SessionStepDto>> {
-        self.check(caller, &steps)?;
+        for (index, step) in steps.iter().enumerate() {
+            step.check(&caller).map_err(|error| in_step(index, error))?;
+        }
+        let session = self.registry.find(&caller, &session_id)?;
+        let held = session.open.lock().await;
+        let Some(open) = held.as_ref() else {
+            return Err(DomainError::not_found("session", &session_id));
+        };
         let mut answers = Vec::with_capacity(steps.len());
-        for (index, step) in steps.into_iter().enumerate() {
-            let command = SessionStepCommand {
-                caller: caller.clone(),
-                session_id: session_id.to_owned(),
-                step,
-            };
+        for (index, step) in steps.iter().enumerate() {
             let answer = self
-                .run_step
-                .execute(command)
+                .registry
+                .perform(&session, open, step)
                 .await
                 .map_err(|error| at_step(index, error))?;
             answers.push(answer);
         }
-        Ok(answers)
+        let view = match view {
+            Some(view) => Some(self.registry.show(&session, open, view).await?),
+            None => None,
+        };
+        Ok(SessionRunDto {
+            steps: answers,
+            view,
+        })
+    }
+}
+
+impl RunSessionStep {
+    pub fn new(registry: Arc<SessionRegistry>) -> Self {
+        Self { registry }
+    }
+
+    pub async fn execute(&self, command: SessionStepCommand) -> Result<SessionStepDto> {
+        command.caller.require(Capability::Render)?;
+        command.step.check(&command.caller)?;
+        let session = self.registry.find(&command.caller, &command.session_id)?;
+        let held = session.open.lock().await;
+        let Some(open) = held.as_ref() else {
+            return Err(DomainError::not_found("session", &command.session_id));
+        };
+        self.registry.perform(&session, open, &command.step).await
     }
 }
 
 impl SessionStep {
     fn check(&self, caller: &Caller) -> Result<()> {
-        let Self::Goto { url, ignore_robots } = self else {
-            return Ok(());
-        };
-        if *ignore_robots {
-            caller.require(Capability::IgnoreRobots)?;
+        match self {
+            Self::Goto { url, ignore_robots } => {
+                if *ignore_robots {
+                    caller.require(Capability::IgnoreRobots)?;
+                }
+                WebAddress::new(url)
+                    .map(|_| ())
+                    .map_err(|error| DomainError::validation("url", error.to_string()))
+            }
+            Self::Act { action } => action.check(),
+            Self::Evaluate { script, .. } => check_filled("script", script),
+            Self::Find { text } => check_filled("text", text),
+            Self::Content | Self::Text | Self::Screenshot { .. } => Ok(()),
         }
-        WebAddress::new(url)
-            .map(|_| ())
-            .map_err(|error| DomainError::validation("url", error.to_string()))
+    }
+}
+
+fn in_step(index: usize, error: DomainError) -> DomainError {
+    match &error {
+        DomainError::Validation { field, .. } => {
+            let place = format!("steps[{index}].{field}");
+            error.at(place)
+        }
+        _ => at_step(index, error),
     }
 }
 
@@ -449,9 +512,6 @@ fn at_step(index: usize, error: DomainError) -> DomainError {
     let place = format!("steps[{index}]");
     let named = |detail: String| format!("{place}: {detail}");
     match error {
-        DomainError::Validation { field, message } if field == "url" => {
-            DomainError::validation(format!("{place}.url"), message)
-        }
         DomainError::Validation { message, .. } => DomainError::validation(place, message),
         DomainError::Conflict(detail) => DomainError::Conflict(named(detail)),
         DomainError::Forbidden(detail) => DomainError::Forbidden(named(detail)),

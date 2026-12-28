@@ -12,6 +12,7 @@ use crate::watching::contract::{
 
 use super::change_notifier::{ChangeNotice, DestinationName, DueNotice, NoticeKind};
 use super::watch_condition::{CheckVerdict, Observation, WatchCondition};
+use super::watched_source::WatchedSource;
 
 const MAX_NAME_CHARS: usize = 120;
 const MAX_DESTINATIONS: usize = 5;
@@ -54,8 +55,7 @@ pub struct CheckedContent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WatchPlan {
     pub name: String,
-    pub address: String,
-    pub request: Value,
+    pub source: WatchedSource,
     pub condition: WatchCondition,
     pub every: CheckInterval,
     pub notify: Vec<DestinationName>,
@@ -162,8 +162,7 @@ impl Watch {
                 watch_id: id,
                 owner,
                 name: plan.name.clone(),
-                address: plan.address.clone(),
-                request: plan.request.clone(),
+                source: json_of(&plan.source)?,
                 condition: json_of(&plan.condition)?,
                 every_minutes: plan.every.minutes(),
                 notify: plan.notify.iter().map(ToString::to_string).collect(),
@@ -385,7 +384,7 @@ impl Watch {
         self.progress.due_notice.as_ref().map(|due| ChangeNotice {
             watch_id: self.id,
             watch_name: self.plan.name.clone(),
-            address: self.plan.address.clone(),
+            address: self.plan.source.address().map(str::to_owned),
             due: due.clone(),
         })
     }
@@ -449,8 +448,10 @@ mod tests {
             KeyId::new(Uuid::from_u128(1)),
             WatchPlan {
                 name: " Headphones ".to_owned(),
-                address: "https://shop.example/p/1".to_owned(),
-                request: json!({ "url": "https://shop.example/p/1" }),
+                source: WatchedSource::Page {
+                    address: "https://shop.example/p/1".to_owned(),
+                    request: json!({ "url": "https://shop.example/p/1" }),
+                },
                 condition,
                 every: CheckInterval::new(60).unwrap(),
                 notify: vec![DestinationName::new("phone").unwrap()],

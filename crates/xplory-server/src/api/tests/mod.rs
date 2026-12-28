@@ -276,7 +276,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     let server = Server::start(true).await;
     let key = server.key(&["read"], 60, 0).await;
     let url = format!("{}/nova", server.site);
-    let body = json!({ "url": url, "want": ["metadata", "markdown", "links", "data"] });
+    let body = json!({ "url": url, "select": { "metadata": true, "markdown": true, "links": true, "data": true } });
 
     let response = server
         .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
@@ -312,8 +312,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
 
     let batch = json!({
         "defaults": {
-            "want": ["text"],
-            "select": { "fields": { "name": "h1", "links": ["a@href"] } },
+            "select": { "text": true, "fields": { "name": "h1", "links": ["a@href"] } },
         },
         "reads": [
             { "key": "nova", "url": url },
@@ -437,13 +436,13 @@ async fn a_page_that_cannot_be_read_is_an_answer_and_a_bad_request_is_a_problem(
 
     for body in [
         json!({ "url": "not a url" }),
-        json!({ "url": "https://example.com/", "want": ["everything"] }),
+        json!({ "url": "https://example.com/", "select": { "everything": true } }),
         json!({ "url": "https://example.com/", "surprise": true }),
-        json!({ "url": "https://example.com/", "via": "browser" }),
+        json!({ "url": "https://example.com/", "page": { "render": true } }),
         json!({ "url": "https://example.com/", "request": { "ignore_robots": true } }),
         json!({ "url": "https://example.com/", "ignore_robots": true }),
-        json!({ "url": "https://example.com/", "via": "fetch", "page": { "wait_for": "main" } }),
-        json!({ "url": "https://example.com/", "via": "partial", "want": ["metadata"], "select": { "include": "main" } }),
+        json!({ "url": "https://example.com/", "page": { "render": false, "wait_for": "main" } }),
+        json!({ "url": "https://example.com/", "scope": { "include": "main" }, "select": { "metadata": true } }),
     ] {
         let response = server
             .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
@@ -470,7 +469,7 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
     let server = Server::start(true).await;
     let key = server.key(&["read", "run", "programs"], 120, 0).await;
     let url = format!("{}/nova", server.site);
-    let source = "async (xplory: Xplory, input: { url: string }) => {\n  const page = await xplory.read(input.url, { want: ['metadata', 'data'] });\n  const refused = await xplory.read('http://10.0.0.1/');\n  console.log('read', page.ok, refused.failure.code);\n  return { title: page.content.metadata.title, refused: refused.failure.code };\n}";
+    let source = "async (xplory: Xplory, input: { url: string }) => {\n  const page = await xplory.read(input.url, { select: { metadata: true, data: true } });\n  const refused = await xplory.read('http://10.0.0.1/');\n  console.log('read', page.ok, refused.failure.code);\n  return { title: page.content.metadata.title, refused: refused.failure.code };\n}";
 
     let response = server
         .call(
@@ -539,16 +538,6 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
         .await;
     assert_eq!(by_name["value"]["title"], "Nova headphones");
     assert_eq!(by_name["program"]["version"], saved["version"]);
-
-    let (_, through) = server
-        .post(
-            "/v1/read",
-            &key,
-            json!({ "url": url, "via": "program:product-title" }),
-        )
-        .await;
-    assert_eq!(through["ok"], true, "{through}");
-    assert_eq!(through["content"]["program"]["title"], "Nova headphones");
 
     let api = server
         .call(Method::GET, "/v1/run/api", Some(&key), None)
@@ -642,14 +631,13 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
     assert_eq!(capabilities["run"], true);
     let ways = capabilities["ways"].as_array().unwrap();
     let way = |name: &str| ways.iter().find(|way| way["way"] == name).unwrap();
-    assert_eq!(way("fetch")["via"], "fetch");
-    assert_eq!(way("fetch")["selects_content"], true);
+    assert_eq!(way("fetch")["scopes_content"], true);
     assert_eq!(way("fetch")["drives_a_page"], false);
     assert_eq!(way("partial")["answers"], json!(["metadata", "http"]));
-    let browser = ways.iter().find(|way| way["via"] == "browser").unwrap();
+    let browser = ways.iter().find(|way| way["way"] == "browser").unwrap();
     assert_eq!(browser["available"], false);
     assert_eq!(browser["drives_a_page"], true);
-    assert_eq!(browser["answers"].as_array().unwrap().len(), 11);
+    assert_eq!(browser["answers"].as_array().unwrap().len(), 13);
     assert_eq!(
         capabilities["capabilities"],
         json!(["read", "search", "render", "admin"])
@@ -665,7 +653,7 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
         .post(
             "/v1/read",
             &admin,
-            json!({ "url": format!("{}/nova", server.site), "via": "browser" }),
+            json!({ "url": format!("{}/nova", server.site), "page": { "render": true } }),
         )
         .await;
     assert_eq!(
@@ -874,7 +862,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
 
     let mut rendered = Value::Null;
     for _ in 0..20 {
-        let body = json!({ "url": url, "via": "browser", "want": ["metadata", "text", "screenshot"], "limits": { "max_age_seconds": 0 } });
+        let body = json!({ "url": url, "page": { "render": true }, "select": { "metadata": true, "text": true, "screenshot": true }, "limits": { "max_age_seconds": 0 } });
         rendered = server.post("/v1/read", &key, body).await.1;
         if rendered["ok"] == true {
             break;
@@ -915,7 +903,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
         .post(
             "/v1/read",
             &key,
-            json!({ "url": "http://10.0.0.1/", "via": "browser" }),
+            json!({ "url": "http://10.0.0.1/", "page": { "render": true } }),
         )
         .await;
     assert_eq!(private["failure"]["code"], "blocked_address", "{private}");
@@ -938,8 +926,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
                     { "do": "scroll_to_bottom" },
                     { "do": "find", "text": "Full specifications" },
                 ],
-                "want": ["metadata", "text", "screenshot"],
-                "select": { "fields": { "heading": "h1", "price": "$..price" } },
+                "select": { "metadata": true, "text": true, "screenshot": true, "fields": { "heading": "h1", "price": "$..price" } },
             }),
         )
         .await;
@@ -983,9 +970,9 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
 
     for (body, status, field) in [
         (
-            json!({ "want": ["network"] }),
+            json!({ "select": { "network": true } }),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "want",
+            "select.network",
         ),
         (
             json!({ "steps": [{ "do": "dance" }] }),
@@ -1008,9 +995,9 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
             "steps[1]",
         ),
         (
-            json!({ "steps": [{ "do": "evaluate", "script": "() => { document.title = 'Changed'; }" }], "select": { "query": " " } }),
+            json!({ "steps": [{ "do": "evaluate", "script": "() => { document.title = 'Changed'; }" }], "select": { "matches": { "query": " " } } }),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "select.query",
+            "select.matches.query",
         ),
     ] {
         let (answered, problem) = server.post(&path, &key, body).await;
@@ -1018,7 +1005,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
         assert_eq!(problem["errors"][0]["field"], field, "{problem}");
     }
     let (_, title) = server
-        .post(&path, &key, json!({ "want": ["metadata"] }))
+        .post(&path, &key, json!({ "select": { "metadata": true } }))
         .await;
     assert_eq!(title["content"]["metadata"]["title"], "Nova headphones");
     let (status, refused) = server
@@ -1089,15 +1076,19 @@ async fn a_body_that_is_not_valid_names_the_field_that_is_wrong() {
     let server = Server::start(true).await;
     let key = server.key(&["read", "render"], 120, 0).await;
     for (body, field, reason) in [
-        (json!({ "want": ["text"] }), "url", "missing field `url`"),
+        (
+            json!({ "select": { "text": true } }),
+            "url",
+            "missing field `url`",
+        ),
         (
             json!({ "url": "https://example.com", "wants": [] }),
             "wants",
             "unknown field `wants`",
         ),
         (
-            json!({ "url": "https://example.com", "select": { "max_chars": "many" } }),
-            "select.max_chars",
+            json!({ "url": "https://example.com", "select": { "text": { "max_chars": "many" } } }),
+            "select.text.max_chars",
             "invalid type",
         ),
         (
@@ -1106,9 +1097,9 @@ async fn a_body_that_is_not_valid_names_the_field_that_is_wrong() {
             "unknown field `limit`",
         ),
         (
-            json!({ "url": "https://example.com", "want": ["everything"] }),
-            "want[0]",
-            "there is no part everything",
+            json!({ "url": "https://example.com", "select": { "everything": true } }),
+            "select.everything",
+            "unknown field `everything`",
         ),
     ] {
         let (status, problem) = server.post("/v1/read", &key, body).await;
@@ -1196,7 +1187,7 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         .post(
             "/v1/crawl",
             &key,
-            json!({ "url": start, "follow": { "include_paths": ["/docs/*"] }, "read": { "want": ["metadata"] } }),
+            json!({ "url": start, "follow": { "include_paths": ["/docs/*"] }, "read": { "select": { "metadata": true } } }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{crawl}");
@@ -1250,7 +1241,7 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
             json!({
                 "url": format!("{}/list/1", server.site),
                 "follow": { "next": "a[rel=next]" },
-                "read": { "select": { "include": ".item", "fields": { "items": [".item"] } } }
+                "read": { "scope": { "include": ".item" }, "select": { "fields": { "items": [".item"] } } }
             }),
         )
         .await;
@@ -1284,13 +1275,13 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         ),
         (
             "/v1/crawl",
-            json!({ "url": start, "read": { "via": "program:prices" } }),
+            json!({ "url": start, "read": { "via": "browser" } }),
             "read.via",
         ),
         (
             "/v1/watches",
-            json!({ "url": start, "condition": { "when": "changes" }, "read": { "want": ["screenshot"] } }),
-            "read.want",
+            json!({ "url": start, "condition": { "when": "changes" }, "read": { "select": { "screenshot": true } } }),
+            "read.select",
         ),
         (
             "/v1/watches",
@@ -1387,7 +1378,7 @@ async fn a_file_is_kept_as_it_came_and_served_only_as_a_download() {
         .post(
             "/v1/read",
             &key,
-            json!({ "url": format!("{}/logo", server.site), "want": ["file"] }),
+            json!({ "url": format!("{}/logo", server.site), "select": { "file": true } }),
         )
         .await;
     assert_eq!(read["ok"], true, "{read}");
@@ -1409,6 +1400,21 @@ async fn a_file_is_kept_as_it_came_and_served_only_as_a_download() {
     let other = server.key(&["read"], 60, 0).await;
     let (status, _) = server.get(&path, &other).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let address = format!("{}/api/items", server.site);
+    let sent = server.client.get(&address).send().await.unwrap();
+    let sent = sent.bytes().await.unwrap();
+    let (_, read) = server
+        .post(
+            "/v1/read",
+            &key,
+            json!({ "url": address, "select": { "file": true } }),
+        )
+        .await;
+    let path = read["content"]["file"]["url"].as_str().unwrap();
+    let file = server.call(Method::GET, path, Some(&key), None).await;
+    assert!(file.headers().contains_key("x-xplory-cost"));
+    assert_eq!(file.bytes().await.unwrap(), sent);
 }
 
 #[tokio::test]

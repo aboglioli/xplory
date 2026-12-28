@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::access::contract::Caller;
 use crate::kernel::Result;
 
+use super::network_filter::NetworkFilter;
 use super::page_action::{BlockedResource, PageAction, Viewport};
 
 #[async_trait]
@@ -18,7 +19,7 @@ pub trait BrowsingFacade: Send + Sync {
         profile: Option<String>,
         viewport: Option<Viewport>,
     ) -> Result<SessionDto>;
-    async fn run_session_step(&self, command: SessionStepCommand) -> Result<SessionStepDto>;
+    async fn run_session(&self, command: RunSessionCommand) -> Result<SessionRunDto>;
     async fn close_session(&self, caller: Caller, session_id: String) -> Result<()>;
 }
 
@@ -46,12 +47,11 @@ pub struct RenderPageCommand {
     pub profile: Option<String>,
     pub proxy: Option<String>,
     pub blocked: Vec<BlockedResource>,
-    pub captures: Vec<String>,
+    pub network: Option<NetworkFilter>,
     pub should_include_frames: bool,
     pub should_obey_robots: bool,
     pub should_capture_screenshot: bool,
     pub should_capture_full_page: bool,
-    pub should_record_network: bool,
     pub should_capture_accessibility: bool,
 }
 
@@ -67,8 +67,6 @@ pub struct RenderedPageDto {
     pub is_truncated: bool,
     pub screenshot_base64: Option<String>,
     pub network: Option<Vec<PageExchangeDto>>,
-    #[serde(default)]
-    pub captured: Option<Vec<PageExchangeDto>>,
     pub accessibility: Option<Vec<AccessibleNode>>,
     pub elapsed_ms: u64,
 }
@@ -126,6 +124,35 @@ pub enum SessionStep {
         #[serde(default)]
         full_page: bool,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct RunSessionCommand {
+    pub caller: Caller,
+    pub session_id: String,
+    pub steps: Vec<SessionStep>,
+    pub view: Option<SessionView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionView {
+    Markup,
+    WithViewportPicture,
+    WithWholePicture,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionRunDto {
+    pub steps: Vec<SessionStepDto>,
+    pub view: Option<SessionViewDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionViewDto {
+    pub url: String,
+    pub content: String,
+    pub is_truncated: bool,
+    pub screenshot_base64: Option<String>,
 }
 
 #[derive(Debug, Clone)]

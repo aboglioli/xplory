@@ -33,10 +33,9 @@ use crate::reading::domain::{
 };
 use crate::reading::infrastructure::{
     DisabledPageRenderer, DiskBodyStore, EncodingDocumentDecoder, FeedDocumentDecoder,
-    FetchSettings, HtmlDocumentExtractor, LocalOpenPageReader, LocalPageRenderer,
-    LocalProgramReader, MemoryBodyStore, MemoryReadRecordRepository, OembedProvider,
-    OembedSiteMetadataResolver, PdfDocumentDecoder, ReqwestDocumentFetcher,
-    Sha256RequestFingerprinter, TokioHostResolver,
+    FetchSettings, HtmlDocumentExtractor, LocalOpenPageReader, LocalPageRenderer, MemoryBodyStore,
+    MemoryReadRecordRepository, OembedProvider, OembedSiteMetadataResolver, PdfDocumentDecoder,
+    ReqwestDocumentFetcher, Sha256RequestFingerprinter, TokioHostResolver,
 };
 use crate::scripting::application::{
     ScriptingApplication, ScriptingApplicationDeps, ScriptingSettings,
@@ -53,7 +52,7 @@ use crate::search::infrastructure::{DisabledWebSearcher, SearxngWebSearcher};
 use crate::watching::application::{WatchingApplication, WatchingApplicationDeps};
 use crate::watching::domain::{ChangeNotifier, WatchRepository};
 use crate::watching::infrastructure::{
-    LocalWatchOwnerDirectory, LocalWatchedPageReader, MemoryWatchRepository, NtfyChangeNotifier,
+    LocalWatchOwnerDirectory, LocalWatchedSourceReader, MemoryWatchRepository, NtfyChangeNotifier,
     NtfySettings, WebhookChangeNotifier, WebhookSettings,
 };
 
@@ -267,7 +266,6 @@ impl Xplory {
             Arc::new(DisabledPageRenderer)
         };
 
-        let program_reader = Arc::new(LocalProgramReader::new());
         let reading = Arc::new(ReadingApplication::new(
             ReadPageDeps {
                 fetcher: Arc::clone(&fetcher),
@@ -275,8 +273,8 @@ impl Xplory {
                     Arc::new(EncodingDocumentDecoder),
                 )))),
                 extractor: Arc::new(HtmlDocumentExtractor),
+                picker: Arc::new(HtmlDocumentExtractor),
                 renderer,
-                programs: Arc::clone(&program_reader) as _,
                 budget: access.budget.clone(),
                 site_resolvers: site_resolvers(settings.should_ask_sites_for_metadata, &fetcher),
                 records: stores.records,
@@ -312,15 +310,6 @@ impl Xplory {
             search_limit,
         ));
 
-        let watching = WatchingApplication::new(WatchingApplicationDeps {
-            watches: stores.watches,
-            pages: Arc::new(LocalWatchedPageReader::new(Arc::clone(&reading))),
-            owners: Arc::new(LocalWatchOwnerDirectory::new(Arc::clone(&access))),
-            notifiers: notifiers(settings.ntfy, settings.webhooks)?,
-            ids: Arc::clone(&ids),
-            clock: Arc::clone(&clock),
-        });
-
         let (translator, runtime) = script_engine(settings.scripting.is_some());
         let can_run = settings.scripting.is_some() && cfg!(feature = "scripting");
         let scripting = Arc::new(ScriptingApplication::new(ScriptingApplicationDeps {
@@ -334,11 +323,22 @@ impl Xplory {
                 Arc::clone(&browsing),
             )),
             budget: access.budget.clone(),
-            ids,
-            clock,
+            ids: Arc::clone(&ids),
+            clock: Arc::clone(&clock),
             settings: settings.scripting.unwrap_or_default(),
         }));
-        program_reader.connect(&(Arc::clone(&scripting) as Arc<dyn ScriptingFacade>));
+
+        let watching = WatchingApplication::new(WatchingApplicationDeps {
+            watches: stores.watches,
+            sources: Arc::new(LocalWatchedSourceReader::new(
+                Arc::clone(&reading),
+                Arc::clone(&scripting) as Arc<dyn ScriptingFacade>,
+            )),
+            owners: Arc::new(LocalWatchOwnerDirectory::new(Arc::clone(&access))),
+            notifiers: notifiers(settings.ntfy, settings.webhooks)?,
+            ids,
+            clock,
+        });
 
         Ok(Self {
             access,

@@ -37,7 +37,7 @@ pub(crate) struct CapabilitiesDto {
     version: String,
     /// Whether this server can search the web.
     search: bool,
-    /// Whether this server has a browser: `via: browser`, screenshots and sessions.
+    /// Whether this server has a browser: `page.render: true`, screenshots, network and sessions.
     render: bool,
     /// Whether this server runs scripts and programs.
     run: bool,
@@ -45,7 +45,7 @@ pub(crate) struct CapabilitiesDto {
     caller: String,
     /// What your key may do.
     capabilities: Vec<Capability>,
-    /// Every way this server can read a page, cheapest first: what each answers and which request groups it honours.
+    /// Every way this server can read a page, cheapest first: what each answers and what it honours.
     ways: Vec<ReadWayDto>,
     /// Destinations a watch may name in `notify`.
     notify: Vec<String>,
@@ -57,7 +57,7 @@ pub(crate) struct CapabilitiesDto {
 #[openapi(
     info(
         title = "xplory",
-        description = "Reads the web for programs: page metadata and content, search, rendered pages, browser sessions sandboxed scripts and watches that tell you when a page changes.\n\nEvery JSON answer under `/v1` carries a `usage` object: what the request cost and what the key has left.\n\nTwo kinds of answer say something went wrong, and both use the same `code`, `detail` and `retry`. A request this server did not carry out is an HTTP error with an `application/problem+json` body (RFC 9457). A page or a script that was tried and failed is HTTP 200 with `ok: false` and a `failure`.\n\nEvery list answers `{ items, next_cursor? }`."
+        description = "Reads the web for programs: page metadata and content, search, rendered pages, browser sessions, sandboxed scripts and watches that tell you when a page changes.\n\nEvery JSON answer under `/v1` carries a `usage` object: what the request cost and what the key has left.\n\nTwo kinds of answer say something went wrong, and both use the same `code`, `detail` and `retry`. A request this server did not carry out is an HTTP error with an `application/problem+json` body (RFC 9457). A page or a script that was tried and failed is HTTP 200 with `ok: false` and a `failure`.\n\nEvery list answers `{ items, next_cursor? }`."
     ),
     paths(
         reads::read_page,

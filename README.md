@@ -20,7 +20,7 @@ Status: first version in development. The API under `/v1` may still change befor
 | `GET /v1/reads/{id}/file` | the file of a read that asked for one, exactly as the site sent it |
 | `POST /v1/search` | searches the web through a SearXNG instance |
 | `POST /v1/run` | runs a JavaScript or TypeScript function in a sandbox next to the browser |
-| `PUT /v1/programs/{name}` | stores a script to run by name or to read pages through |
+| `PUT /v1/programs/{name}` | stores a script to run by name |
 | `POST /v1/sessions` | opens a browser page of your own to drive step by step |
 | `POST /v1/sessions/{id}` | does steps on the page of a session and reads what it shows, in one call |
 | `POST /v1/watches` | checks an address on a schedule and sends a notice when it changes, crosses a value or shows a phrase |
@@ -50,6 +50,21 @@ one article per entry, so the same parts and selectors work on them.
 
 `POST /v1/crawl` can also read a list page by page: `"follow": {"next": "a[rel=next]"}` follows that one link.
 
+## What to ask for
+
+`select` names the parts to return and `content` comes back with the same keys. Each one is `true`, or an object with its own options:
+
+```json
+{"url": "https://news.example/story",
+ "scope": {"exclude": ".ad"},
+ "select": {"metadata": true, "markdown": {"main_content": true, "max_chars": 20000}, "links": true}}
+```
+
+`request` says how the site is asked, `page` drives a live page, `scope` bounds the area of the page and `limits` bounds the read.
+Without `select`, a read answers metadata and Markdown. A browser is used when the page or the request needs one; `page.render` forces it
+(`true`) or forbids it (`false`). What could not be done as asked is listed in `notes`; what contradicts itself is refused with the name of
+the option.
+
 ## Taking values from a page
 
 `select.fields` names the values to take, written in the shape they come back in:
@@ -69,12 +84,18 @@ one article per entry, so the same parts and selectors work on them.
 ```
 
 A text is a CSS selector, with `@attribute` for an attribute; a list takes every match; an object has `fields`, or `as`
-for a `number`, `html` or `markdown`. When a field is missing over plain HTTP and the page has scripts, `auto` looks for it with a browser; add
-`"optional": true` to the object of a field that a page may not have. A text that starts with `$` is a JSONPath (RFC 9535) into data instead: `"$..price"` looks in
-the JSON-LD, OpenGraph and Twitter data of a page, or in the whole document when the address answers JSON. `select.include` and `select.exclude` bound the area for every part except
-`metadata` and `data`, and `select.main_content` keeps the article. An option that names a part (`select.fields`, `select.query`,
-`page.capture`, `page.full_page`) needs no `want`. `content.notes` tells what found nothing, was cut or
-could not be done.
+for a `number`, `html` or `markdown`, and `exclude` leaves out what does not belong to the value. When a field is missing over plain HTTP and
+the page has scripts, a browser looks for it; add `"optional": true` to the object of a field that a page may not have. A text that starts
+with `$` is a JSONPath (RFC 9535) into data instead: `"$..price"` looks in the JSON-LD, OpenGraph and Twitter data of a page, or in the whole
+document when the address answers JSON.
+
+`select.matches` finds the passages that answer one query or several named ones. `select.network` lists the requests a page makes and, for the
+addresses named in `url_contains`, their bodies or only the JSONPath values asked for:
+
+```json
+{"url": "https://shop.example/search?q=nova",
+ "select": {"network": {"url_contains": ["/api/products"], "body": {"fields": {"names": ["$.items[*].name"]}}}}}
+```
 
 ## The web interface
 
@@ -84,7 +105,7 @@ watches and look at the history. It asks for a key, keeps it in the tab until th
 
 ## Watches
 
-A watch reads one address every `every_minutes` (from 5 minutes to 30 days) and compares what it finds with a
+A watch reads one address, or runs one stored program (`run` instead of `url`), every `every_minutes` (from 5 minutes to 30 days) and compares what it finds with a
 `condition`: `changes`, `falls_below`, `rises_above`, `moves_by`, `appears` or `disappears`. The first check runs
 when the watch is created, and a watch that could never fire is refused then. A notice goes to the destinations
 named in `notify`, which the operator declares under `[[notices.ntfy]]` or `[[notices.webhook]]`. A webhook body
@@ -143,7 +164,7 @@ xplory serve
 
 Every setting can also come from the environment as `XPLORY_<SECTION>__<NAME>`.
 
-Sites can have rules of their own (`[[sites]]`: pause, concurrency, way and proxy), and a read can go through a
+Sites can have rules of their own (`[[sites]]`: pause, concurrency, whether to render, and proxy), and a read can go through a
 named HTTP proxy (`[[proxies]]`, then `"request": {"proxy": "name"}`). The address rules above still apply: a
 destination is checked before the proxy is asked for it, although the proxy resolves the name itself.
 
@@ -173,7 +194,7 @@ a coding agent to use a running server.
 
 Inside an answer with `ok: false`, a read fails with one of `blocked_address`, `robots_disallowed`,
 `timeout`, `too_large`, `http_error`, `unreachable`, `unsupported_content`, `render_unavailable`,
-`profile_busy`, `invalid_selection`, `budget_exceeded` or `program_failed`, and a run with one of
+`profile_busy`, `invalid_selection`, `budget_exceeded` or `action_failed`, and a run with one of
 `syntax_error`, `script_threw`, `timeout`, `out_of_memory`, `too_many_calls`, `output_too_large`,
 `never_finished` or `runtime_failed`.
 

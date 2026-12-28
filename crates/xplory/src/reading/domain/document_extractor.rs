@@ -1,15 +1,17 @@
 use std::result::Result as StdResult;
 
 use async_trait::async_trait;
+use serde_json::Value;
 use xplory_address::WebAddress;
 
 use crate::kernel::Result;
 
 use super::document_fetcher::FetchedDocument;
 use super::field_rules::FieldRules;
-use super::page::ExtractedParts;
+use super::page::{ExtractedParts, SelectionNote};
+use super::passage_search::PassageSearch;
 use super::read_failure::ReadFailure;
-use super::requested_parts::RequestedParts;
+use super::requested_parts::{Part, RequestedParts};
 
 #[async_trait]
 pub trait DocumentDecoder: Send + Sync {
@@ -27,6 +29,19 @@ pub trait DocumentExtractor: Send + Sync {
     ) -> StdResult<ExtractedParts, ReadFailure>;
 }
 
+#[async_trait]
+pub trait DataPicker: Send + Sync {
+    fn check_rules(&self, option: &str, rules: &FieldRules) -> Result<()>;
+
+    async fn pick(&self, documents: Vec<String>, rules: &FieldRules, option: &str) -> Vec<Picked>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Picked {
+    Values(Value, Vec<SelectionNote>),
+    NotData,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentKind {
     Markup,
@@ -41,17 +56,17 @@ pub struct PageDocument {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct ContentSelection {
+pub struct PageScope {
     pub include: Option<String>,
     pub exclude: Option<String>,
-    pub should_keep_main_content_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractionRequest {
     pub parts: RequestedParts,
-    pub selection: ContentSelection,
-    pub query: Option<String>,
+    pub scope: PageScope,
+    pub article_parts: Vec<Part>,
+    pub passages: Option<PassageSearch>,
     pub fields: Option<FieldRules>,
     pub trail: Option<PageTrail>,
 }
@@ -62,7 +77,7 @@ pub enum PageTrail {
     Next(String),
 }
 
-impl ContentSelection {
+impl PageScope {
     pub fn is_whole_page(&self) -> bool {
         self.include.is_none() && self.exclude.is_none()
     }

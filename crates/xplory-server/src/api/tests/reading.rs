@@ -39,7 +39,11 @@ async fn every_part_an_http_read_can_answer_comes_back_alone_and_in_its_shape() 
         "metadata", "text", "markdown", "html", "links", "data", "assets", "http", "file",
     ] {
         let read = server
-            .read(&key, "/shop/headphones", json!({ "want": [part] }))
+            .read(
+                &key,
+                "/shop/headphones",
+                json!({ "select": { part: true } }),
+            )
             .await;
         assert_eq!(read["ok"], true, "{part} {read}");
         assert_eq!(parts(&read), [part]);
@@ -48,7 +52,7 @@ async fn every_part_an_http_read_can_answer_comes_back_alone_and_in_its_shape() 
         .read(
             &key,
             "/shop/headphones",
-            json!({ "want": ["metadata", "text", "markdown", "html", "links", "data", "assets", "http"] }),
+            json!({ "select": { "metadata": true, "text": true, "markdown": true, "html": true, "links": true, "data": true, "assets": true, "http": true } }),
         )
         .await;
     let content = &read["content"];
@@ -102,8 +106,14 @@ async fn an_answer_never_holds_a_null_outside_fields() {
     for (path, options) in [
         ("/nova", json!({})),
         ("/nothing", json!({})),
-        ("/nova", json!({ "want": ["metadata", "links", "http"] })),
-        ("/notes.txt", json!({ "want": ["metadata", "text"] })),
+        (
+            "/nova",
+            json!({ "select": { "metadata": true, "links": true, "http": true } }),
+        ),
+        (
+            "/notes.txt",
+            json!({ "select": { "metadata": true, "text": true } }),
+        ),
         (
             "/nova",
             json!({ "select": { "fields": { "none": ".none" } } }),
@@ -135,8 +145,9 @@ async fn fields_mix_selectors_and_paths_in_every_shape() {
         .read(
             &key,
             "/shop/headphones",
-            json!({ "select": { "exclude": ".ad", "fields": {
+            json!({ "scope": { "exclude": ".ad" }, "select": { "fields": {
                 "title": "h1",
+                "plain": { "selector": "h1", "exclude": "b" },
                 "cents": { "selector": ".price@data-cents", "as": "number" },
                 "price": { "selector": ".price", "as": "number" },
                 "markup": { "selector": "h1", "as": "html" },
@@ -159,6 +170,7 @@ async fn fields_mix_selectors_and_paths_in_every_shape() {
         read["content"]["fields"],
         json!({
             "title": "Nova X",
+            "plain": "Nova",
             "cents": 123456,
             "price": 1234.56,
             "markup": "<h1>Nova <b>X</b></h1>",
@@ -179,7 +191,7 @@ async fn fields_mix_selectors_and_paths_in_every_shape() {
         "{read}"
     );
     assert_eq!(
-        read["content"]["notes"],
+        read["notes"],
         json!([
             { "option": "select.fields.absent", "code": "no_match" },
             { "option": "select.fields.missing", "code": "no_match" },
@@ -195,7 +207,7 @@ async fn an_address_that_answers_json_is_read_with_paths() {
         .read(
             &key,
             "/api/items",
-            json!({ "want": ["data"], "select": { "fields": {
+            json!({ "select": { "data": true, "fields": {
                 "ids": ["$.items[*].id"],
                 "second": "$.items[1]",
                 "items": [{ "selector": "$.items[*]", "fields": { "name": "$.name" } }],
@@ -215,7 +227,7 @@ async fn an_address_that_answers_json_is_read_with_paths() {
         })
     );
     assert_eq!(
-        read["content"]["notes"],
+        read["notes"],
         json!([{ "option": "select.fields.title", "code": "not_markup" }])
     );
     assert_eq!(read["content"]["data"]["linked_data"][0]["total"], 2);
@@ -228,7 +240,7 @@ async fn a_selection_bounds_searches_and_pages_the_text() {
         .read(
             &key,
             "/shop/headphones",
-            json!({ "want": ["text", "links"], "select": { "include": "ul", "exclude": "[data-id='2']" } }),
+            json!({ "scope": { "include": "ul", "exclude": "[data-id='2']" }, "select": { "text": true, "links": true } }),
         )
         .await;
     let text = read["content"]["text"].as_str().unwrap();
@@ -239,7 +251,7 @@ async fn a_selection_bounds_searches_and_pages_the_text() {
         .read(
             &key,
             "/nova",
-            json!({ "select": { "query": "battery thirty hours", "main_content": true } }),
+            json!({ "select": { "matches": { "query": "battery thirty hours", "main_content": true } } }),
         )
         .await;
     assert_eq!(parts(&read), ["matches"]);
@@ -250,16 +262,23 @@ async fn a_selection_bounds_searches_and_pages_the_text() {
             .contains("thirty hours")
     );
     let read = server
-        .read(&key, "/nova", json!({ "select": { "query": "submarine" } }))
+        .read(
+            &key,
+            "/nova",
+            json!({ "select": { "matches": { "query": { "battery": "thirty hours", "boat": "submarine" }, "limit": 1, "max_chars": 60 } } }),
+        )
         .await;
-    assert_eq!(read["content"]["matches"], json!([]));
+    let matches = &read["content"]["matches"];
+    assert_eq!(matches["battery"].as_array().unwrap().len(), 1);
+    assert!(matches["battery"][0].as_str().unwrap().chars().count() <= 60);
+    assert_eq!(matches["boat"], json!([]));
     assert_eq!(
-        read["content"]["notes"],
-        json!([{ "option": "select.query", "code": "no_match" }])
+        read["notes"],
+        json!([{ "option": "select.matches.query.boat", "code": "no_match" }])
     );
 
     let whole = server
-        .read(&key, "/nova", json!({ "want": ["text"] }))
+        .read(&key, "/nova", json!({ "select": { "text": true } }))
         .await;
     let whole = whole["content"]["text"].as_str().unwrap();
     let (mut pieces, mut offset) = (String::new(), 0);
@@ -268,12 +287,16 @@ async fn a_selection_bounds_searches_and_pages_the_text() {
             .read(
                 &key,
                 "/nova",
-                json!({ "want": ["text"], "select": { "max_chars": 60, "offset": offset } }),
+                json!({ "select": { "text": { "max_chars": 60, "offset": offset } } }),
             )
             .await;
         pieces.push_str(read["content"]["text"].as_str().unwrap());
-        let cut = &read["content"]["truncated"][0];
-        assert_eq!(cut["part"], "text");
+        let cut = &read["notes"][0];
+        assert_eq!(
+            (&cut["option"], &cut["code"]),
+            (&json!("select.text"), &json!("cut"))
+        );
+        assert_eq!(cut["offset"], offset);
         assert_eq!(cut["total_chars"], whole.chars().count());
         match cut["next_offset"].as_u64() {
             Some(next) => offset = next,
@@ -281,6 +304,47 @@ async fn a_selection_bounds_searches_and_pages_the_text() {
         }
     }
     assert_eq!(pieces, whole);
+}
+
+#[tokio::test]
+async fn each_part_has_its_own_options_and_a_page_is_read_as_a_whole_by_default() {
+    let (server, key) = reader().await;
+    let read = server
+        .read(
+            &key,
+            "/shop/headphones",
+            json!({ "select": { "text": { "max_chars": 10 }, "html": true, "markdown": { "offset": 3, "max_chars": 4 } } }),
+        )
+        .await;
+    let content = &read["content"];
+    assert_eq!(content["text"].as_str().unwrap().chars().count(), 10);
+    assert_eq!(content["markdown"].as_str().unwrap().chars().count(), 4);
+    assert!(content["html"].as_str().unwrap().len() > 200);
+    let notes = read["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "{read}");
+    assert_eq!(notes[1]["option"], "select.markdown");
+    assert_eq!(notes[1]["next_offset"], 7);
+    let plain = server.read(&key, "/nova", json!({})).await;
+    assert_eq!(parts(&plain), ["markdown", "metadata"]);
+    assert!(plain.get("notes").is_none());
+}
+
+#[tokio::test]
+async fn a_history_that_ends_with_a_full_page_says_there_is_nothing_after_it() {
+    let (server, key) = reader().await;
+    for path in ["/nova", "/shop/headphones"] {
+        server.read(&key, path, json!({})).await;
+    }
+    let (_, whole) = server.get("/v1/reads?limit=2", &key).await;
+    assert_eq!(whole["items"].as_array().unwrap().len(), 2);
+    assert!(whole.get("next_cursor").is_none(), "{whole}");
+    let (_, first) = server.get("/v1/reads?limit=1", &key).await;
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let (_, second) = server
+        .get(&format!("/v1/reads?limit=1&cursor={cursor}"), &key)
+        .await;
+    assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+    assert!(second.get("next_cursor").is_none());
 }
 
 #[tokio::test]
@@ -313,14 +377,14 @@ async fn the_request_group_reaches_the_site_and_nothing_secret_comes_back() {
             .clone()
     };
     let open = server
-        .read(&key, "/cookies", json!({ "want": ["http"] }))
+        .read(&key, "/cookies", json!({ "select": { "http": true } }))
         .await;
     assert_eq!(received(&open), "sid=secret");
     let private = server
         .read(
             &key,
             "/cookies",
-            json!({ "want": ["http"], "request": { "cookies": { "a": "b" } } }),
+            json!({ "select": { "http": true }, "request": { "cookies": { "a": "b" } } }),
         )
         .await;
     assert_eq!(received(&private), "[redacted]");
@@ -333,13 +397,17 @@ async fn each_way_says_itself_and_a_redirect_says_where_it_ended() {
         .read(
             &key,
             "/nova",
-            json!({ "via": "partial", "want": ["metadata", "http"] }),
+            json!({ "select": { "metadata": true, "http": true } }),
         )
         .await;
     assert_eq!(partial["via"], "partial");
     assert_eq!(parts(&partial), ["http", "metadata"]);
     let moved = server
-        .read(&key, "/moved", json!({ "via": "fetch", "want": ["http"] }))
+        .read(
+            &key,
+            "/moved",
+            json!({ "page": { "render": false }, "select": { "http": true } }),
+        )
         .await;
     assert_eq!(moved["url"], format!("{}/moved", server.site));
     assert_eq!(moved["final_url"], format!("{}/nova", server.site));
@@ -357,19 +425,19 @@ async fn documents_that_are_not_pages_are_read_too() {
         .read(
             &key,
             "/notes.txt",
-            json!({ "want": ["text"], "select": { "include": "main" } }),
+            json!({ "scope": { "include": "main" }, "select": { "text": true } }),
         )
         .await;
     assert_eq!(text["content"]["text"], "Plain notes about Nova");
     assert_eq!(
-        text["content"]["notes"],
-        json!([{ "option": "select.include", "code": "not_markup" }])
+        text["notes"],
+        json!([{ "option": "scope.include", "code": "not_markup" }])
     );
     let feed = server
         .read(
             &key,
             "/feed",
-            json!({ "want": ["metadata"], "select": { "fields": { "entries": ["article h2"] } } }),
+            json!({ "select": { "metadata": true, "fields": { "entries": ["article h2"] } } }),
         )
         .await;
     assert_eq!(feed["content"]["metadata"]["title"], "News");
@@ -379,7 +447,7 @@ async fn documents_that_are_not_pages_are_read_too() {
         "{feed}"
     );
     let image = server
-        .read(&key, "/logo", json!({ "want": ["text"] }))
+        .read(&key, "/logo", json!({ "select": { "text": true } }))
         .await;
     assert_eq!(image["failure"]["code"], "unsupported_content");
 }
@@ -426,9 +494,10 @@ async fn a_read_that_fails_says_why_and_what_to_do_and_keeps_its_place_in_the_hi
 #[tokio::test]
 async fn the_cache_answers_the_same_question_and_only_that_one() {
     let (server, key) = reader().await;
-    let ask = |select: Value, age: u64| json!({ "want": ["text"], "select": select, "limits": { "max_age_seconds": age } });
-    let first = server.read(&key, "/nova", ask(json!({}), 300)).await;
-    let again = server.read(&key, "/nova", ask(json!({}), 300)).await;
+    let ask = |options: Value, age: u64| json!({ "scope": options["scope"], "select": options["select"], "limits": { "max_age_seconds": age } });
+    let text = || json!({ "scope": {}, "select": { "text": true } });
+    let first = server.read(&key, "/nova", ask(text(), 300)).await;
+    let again = server.read(&key, "/nova", ask(text(), 300)).await;
     assert_eq!(
         (&again["cached"], &again["cost"]),
         (&json!(true), &json!(0))
@@ -436,11 +505,27 @@ async fn the_cache_answers_the_same_question_and_only_that_one() {
     assert_eq!(again["cached_from"], first["id"]);
     assert_eq!(again["content"], first["content"]);
     for other in [
-        ask(json!({}), 0),
-        ask(json!({ "include": "h1" }), 300),
-        ask(json!({ "fields": { "a": "h1" } }), 300),
-        ask(json!({ "fields": { "a": "$..h1" } }), 300),
-        ask(json!({ "offset": 5 }), 300),
+        ask(text(), 0),
+        ask(
+            json!({ "scope": { "include": "h1" }, "select": { "text": true } }),
+            300,
+        ),
+        ask(
+            json!({ "scope": {}, "select": { "text": { "main_content": true } } }),
+            300,
+        ),
+        ask(
+            json!({ "scope": {}, "select": { "text": true, "fields": { "a": "h1" } } }),
+            300,
+        ),
+        ask(
+            json!({ "scope": {}, "select": { "text": true, "fields": { "a": { "selector": "h1", "exclude": "b" } } } }),
+            300,
+        ),
+        ask(
+            json!({ "scope": {}, "select": { "text": { "offset": 5 } } }),
+            300,
+        ),
     ] {
         let read = server.read(&key, "/nova", other.clone()).await;
         assert_eq!(read["cached"], false, "{other}");
@@ -462,6 +547,16 @@ async fn a_stored_read_is_found_by_its_id_and_a_wrong_one_is_a_problem() {
             "not_found",
         ),
         (
+            "/v1/reads?limit=0",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation",
+        ),
+        (
+            "/v1/reads?limit=201",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation",
+        ),
+        (
             "/v1/reads?limit=many",
             StatusCode::UNPROCESSABLE_ENTITY,
             "validation",
@@ -480,7 +575,7 @@ async fn a_stored_read_is_found_by_its_id_and_a_wrong_one_is_a_problem() {
         );
     }
     let read = server
-        .read(&key, "/nova", json!({ "want": ["text"] }))
+        .read(&key, "/nova", json!({ "select": { "text": true } }))
         .await;
     let id = read["id"].as_str().unwrap();
     for attachment in ["screenshot", "file"] {

@@ -17,13 +17,13 @@ async fn a_batch_answers_in_order_and_a_group_replaces_the_default_group_whole()
             "/v1/batch",
             &key,
             json!({
-                "defaults": { "want": ["metadata"], "select": { "fields": { "title": "h1", "price": "$..price" } } },
+                "defaults": { "select": { "metadata": true, "fields": { "title": "h1", "price": "$..price" } } },
                 "reads": [
                     { "key": "shop", "url": page("/shop/headphones") },
-                    { "key": "own", "url": page("/nova"), "select": { "fields": { "links": ["a@href"] } } },
-                    { "key": "json", "url": page("/api/items"), "want": [], "select": { "fields": { "total": "$.total" } } },
+                    { "key": "own", "url": page("/nova"), "select": { "metadata": true, "fields": { "links": ["a@href"] } } },
+                    { "key": "json", "url": page("/api/items"), "select": { "fields": { "total": "$.total" } } },
                     { "key": "wrong", "url": page("/nova"), "select": { "fields": { "a": { "selector": "b", "at": 1 } } } },
-                    { "url": page("/nova"), "via": "fetch", "page": { "wait_for": "h1" } },
+                    { "url": page("/nova"), "page": { "render": false, "wait_for": "h1" } },
                     {},
                 ],
             }),
@@ -58,7 +58,7 @@ async fn a_crawl_stops_where_it_is_told_and_keeps_going_past_a_page_that_fails()
     let key = server.key(&["read"], 60, 0).await;
     let start = format!("{}/docs/", server.site);
     let crawl = async |follow: Value, limits: Value| {
-        let body = json!({ "url": start, "follow": follow, "read": { "want": ["links"] }, "limits": limits });
+        let body = json!({ "url": start, "follow": follow, "read": { "select": { "links": true } }, "limits": limits });
         server.post("/v1/crawl", &key, body).await.1
     };
     let shallow = crawl(json!({ "max_depth": 0 }), json!({})).await;
@@ -104,19 +104,19 @@ async fn a_watch_follows_one_thing_whatever_it_is() {
         (page("/nova"), json!({}), json!({ "when": "changes" }), None),
         (
             page("/nova"),
-            json!({ "want": ["metadata"] }),
+            json!({ "select": { "metadata": true } }),
             json!({ "when": "changes" }),
             None,
         ),
         (
             page("/nova"),
-            json!({ "want": ["links"] }),
+            json!({ "select": { "links": true } }),
             json!({ "when": "changes" }),
             None,
         ),
         (
             page("/nova"),
-            json!({ "select": { "query": "thirty hours" } }),
+            json!({ "select": { "matches": { "query": "thirty hours" } } }),
             json!({ "when": "disappears", "text": "thirty" }),
             None,
         ),
@@ -131,12 +131,6 @@ async fn a_watch_follows_one_thing_whatever_it_is() {
             json!({ "select": { "fields": { "total": "$.total" } } }),
             json!({ "when": "moves_by", "percent": 10.0 }),
             Some(2.0),
-        ),
-        (
-            page("/nova"),
-            json!({ "via": "program:count" }),
-            json!({ "when": "falls_below", "value": 5.0 }),
-            Some(7.0),
         ),
     ] {
         let body = json!({ "url": url, "read": read, "condition": condition });
@@ -158,8 +152,91 @@ async fn a_watch_follows_one_thing_whatever_it_is() {
             StatusCode::OK
         );
     }
+    let (status, ran) = server
+        .post(
+            "/v1/watches",
+            &key,
+            json!({
+                "run": { "program": "count", "input": { "token": "private-token" } },
+                "condition": { "when": "falls_below", "value": 5.0 }
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{ran}");
+    assert_eq!(ran["run"], json!({ "program": "count" }));
+    assert_eq!(
+        (&ran["name"], &ran["last_number"]),
+        (&json!("count"), &json!(7.0))
+    );
+    assert!(ran.get("url").is_none() && ran.get("read").is_none());
+    paths.push(format!("/v1/watches/{}", ran["id"].as_str().unwrap()));
+    let (_, checked) = server
+        .post(&format!("{}/check", paths.last().unwrap()), &key, json!({}))
+        .await;
+    assert_eq!(checked["failures"], 0, "{checked}");
     let (_, listed) = server.get("/v1/watches", &key).await;
+    assert!(!listed.to_string().contains("private-token"));
     assert_eq!(listed["items"].as_array().unwrap().len(), paths.len());
+}
+
+#[tokio::test]
+async fn a_watch_never_answers_the_secrets_it_reads_with() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "saved"], 120, 0).await;
+    let (status, created) = server
+        .post(
+            "/v1/watches",
+            &key,
+            json!({
+                "url": format!("{}/nova", server.site),
+                "read": {
+                    "request": { "headers": { "x-token": "secret-header" }, "cookies": { "sid": "secret-cookie" } },
+                    "scope": { "include": "h1" },
+                    "select": { "text": { "max_chars": 50 } }
+                },
+                "condition": { "when": "changes" }
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        created["read"],
+        json!({
+            "request": { "headers": { "x-token": "redacted" }, "cookies": { "sid": "redacted" } },
+            "scope": { "include": "h1" },
+            "select": { "text": { "max_chars": 50 } }
+        })
+    );
+    let path = format!("/v1/watches/{}", created["id"].as_str().unwrap());
+    for path in [path.as_str(), "/v1/watches"] {
+        let (_, answered) = server.get(path, &key).await;
+        assert!(!answered.to_string().contains("secret-"), "{answered}");
+    }
+    let (_, checked) = server.post(&format!("{path}/check"), &key, json!({})).await;
+    assert_eq!(checked["failures"], 0, "{checked}");
+}
+
+#[tokio::test]
+async fn a_crawl_that_asks_only_for_http_facts_or_files_still_follows_links() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read"], 120, 0).await;
+    for part in ["http", "file"] {
+        let (status, crawl) = server
+            .post(
+                "/v1/crawl",
+                &key,
+                json!({
+                    "url": format!("{}/docs/", server.site),
+                    "read": { "select": { part: true } },
+                    "follow": { "include_paths": ["/docs/*"] }
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{crawl}");
+        let pages = crawl["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 4, "{part} {crawl}");
+        assert!(pages[0]["content"][part].is_object());
+    }
 }
 
 #[tokio::test]
@@ -216,9 +293,9 @@ async fn a_script_gets_the_same_reads_and_the_same_refusals() {
     let server = Server::start(true).await;
     let key = server.key(&["read", "run"], 60, 0).await;
     let source = r#"async (xplory, input) => {
-      const read = await xplory.read(input + '/shop/headphones', { want: ['metadata'], select: { fields: { price: { selector: '$..price', as: 'number' } } } });
+      const read = await xplory.read(input + '/shop/headphones', { select: { metadata: true, fields: { price: { selector: '$..price', as: 'number' } } } });
       const refusals = [];
-      for (const options of [{ via: 'fetch', page: { wait_for: 'h1' } }, { want: ['fields'] }, { select: { one: 1 } }]) {
+      for (const options of [{ page: { render: false, wait_for: 'h1' } }, { want: ['text'] }, { select: { one: 1 } }]) {
         try { await xplory.read(input + '/nova', options); } catch (error) { refusals.push(error.message.split(' ').slice(0, 2).join(' ')); }
       }
       return { title: read.content.metadata.title, source: read.content.metadata.sources.title, price: read.content.fields.price, refusals };
@@ -236,7 +313,7 @@ async fn a_script_gets_the_same_reads_and_the_same_refusals() {
             "title": "Auriculares Nova",
             "source": "open_graph",
             "price": 1234.56,
-            "refusals": ["validation: page.wait_for", "validation: want[0]:", "validation: select.one:"],
+            "refusals": ["validation: page.wait_for", "validation: want:", "validation: select.one:"],
         }),
         "{run}"
     );

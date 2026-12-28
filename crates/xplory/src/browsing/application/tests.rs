@@ -13,7 +13,8 @@ use xplory_address::WebAddress;
 use crate::access::contract::{Budget, Caller, Capability, KeyId};
 use crate::access::infrastructure::MemoryBudgetKeeper;
 use crate::browsing::contract::{
-    PageAction, RenderPageCommand, SessionStep, SessionStepCommand, Viewport,
+    NetworkFilter, PageAction, RenderPageCommand, RunSessionCommand, SessionStep,
+    SessionStepCommand, SessionView, Viewport,
 };
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, DestinationGuard, ProfileName,
@@ -139,7 +140,7 @@ fn render(url: &str) -> RenderPageCommand {
         wait_for: None,
         actions: Vec::new(),
         blocked: Vec::new(),
-        captures: Vec::new(),
+        network: None,
         should_include_frames: false,
         proxy: None,
         viewport: Viewport::DESKTOP,
@@ -147,7 +148,6 @@ fn render(url: &str) -> RenderPageCommand {
         should_obey_robots: true,
         should_capture_screenshot: false,
         should_capture_full_page: false,
-        should_record_network: false,
         should_capture_accessibility: false,
     }
 }
@@ -169,7 +169,7 @@ async fn a_page_is_rendered_after_its_actions_and_its_tab_is_closed() {
         selector: "#more".to_owned(),
     }];
     command.should_capture_screenshot = true;
-    command.should_record_network = true;
+    command.network = Some(NetworkFilter::everything());
     command.should_capture_accessibility = true;
     let rendered = fixture
         .application
@@ -726,4 +726,138 @@ async fn profiles_are_imported_from_a_cookie_list_or_a_storage_state() {
             .code(),
         ErrorCode::Forbidden
     );
+}
+
+#[tokio::test]
+async fn two_requests_on_one_session_never_mix_their_steps() {
+    let fixture = fixture();
+    let owner = caller(1, &[Capability::Render, Capability::IgnoreRobots], &[]);
+    let session = fixture
+        .application
+        .open_session
+        .execute(owner.clone(), None, None)
+        .await
+        .unwrap();
+    let run = |address: &str| {
+        fixture.application.run_session.execute(RunSessionCommand {
+            caller: owner.clone(),
+            session_id: session.id.clone(),
+            steps: vec![
+                SessionStep::Goto {
+                    url: address.to_owned(),
+                    ignore_robots: true,
+                },
+                SessionStep::Act {
+                    action: PageAction::ScrollToBottom {},
+                },
+                SessionStep::Evaluate {
+                    script: "(x) => x".to_owned(),
+                    argument: json!(address),
+                },
+            ],
+            view: Some(SessionView::WithWholePicture),
+        })
+    };
+    let other = "https://shop.example/private/a";
+    let (first, second) = tokio::join!(run(PAGE), run(other));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.view.unwrap().url, PAGE);
+    assert_eq!(second.view.unwrap().url, other);
+    assert_eq!(first.steps.len(), 3);
+    let kinds: Vec<String> = fixture
+        .engine
+        .journal()
+        .iter()
+        .skip(1)
+        .filter_map(|entry| entry.split(' ').next().map(str::to_owned))
+        .collect();
+    let one = ["goto", "perform", "evaluate", "screenshot"];
+    assert_eq!(kinds, [one, one].concat());
+}
+
+#[tokio::test]
+async fn every_step_is_checked_before_the_first_one_runs() {
+    let fixture = fixture();
+    let owner = caller(1, &[Capability::Render], &[]);
+    let session = fixture
+        .application
+        .open_session
+        .execute(owner.clone(), None, None)
+        .await
+        .unwrap();
+    let goto = |ignore_robots| SessionStep::Goto {
+        url: PAGE.to_owned(),
+        ignore_robots,
+    };
+    for (last, message) in [
+        (
+            SessionStep::Act {
+                action: PageAction::Click {
+                    selector: " ".to_owned(),
+                },
+            },
+            "steps[1].selector",
+        ),
+        (
+            SessionStep::Find {
+                text: String::new(),
+            },
+            "steps[1].text",
+        ),
+        (
+            SessionStep::Evaluate {
+                script: String::new(),
+                argument: json!(null),
+            },
+            "steps[1].script",
+        ),
+        (
+            SessionStep::Goto {
+                url: "ftp://a".to_owned(),
+                ignore_robots: false,
+            },
+            "steps[1].url",
+        ),
+        (goto(true), "steps[1]: "),
+    ] {
+        let refused = fixture
+            .application
+            .run_session
+            .execute(RunSessionCommand {
+                caller: owner.clone(),
+                session_id: session.id.clone(),
+                steps: vec![goto(false), last],
+                view: None,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.starts_with(message), "{refused}");
+    }
+    assert_eq!(fixture.engine.journal().len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_without_a_page_has_nothing_to_show() {
+    let fixture = fixture();
+    let owner = caller(1, &[Capability::Render], &[]);
+    let session = fixture
+        .application
+        .open_session
+        .execute(owner.clone(), None, None)
+        .await
+        .unwrap();
+    let refused = fixture
+        .application
+        .run_session
+        .execute(RunSessionCommand {
+            caller: owner,
+            session_id: session.id,
+            steps: Vec::new(),
+            view: Some(SessionView::Markup),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert!(refused.to_string().contains("goto"));
 }

@@ -14,6 +14,7 @@ use xplory::reading::application::{
     ReadPageRequest, ReadPagesRequest,
 };
 
+use super::admission::StoredBytes;
 use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};
 use super::{ApiResult, ApiState, charged};
 
@@ -194,6 +195,7 @@ pub(crate) async fn get_file(
         .map(|c| if c.is_ascii() { c } else { '_' })
         .collect();
     Ok((
+        Extension(StoredBytes),
         [
             (CONTENT_TYPE, file.media_type),
             (

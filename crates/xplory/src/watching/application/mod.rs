@@ -14,16 +14,16 @@ pub use check_watches::CheckWatches;
 pub use create_watch::{CreateWatch, CreateWatchCommand, CreatedWatch};
 pub use manage_watch::{GetWatch, ListWatchChecks, ListWatches, RemoveWatch, SetWatchState};
 pub use notices::Notices;
-pub use watch_dto::{CheckResultDto, WatchCheckDto, WatchDto, WatchState};
+pub use watch_dto::{CheckResultDto, WatchCheckDto, WatchDto, WatchState, WatchedProgramDto};
 
 use crate::kernel::{Clock, IdGenerator};
 use crate::watching::domain::{
-    ChangeNotifier, WatchOwnerDirectory, WatchRepository, WatchedPageReader,
+    ChangeNotifier, WatchOwnerDirectory, WatchRepository, WatchedSourceReader,
 };
 
 pub struct WatchingApplicationDeps {
     pub watches: Arc<dyn WatchRepository>,
-    pub pages: Arc<dyn WatchedPageReader>,
+    pub sources: Arc<dyn WatchedSourceReader>,
     pub owners: Arc<dyn WatchOwnerDirectory>,
     pub notifiers: Vec<Arc<dyn ChangeNotifier>>,
     pub ids: Arc<dyn IdGenerator>,
@@ -47,7 +47,7 @@ impl WatchingApplication {
         Self {
             create_watch: CreateWatch {
                 watches: Arc::clone(&deps.watches),
-                pages: Arc::clone(&deps.pages),
+                sources: Arc::clone(&deps.sources),
                 notices: Arc::clone(&notices),
                 ids: Arc::clone(&deps.ids),
                 clock: Arc::clone(&deps.clock),
@@ -71,7 +71,7 @@ impl WatchingApplication {
             },
             check_watches: CheckWatches {
                 watches: deps.watches,
-                pages: deps.pages,
+                sources: deps.sources,
                 owners: deps.owners,
                 notices: Arc::clone(&notices),
                 ids: deps.ids,

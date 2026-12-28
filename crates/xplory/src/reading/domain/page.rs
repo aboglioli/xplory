@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use xplory_address::WebAddress;
 
+use super::passage_search::FoundPassages;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "String", from = "String")]
 pub enum MetadataSource {
@@ -130,7 +132,7 @@ pub struct ExtractedParts {
     pub links: Option<Vec<PageLink>>,
     pub data: Option<StructuredData>,
     pub assets: Option<Vec<PageResource>>,
-    pub matches: Option<Vec<String>>,
+    pub matches: Option<FoundPassages>,
     pub fields: Option<serde_json::Value>,
     pub trail: Option<Vec<WebAddress>>,
     pub notes: Vec<SelectionNote>,
@@ -151,20 +153,29 @@ pub enum SelectionGap {
     Cut,
     PageCut,
     NotMarkup,
+    NotJson,
+    Unavailable,
+}
+
+impl SelectionNote {
+    pub fn new(option: impl Into<String>, gap: SelectionGap) -> Self {
+        Self {
+            option: option.into(),
+            gap,
+        }
+    }
 }
 
 impl ExtractedParts {
     pub fn note_the_page_was_cut(&mut self) {
-        self.notes.push(SelectionNote {
-            option: "page".to_owned(),
-            gap: SelectionGap::PageCut,
-        });
+        self.notes
+            .push(SelectionNote::new("page", SelectionGap::PageCut));
     }
 
     pub fn is_missing_a_selection(&self) -> bool {
         self.notes.iter().any(|note| {
             note.gap == SelectionGap::NoMatch
-                && (note.option == "select.include" || note.option.starts_with("select.fields."))
+                && (note.option == "scope.include" || note.option.starts_with("select.fields."))
         })
     }
 }

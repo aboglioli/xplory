@@ -76,16 +76,6 @@ impl LocalProgramHost {
 
     async fn read(&self, argument: Value) -> Result<Value, String> {
         let request: ReadPageRequest = parsed(argument)?;
-        if request
-            .via
-            .as_deref()
-            .is_some_and(|via| via.starts_with("program"))
-        {
-            return Err(
-                "validation: a script cannot read through a program; call the page directly"
-                    .to_owned(),
-            );
-        }
         let read = self
             .reading
             .read_page

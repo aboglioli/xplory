@@ -5,7 +5,6 @@ CREATE TABLE reading.reads (
     key_id uuid NOT NULL,
     address text NOT NULL,
     parts text[] NOT NULL,
-    via text NOT NULL,
     request_hash text,
     outcome text NOT NULL,
     step text,

@@ -5,7 +5,7 @@ use bytes::Bytes;
 use crate::kernel::{Clock, DomainError, Result};
 use crate::reading::domain::{BodyDigest, BodyStore, StoredContent};
 
-use super::read_dto::ReadContentDto;
+use super::read_dto::ReadAnswer;
 
 pub(super) struct ContentArchive {
     bodies: Arc<dyn BodyStore>,
@@ -22,20 +22,20 @@ impl ContentArchive {
         Self { bodies, clock }
     }
 
-    pub(super) async fn keep(&self, content: &ReadContentDto) -> Result<KeptContent> {
-        let body = serde_json::to_vec(content)
+    pub(super) async fn keep(&self, answer: &ReadAnswer) -> Result<KeptContent> {
+        let body = serde_json::to_vec(answer)
             .map_err(|_| DomainError::unavailable("the read content could not be stored"))?;
         let bytes = body.len() as u64;
         let digest = self.bodies.put(Bytes::from(body), self.clock.now()).await?;
         Ok(KeptContent { digest, bytes })
     }
 
-    pub(super) async fn reuse(&self, stored: &StoredContent) -> Result<ReadContentDto> {
+    pub(super) async fn reuse(&self, stored: &StoredContent) -> Result<ReadAnswer> {
         self.bodies.renew(&stored.digest, self.clock.now()).await?;
         self.open(stored).await
     }
 
-    pub(super) async fn open(&self, stored: &StoredContent) -> Result<ReadContentDto> {
+    pub(super) async fn open(&self, stored: &StoredContent) -> Result<ReadAnswer> {
         let body = self.bodies.get(&stored.digest).await?.ok_or_else(|| {
             DomainError::unavailable("the stored content of this read is missing")
         })?;

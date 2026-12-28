@@ -10,7 +10,7 @@ use xplory::access::contract::Caller;
 use xplory::browsing::contract::{PageAction, SessionDto, SessionStep, Viewport};
 use xplory::kernel::Listed;
 use xplory::reading::application::{
-    ReadContentDto, ReadOpenPageCommand, SelectOptions, WantedPart,
+    ReadContentDto, ReadNoteDto, ReadOpenPageCommand, ScopeOptions, SelectOptions, group,
 };
 
 use super::problem::{ApiJson, ApiPath, ProblemBody};
@@ -77,20 +77,14 @@ pub(crate) struct DriveSessionRequest {
     /// At most 50. When one fails the rest is not tried, and the ones before it stay done.
     #[schema(max_items = 50)]
     steps: Vec<SessionStepRequest>,
-    /// The parts to return, as in a read. Without it and without `select` or `page`, a request with steps returns only what the
-    /// steps answered, and one without steps returns `metadata` and `markdown`. `http`, `network`, `accessibility`
-    /// and `file` belong to a read.
-    want: Vec<WantedPart>,
-    /// Which content to keep, as in a read.
+    /// The part of the page to work on, as in a read.
+    #[serde(deserialize_with = "group")]
+    scope: ScopeOptions,
+    /// What to return, as in a read. Without it and without `scope`, a request with steps returns only what the steps answered,
+    /// and one without steps returns `metadata` and `markdown`. `http`, `network`, `accessibility` and `file` belong to
+    /// a read.
+    #[serde(deserialize_with = "group")]
     select: SelectOptions,
-    page: OpenPageOptions,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct OpenPageOptions {
-    /// Return a screenshot of the whole page, instead of what the viewport shows.
-    full_page: bool,
 }
 
 /// One step, named by `do`: any action of `page.actions` of a read, or `goto`, `evaluate` or `find`.
@@ -165,9 +159,12 @@ pub(crate) struct DrivenSessionDto {
     /// One answer per step, in the same order. Absent without steps.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     steps: Vec<StepAnswerDto>,
-    /// What `want`, `select` and `page` asked for, in the shape of a read's `content`.
+    /// What `select` asked for, under the same keys, as in a read.
     #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<ReadContentDto>,
+    /// What came back incomplete and why, as in a read. Absent when nothing did.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<ReadNoteDto>,
 }
 
 /// What a step answered; `{}` when it only did something.
@@ -204,38 +201,31 @@ pub(crate) async fn drive_session(
     ApiPath(session_id): ApiPath<String>,
     ApiJson(request): ApiJson<DriveSessionRequest>,
 ) -> ApiResult<Response> {
-    let (browsing, reading) = (&state.xplory.browsing, &state.xplory.reading);
-    let steps: Vec<SessionStep> = request.steps.into_iter().map(SessionStep::from).collect();
-    let command = ReadOpenPageCommand::new(
-        caller.clone(),
-        session_id.clone(),
-        request.want,
-        request.select,
-        request.page.full_page,
-    );
-    let read = (steps.is_empty() || command.asks_for_something())
-        .then(|| reading.read_open_page.check(command))
-        .transpose()?;
-    let answers = browsing
-        .run_session_steps
-        .execute(&caller, &session_id, steps)
+    let page = state
+        .xplory
+        .reading
+        .read_open_page
+        .execute(ReadOpenPageCommand {
+            caller,
+            session_id,
+            steps: request.steps.into_iter().map(SessionStep::from).collect(),
+            scope: request.scope,
+            select: request.select,
+        })
         .await?;
-    let mut driven = DrivenSessionDto {
-        url: answers.last().and_then(|answer| answer.url.clone()),
-        steps: answers
+    let driven = DrivenSessionDto {
+        url: page.url,
+        steps: page
+            .steps
             .into_iter()
             .map(|answer| StepAnswerDto {
                 status: answer.status,
                 value: answer.value,
             })
             .collect(),
-        content: None,
+        content: page.content,
+        notes: page.notes,
     };
-    if let Some(read) = read {
-        let page = reading.read_open_page.take(read).await?;
-        driven.url = Some(page.url);
-        driven.content = Some(page.content);
-    }
     Ok(charged(StatusCode::OK, &driven, 0))
 }
 

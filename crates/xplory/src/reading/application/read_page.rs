@@ -1,542 +1,45 @@
-use std::collections::BTreeMap;
-use std::fmt;
 use std::result::Result as StdResult;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::{Instant, timeout_at};
 use tracing::warn;
 use xplory_address::WebAddress;
 
 use crate::access::contract::{Budget, Caller, Capability, Cost, CostHold};
-use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
+use crate::browsing::contract::{BlockedResource, PageAction, Viewport, check_selector};
 use crate::kernel::{Clock, DomainError, IdGenerator, OriginScope, Result};
 use crate::reading::domain::{
-    BodyStore, BrowserUse, ContentSelection, DocumentDecoder, DocumentExtent, DocumentExtractor,
-    DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode,
-    FetchedDocument, FieldRule, FieldRules, FieldValue, OpenPageReader, PageDocument, PageMetadata,
-    PageRenderer, PageTrail, Part, ProgramAnswer, ProgramReader, ReadEffort, ReadFailure,
-    ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadVia, ReadWay,
-    RenderRequest, RequestCookie, RequestFingerprinter, RequestHash, RequestHeader, RequestedParts,
-    Reuse, RobotsRule, SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
+    BodyStore, BrowserUse, DataPicker, DocumentDecoder, DocumentExtent, DocumentExtractor,
+    DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, FailureCode, FetchedDocument,
+    FieldRules, NetworkExchange, OpenPageReader, PageDocument, PageMetadata, PageRenderer, Part,
+    Picked, ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
+    ReadRecordRepository, ReadStep, ReadWay, RenderPolicy, RenderRequest, RequestCookie,
+    RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap,
+    SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
 };
 
 use super::content_archive::{ContentArchive, KeptContent};
 use super::read_dto::{
-    ExchangeDto, FileDto, HeaderDto, HttpDto, MetadataDto, ReadContentDto, ReadDto, ScreenshotDto,
-    WantedPart,
+    ExchangeDto, FileDto, HeaderDto, HttpDto, MetadataDto, ReadAnswer, ReadDto, ScreenshotDto,
 };
+use super::read_request::{PageOptions, ReadPageCommand};
 use super::read_settings::ReadSettings;
+use super::selection::{Selection, SelectionRules};
 
-#[derive(Debug, Clone)]
-pub struct ReadPageCommand {
-    pub caller: Caller,
-    pub url: String,
-    pub want: Vec<WantedPart>,
-    pub via: String,
-    pub headers: Vec<(String, String)>,
-    pub cookies: Vec<(String, String)>,
-    pub home: Option<WebAddress>,
-    pub timeout_ms: Option<u64>,
-    pub max_bytes: Option<u64>,
-    pub should_ignore_robots: bool,
-    pub include: Option<String>,
-    pub exclude: Option<String>,
-    pub should_keep_main_content_only: bool,
-    pub query: Option<String>,
-    pub max_age_seconds: Option<u64>,
-    pub max_cost: Option<u64>,
-    pub max_chars: Option<usize>,
-    pub offset: usize,
-    pub fields: Option<BTreeMap<String, FieldSpec>>,
-    pub trail: Option<PageTrail>,
-    pub wait_for: Option<String>,
-    pub actions: Vec<PageAction>,
-    pub viewport: Option<Viewport>,
-    pub profile: Option<String>,
-    pub should_capture_full_page: bool,
-    pub should_inline_screenshot: bool,
-    pub blocked: Vec<BlockedResource>,
-    pub captures: Vec<String>,
-    pub should_include_frames: bool,
-    pub proxy: Option<String>,
-}
-
-const MAX_QUERY_CHARS: usize = 500;
-const MAX_CAPTURES: usize = 10;
-const MAX_CAPTURE_CHARS: usize = 200;
-
-/// One read: an address, the parts wanted from it and, optionally, how to get them.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReadPageRequest {
-    /// An absolute `http` or `https` address.
-    #[cfg_attr(feature = "openapi", schema(example = "https://example.com/article"))]
-    pub url: String,
-    /// The parts to return, besides those an option already names: `select.fields`, `select.query`, `page.capture`,
-    /// `page.full_page` and `page.inline_screenshot`. Without it, only those come back; without any of them,
-    /// `metadata` and `markdown`.
-    #[serde(default)]
-    pub want: Vec<WantedPart>,
-    /// The way to read the page: `auto` (the default: the cheapest way that can answer
-    /// everything asked), `partial` (only the start of the page, enough for metadata), `fetch`
-    /// (one plain request), `browser` (a real browser) or `program:<name>` (a stored program).
-    /// `GET /v1/capabilities` lists what each way can do. A way that cannot do what was asked is
-    /// refused with 422.
-    #[serde(default)]
-    #[cfg_attr(
-        feature = "openapi",
-        schema(
-            pattern = "^(auto|partial|fetch|browser|program:[a-z0-9_-]+)$",
-            example = "auto"
-        )
-    )]
-    pub via: Option<String>,
-    /// How the site is asked. Applies to every way.
-    #[serde(default)]
-    pub request: RequestOptions,
-    /// A live page to drive. Any option of it means the read needs a browser.
-    #[serde(default)]
-    pub page: Option<PageOptions>,
-    /// Which content of the page to keep. Applies to every way that reads the body.
-    #[serde(default)]
-    pub select: SelectOptions,
-    #[serde(default)]
-    pub limits: LimitOptions,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RequestOptions {
-    /// Sent to the origin of the address (its scheme, host and port). Other origins, reached by a redirect, loaded by the
-    /// page or found by a crawl, receive only `accept`, `accept-language` and `user-agent`.
-    pub headers: BTreeMap<String, String>,
-    /// Cookies by name, sent only to the origin of the address.
-    pub cookies: BTreeMap<String, String>,
-    /// Read the page even when the site's robots.txt forbids it. Needs the `ignore_robots`
-    /// capability, and matters only on a server that obeys robots.txt.
-    pub ignore_robots: bool,
-    /// Leave through one of the proxies of this server, by name; `GET /v1/capabilities` lists them.
-    pub proxy: Option<String>,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PageOptions {
-    /// A selector that must appear before the page is read: CSS, `text=<visible text>` or
-    /// `role=<role>[name="<name>"]`.
-    pub wait_for: Option<String>,
-    /// Steps performed on the page, in order, before it is read.
-    pub actions: Vec<PageAction>,
-    pub viewport: Option<Viewport>,
-    /// A stored browser profile whose cookies the page starts with. Needs the `profile`
-    /// capability.
-    pub profile: Option<String>,
-    /// Return a screenshot of the whole page, not only the viewport.
-    pub full_page: bool,
-    /// Return the screenshot inside the answer too, as `content.screenshot.base64`.
-    pub inline_screenshot: bool,
-    /// Kinds of resources the page does not load: `image`, `font`, `media`, `stylesheet`. Faster and lighter.
-    pub block: Vec<BlockedResource>,
-    /// Parts of addresses. Responses the page receives from an address containing one come back, with their
-    /// body, as `captured`: the way to read the data a page loads instead of its markup.
-    pub capture: Vec<String>,
-    /// Read the frames of the page too, each in the place of its `iframe`. Only frames of the same site can be
-    /// read; read any other frame by its own address.
-    pub include_frames: bool,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SelectOptions {
-    /// Work only on what this CSS selector matches; `main, .comments` takes several. Applies to `text`, `markdown`, `html`, `links`, `assets`,
-    /// `matches` and `fields`; `metadata` and `data` always describe the whole page.
-    pub include: Option<String>,
-    /// Leave out what this CSS selector matches, from the same parts as `include`.
-    pub exclude: Option<String>,
-    /// Keep the article and drop menus, sidebars and footers, as the reader view of a browser does. Applies to
-    /// `text`, `markdown` and `matches`, after `include` and `exclude`.
-    pub main_content: bool,
-    /// Free text to look for. Adds `matches`: the passages where its words appear most, five at most.
-    pub query: Option<String>,
-    /// The values to take, by the name you give each one; they come back as `content.fields`, in the same shape.
-    /// `"h1"` is the text of the first match, `"a@href"` an attribute, `[".tag"]` every match as a list, and
-    /// `{"selector", "fields"}` or `{"selector", "as"}` an object or another kind of value. A place that starts
-    /// with `$` is a JSONPath into data instead of a CSS selector: `"$..price"`.
-    pub fields: Option<BTreeMap<String, FieldSpec>>,
-    /// The most characters of `text`, `markdown` and `html` to return, each.
-    pub max_chars: Option<usize>,
-    /// Characters of `text`, `markdown` and `html` to skip. To read on, send the `next_offset` of the answer
-    /// before.
-    pub offset: usize,
-}
-
-/// Where one value is, written in the shape the value comes back in: a text, a list or an object.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-pub enum FieldSpec {
-    /// A CSS selector: the text of its first match. `selector@attribute` takes an attribute instead, and
-    /// `@attribute` one of the element the field is read in, which is also `:scope`. Addresses in `href`, `src`, `action` and `poster`
-    /// come back absolute.
-    ///
-    /// Text that starts with `$` is a JSONPath (RFC 9535): the first value it finds, as it is. `$` is the `data` part of a
-    /// page (`$.linked_data`, `$.open_graph`, `$.twitter`), the whole document when the address answers JSON, and
-    /// inside `fields` the value found or the JSON written in the element.
-    #[cfg_attr(feature = "openapi", schema(example = "a@href"))]
-    First(String),
-    /// Exactly one field: what it describes is taken from every match, as a list.
-    #[cfg_attr(feature = "openapi", schema(no_recursion))]
-    Every(Vec<FieldSpec>),
-    Rule(FieldRuleSpec),
-}
-
-/// A field that is an object, a value that is not plain text or one a page may lack. It takes `fields` or `as`, never both.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FieldRuleSpec {
-    /// A CSS selector, with `@attribute` when wanted, or a JSONPath that starts with `$`. `:scope` is the element
-    /// the field is read in, and `$` the value.
-    pub selector: String,
-    /// Fields read inside the match; the value becomes an object.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(no_recursion))]
-    pub fields: Option<BTreeMap<String, FieldSpec>>,
-    /// The kind of value.
-    #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<FieldKind>,
-    /// The page may lack it: when nothing matches, it is `null` without a note, and `auto` does not open a browser to
-    /// look for it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub optional: bool,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FieldKind {
-    /// The first number written in it: `$ 1.234,56` is `1234.56`.
-    Number,
-    Html,
-    Markdown,
-}
-
-struct FieldSpecVisitor;
-
-impl<'de> Deserialize<'de> for FieldSpec {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> StdResult<Self, D::Error> {
-        deserializer.deserialize_any(FieldSpecVisitor)
-    }
-}
-
-impl<'de> Visitor<'de> for FieldSpecVisitor {
-    type Value = FieldSpec;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(
-            "a CSS selector or a JSONPath, a list with one field, or an object with `selector` and `fields`, `as` or `optional`",
-        )
-    }
-
-    fn visit_str<E: de::Error>(self, text: &str) -> StdResult<FieldSpec, E> {
-        Ok(FieldSpec::First(text.to_owned()))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, items: A) -> StdResult<FieldSpec, A::Error> {
-        Vec::deserialize(SeqAccessDeserializer::new(items)).map(FieldSpec::Every)
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, entries: A) -> StdResult<FieldSpec, A::Error> {
-        FieldRuleSpec::deserialize(MapAccessDeserializer::new(entries)).map(FieldSpec::Rule)
-    }
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct LimitOptions {
-    /// Accept an answer to the same request this old. 0 always asks the site again.
-    pub max_age_seconds: Option<u64>,
-    /// The most cost units this read may spend; ways costing more are skipped.
-    pub max_cost: Option<u64>,
-    /// The most bytes of the page to read.
-    pub max_bytes: Option<u64>,
-    /// How long the read may take, with every way it tries.
-    pub timeout_ms: Option<u64>,
-}
-
-impl ReadPageRequest {
-    pub fn into_command(self, caller: Caller) -> ReadPageCommand {
-        let page = self.page.unwrap_or_default();
-        ReadPageCommand {
-            caller,
-            url: self.url,
-            want: self.want,
-            via: self.via.unwrap_or_else(|| "auto".to_owned()),
-            headers: self.request.headers.into_iter().collect(),
-            cookies: self.request.cookies.into_iter().collect(),
-            home: None,
-            timeout_ms: self.limits.timeout_ms,
-            max_bytes: self.limits.max_bytes,
-            should_ignore_robots: self.request.ignore_robots,
-            include: self.select.include,
-            exclude: self.select.exclude,
-            should_keep_main_content_only: self.select.main_content,
-            query: self.select.query,
-            fields: self.select.fields,
-            trail: None,
-            max_age_seconds: self.limits.max_age_seconds,
-            max_cost: self.limits.max_cost,
-            max_chars: self.select.max_chars,
-            offset: self.select.offset,
-            wait_for: page.wait_for,
-            actions: page.actions,
-            viewport: page.viewport,
-            profile: page.profile,
-            should_capture_full_page: page.full_page,
-            should_inline_screenshot: page.inline_screenshot,
-            blocked: page.block,
-            captures: page.capture,
-            should_include_frames: page.include_frames,
-            proxy: self.request.proxy,
-        }
-    }
-}
-
-pub(super) fn requested_parts(
-    want: &[WantedPart],
-    named: &[(Part, &'static str)],
-) -> Result<RequestedParts> {
-    let named = named.iter().map(|(part, _)| *part);
-    let parts: Vec<Part> = want.iter().copied().map(Part::from).chain(named).collect();
-    if parts.is_empty() {
-        return Ok(RequestedParts::default_parts());
-    }
-    RequestedParts::new(parts)
-}
-
-pub(super) fn field_rules(specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
-    nested_rules("select.fields", specs)
-}
-
-fn nested_rules(path: &str, specs: &BTreeMap<String, FieldSpec>) -> Result<FieldRules> {
-    let rules = specs
-        .iter()
-        .map(|(name, spec)| Ok((name.clone(), field_rule(&format!("{path}.{name}"), spec)?)))
-        .collect::<Result<Vec<_>>>()?;
-    FieldRules::new(rules).map_err(|error| error.at(path))
-}
-
-fn field_rule(path: &str, spec: &FieldSpec) -> Result<FieldRule> {
-    let refuse = |message: &str| DomainError::validation(path, message);
-    let rule = match spec {
-        FieldSpec::First(place) => FieldRule::new(place, FieldValue::Text),
-        FieldSpec::Every(specs) => {
-            let [spec] = specs.as_slice() else {
-                return Err(refuse(
-                    "a list holds exactly one field, taken from every match",
-                ));
-            };
-            field_rule(path, spec)?.every_match()
-        }
-        FieldSpec::Rule(rule) => {
-            let value = match (&rule.fields, rule.kind) {
-                (Some(_), Some(_)) => {
-                    return Err(refuse("takes `fields` or `as`, not both"));
-                }
-                (None, None) if !rule.optional => {
-                    return Err(refuse(
-                        "needs `fields`, `as` or `optional`; for its text, write the selector alone",
-                    ));
-                }
-                (None, None) => FieldValue::Text,
-                (Some(fields), None) => FieldValue::Object(nested_rules(path, fields)?),
-                (None, Some(FieldKind::Number)) => FieldValue::Number,
-                (None, Some(FieldKind::Html)) => FieldValue::Html,
-                (None, Some(FieldKind::Markdown)) => FieldValue::Markdown,
-            };
-            FieldRule::new(&rule.selector, value)
-                .map(|read| if rule.optional { read.optional() } else { read })
-        }
-    };
-    rule.map_err(|error| error.at(path))
-}
-
-pub(super) fn check_selection(
-    parts: &RequestedParts,
-    selection: &ContentSelection,
-    fields: Option<&FieldRules>,
-    query: Option<&str>,
-    max_chars: Option<usize>,
-    offset: usize,
-) -> Result<()> {
-    let readable = [Part::Text, Part::Markdown, Part::Matches];
-    let measured = [Part::Text, Part::Markdown, Part::Html];
-    if selection.should_keep_main_content_only && !parts.contains_any(&readable) {
-        return Err(DomainError::validation(
-            "select.main_content",
-            "applies to text, markdown and matches, and none of them was asked for",
-        ));
-    }
-    if !selection.is_whole_page()
-        && !parts.contains_any(&readable)
-        && !parts.contains_any(&[Part::Html, Part::Links, Part::Assets])
-        && !fields.is_some_and(FieldRules::reads_elements)
-    {
-        let option = if selection.include.is_some() {
-            "select.include"
-        } else {
-            "select.exclude"
-        };
-        return Err(DomainError::validation(
-            option,
-            "applies to text, markdown, html, links, assets, matches and the fields taken with a CSS selector, and none of them was asked for",
-        ));
-    }
-    for (option, is_given) in [
-        ("select.max_chars", max_chars.is_some()),
-        ("select.offset", offset > 0),
-    ] {
-        if is_given && !parts.contains_any(&measured) {
-            return Err(DomainError::validation(
-                option,
-                "applies to text, markdown and html, and none of them was asked for",
-            ));
-        }
-    }
-    if max_chars == Some(0) {
-        return Err(DomainError::validation(
-            "select.max_chars",
-            "must be at least 1",
-        ));
-    }
-    if query.is_some_and(|query| query.trim().is_empty() || query.chars().count() > MAX_QUERY_CHARS)
-    {
-        return Err(DomainError::validation(
-            "select.query",
-            format!("must have between 1 and {MAX_QUERY_CHARS} characters"),
-        ));
-    }
-    Ok(())
-}
-
-fn given(options: &[(&'static str, bool)]) -> Option<&'static str> {
-    options
-        .iter()
-        .find(|(_, is_given)| *is_given)
-        .map(|(option, _)| *option)
-}
-
-pub(super) fn parts_named_by_the_selection(
-    fields: Option<&FieldRules>,
-    query: Option<&str>,
-) -> Vec<(Part, &'static str)> {
-    let fields = fields.map(|_| (Part::Fields, "select.fields"));
-    let query = query.map(|_| (Part::Matches, "select.query"));
-    fields.into_iter().chain(query).collect()
-}
-
-impl ReadPageCommand {
-    fn check_program(&self) -> Result<()> {
-        if self.trail.is_some() {
-            return Err(DomainError::validation(
-                "via",
-                "a crawl cannot read through a program: it needs the links of each page",
-            ));
-        }
-        let others = [
-            ("want", !self.want.is_empty()),
-            ("request.headers", !self.headers.is_empty()),
-            ("request.cookies", !self.cookies.is_empty()),
-            ("request.ignore_robots", self.should_ignore_robots),
-            ("request.proxy", self.proxy.is_some()),
-            ("select.include", self.include.is_some()),
-            ("select.exclude", self.exclude.is_some()),
-            ("select.main_content", self.should_keep_main_content_only),
-            ("select.query", self.query.is_some()),
-            ("select.fields", self.fields.is_some()),
-            ("select.max_chars", self.max_chars.is_some()),
-            ("select.offset", self.offset > 0),
-            ("limits.max_bytes", self.max_bytes.is_some()),
-            ("limits.timeout_ms", self.timeout_ms.is_some()),
-            ("limits.max_cost", self.max_cost.is_some()),
-        ];
-        let option = self
-            .page_option()
-            .or_else(|| {
-                self.parts_named_by_the_page()
-                    .first()
-                    .map(|(_, option)| *option)
-            })
-            .or_else(|| given(&others));
-        match option {
-            Some(option) => Err(DomainError::validation(
-                option,
-                "does not reach a program: it decides what to read and answers what it returns",
-            )),
-            None => Ok(()),
-        }
-    }
-
-    fn page_option(&self) -> Option<&'static str> {
-        given(&[
-            ("page.wait_for", self.wait_for.is_some()),
-            ("page.actions", !self.actions.is_empty()),
-            ("page.viewport", self.viewport.is_some()),
-            ("page.profile", self.profile.is_some()),
-            ("page.block", !self.blocked.is_empty()),
-            ("page.include_frames", self.should_include_frames),
-        ])
-    }
-
-    fn body_option(&self) -> Option<&'static str> {
-        given(&[
-            ("via", self.trail.is_some()),
-            ("select.include", self.include.is_some()),
-            ("select.exclude", self.exclude.is_some()),
-            ("select.main_content", self.should_keep_main_content_only),
-        ])
-    }
-
-    fn parts_named_by_the_page(&self) -> Vec<(Part, &'static str)> {
-        [
-            (Part::Captured, "page.capture", !self.captures.is_empty()),
-            (
-                Part::Screenshot,
-                "page.full_page",
-                self.should_capture_full_page,
-            ),
-            (
-                Part::Screenshot,
-                "page.inline_screenshot",
-                self.should_inline_screenshot,
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, _, is_given)| *is_given)
-        .map(|(part, option, _)| (part, option))
-        .collect()
-    }
-}
+const MAX_ACTIONS: usize = 50;
+const NETWORK_BODY: &str = "select.network.body";
+const NETWORK_FIELDS: &str = "select.network.body.fields";
 
 pub struct ReadPageDeps {
     pub fetcher: Arc<dyn DocumentFetcher>,
     pub decoder: Arc<dyn DocumentDecoder>,
     pub extractor: Arc<dyn DocumentExtractor>,
+    pub picker: Arc<dyn DataPicker>,
     pub renderer: Arc<dyn PageRenderer>,
-    pub programs: Arc<dyn ProgramReader>,
     pub budget: Budget,
     pub site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
     pub records: Arc<dyn ReadRecordRepository>,
@@ -557,9 +60,9 @@ struct ParsedRead {
     caller: Caller,
     address: WebAddress,
     scope: OriginScope,
-    parts: RequestedParts,
+    selection: Selection,
     needs: ReadNeeds,
-    via: ReadVia,
+    render: RenderPolicy,
     plan: ReadPlan,
     can_render: bool,
     headers: Vec<RequestHeader>,
@@ -567,19 +70,13 @@ struct ParsedRead {
     timeout: Option<Duration>,
     max_bytes: Option<u64>,
     robots: RobotsRule,
-    extraction: ExtractionRequest,
     max_age: Duration,
     max_cost: Option<Cost>,
-    max_chars: usize,
-    offset: usize,
     wait_for: Option<String>,
     actions: Vec<PageAction>,
     viewport: Viewport,
     profile: Option<String>,
-    should_capture_full_page: bool,
-    should_inline_screenshot: bool,
     blocked: Vec<BlockedResource>,
-    captures: Vec<String>,
     should_include_frames: bool,
     proxy: Option<String>,
 }
@@ -598,7 +95,6 @@ enum Skipped {
 struct Progress {
     trace: Vec<TraceStep>,
     hold: CostHold,
-    program_cost: Cost,
     deadline: Option<Instant>,
     answer: Option<(ReadWay, StepAnswer)>,
     failure: Option<ReadFailure>,
@@ -609,18 +105,21 @@ struct StepAnswer {
     final_address: WebAddress,
     status: u16,
     metadata: Option<PageMetadata>,
-    content: ReadContentDto,
+    answer: ReadAnswer,
     reuse: Reuse,
     is_sufficient: bool,
 }
 
 impl ParsedRead {
+    fn wants(&self, part: Part) -> bool {
+        self.selection.parts().contains(part)
+    }
+
     fn is_cacheable(&self) -> bool {
         self.headers.iter().all(|header| !header.is_credential())
             && self.cookies.is_empty()
             && self.profile.is_none()
             && self.actions.is_empty()
-            && self.via.program().is_none()
             && !self.max_age.is_zero()
     }
 
@@ -650,27 +149,14 @@ impl ParsedRead {
             "address": self.address.as_str(),
             "can_render": self.can_render,
             "max_bytes": self.max_bytes,
-            "parts": self.parts.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
-            "via": self.via.to_string(),
+            "render": self.render.as_str(),
+            "selection": self.selection.canonical(),
             "headers": self.headers.iter().map(|header| (header.name(), header.value())).collect::<Vec<_>>(),
-            "include": self.extraction.selection.include,
-            "exclude": self.extraction.selection.exclude,
-            "main": self.extraction.selection.should_keep_main_content_only,
-            "query": self.extraction.query,
-            "fields": self.extraction.fields.as_ref().map(FieldRules::canonical),
             "robots": self.robots == RobotsRule::Obey,
-            "max_chars": self.max_chars,
-            "offset": self.offset,
-            "trail": self.extraction.trail.as_ref().map(|trail| match trail {
-                PageTrail::Links => "",
-                PageTrail::Next(selector) => selector,
-            }),
             "page": self.needs.needs_a_page(),
             "wait_for": self.wait_for,
             "viewport": [self.viewport.width, self.viewport.height],
-            "full_page": self.should_capture_full_page,
             "block": self.blocked.iter().map(BlockedResource::as_str).collect::<Vec<_>>(),
-            "capture": self.captures,
             "frames": self.should_include_frames,
             "proxy": self.proxy,
         })
@@ -693,13 +179,17 @@ impl ReadPage {
         let mut intent = ReadIntent {
             key_id: read.caller.key_id(),
             address: read.address.clone(),
-            parts: read.parts.clone(),
-            via: read.via.clone(),
+            parts: read.selection.parts().clone(),
             request_hash: hashes.as_ref().map(|hashes| hashes.for_anyone.clone()),
         };
         if let Some(hashes) = &hashes
             && let Some(served) = self
-                .serve_from_cache(&intent, hashes, read.max_age, read.should_inline_screenshot)
+                .serve_from_cache(
+                    &intent,
+                    hashes,
+                    read.max_age,
+                    read.selection.should_inline_screenshot,
+                )
                 .await?
         {
             return Ok(served);
@@ -709,15 +199,12 @@ impl ReadPage {
         let mut progress = Progress {
             trace: Vec::new(),
             hold,
-            program_cost: Cost::FREE,
             deadline,
             answer: None,
             failure: None,
             site_metadata: None,
         };
-        if let Some(program) = read.via.program() {
-            self.run_program(&read, program, &mut progress).await;
-        } else if read.parts.contains(Part::Metadata) {
+        if read.wants(Part::Metadata) {
             self.ask_the_site(&read, &mut progress).await;
         }
         for step in read.plan.steps() {
@@ -735,11 +222,11 @@ impl ReadPage {
         let elapsed_ms =
             u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
         let effort = ReadEffort {
-            cost: progress.hold.settle().await + progress.program_cost,
+            cost: progress.hold.settle().await,
             elapsed_ms,
             trace: progress.trace,
         };
-        let Some((step, mut answer)) = progress.answer else {
+        let Some((step, taken)) = progress.answer else {
             let failure = progress.failure.unwrap_or_else(|| {
                 ReadFailure::new(FailureCode::Unreachable, "no step could answer")
             });
@@ -748,23 +235,31 @@ impl ReadPage {
             self.deps.records.save(&mut record).await?;
             return Ok(ReadDto::new(&record, None));
         };
-        answer.content.metadata = answer.metadata.take().map(MetadataDto::from);
-        let inlined = answer
-            .content
+        let StepAnswer {
+            final_address,
+            status,
+            metadata,
+            mut answer,
+            reuse,
+            ..
+        } = taken;
+        let content = answer.content_mut();
+        content.metadata = metadata.map(MetadataDto::from);
+        let inlined = content
             .inlined_screenshot()
-            .filter(|_| read.should_inline_screenshot);
-        intent.request_hash = hashes.and_then(|hashes| match answer.reuse {
+            .filter(|_| read.selection.should_inline_screenshot);
+        intent.request_hash = hashes.and_then(|hashes| match reuse {
             Reuse::Anyone => Some(hashes.for_anyone),
             Reuse::SameCaller => Some(hashes.for_the_same_caller),
             Reuse::Nobody => None,
         });
-        let KeptContent { digest, bytes } = self.archive.keep(&answer.content).await?;
+        let KeptContent { digest, bytes } = self.archive.keep(&answer).await?;
         let mut record = ReadRecord::resolve(
             intent,
             step,
             StoredContent {
-                final_address: answer.final_address,
-                status: answer.status,
+                final_address,
+                status,
                 digest,
                 bytes,
             },
@@ -773,7 +268,7 @@ impl ReadPage {
             &*self.deps.clock,
         )?;
         self.deps.records.save(&mut record).await?;
-        Ok(ReadDto::new(&record, Some(answer.content)).inlining_the_screenshot(inlined))
+        Ok(ReadDto::new(&record, Some(answer)).inlining_the_screenshot(inlined))
     }
 
     fn hashes_of(&self, read: &ParsedRead) -> RequestHashes {
@@ -786,9 +281,7 @@ impl ReadPage {
     }
 
     async fn hold_the_cost_of(&self, read: &ParsedRead) -> Result<CostHold> {
-        let may_ask_the_site = read.via.program().is_none()
-            && read.parts.contains(Part::Metadata)
-            && !self.deps.site_resolvers.is_empty();
+        let may_ask_the_site = read.wants(Part::Metadata) && !self.deps.site_resolvers.is_empty();
         let steps = may_ask_the_site
             .then_some(ReadStep::Site)
             .into_iter()
@@ -803,65 +296,39 @@ impl ReadPage {
     }
 
     fn parse(&self, command: ReadPageCommand) -> Result<ParsedRead> {
-        let caller = command.caller.clone();
+        let ReadPageCommand {
+            caller,
+            request,
+            home,
+            trail,
+        } = command;
+        let (asked, page, limits) = (request.request, request.page, request.limits);
         caller.require(Capability::Read)?;
-        let address = WebAddress::new(&command.url)
+        let address = WebAddress::new(&request.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?;
-        let scope = OriginScope::new(command.home.clone().unwrap_or_else(|| address.clone()));
-        let fields = command.fields.as_ref().map(field_rules).transpose()?;
-        let via = ReadVia::from_str(&command.via)?;
-        if via.program().is_some() {
-            command.check_program()?;
-        }
+        let scope = OriginScope::new(home.unwrap_or_else(|| address.clone()));
         for (option, limit) in [
-            ("limits.max_bytes", command.max_bytes),
-            ("limits.timeout_ms", command.timeout_ms),
+            ("limits.max_bytes", limits.max_bytes),
+            ("limits.timeout_ms", limits.timeout_ms),
         ] {
             if limit == Some(0) {
                 return Err(DomainError::validation(option, "must be at least 1"));
             }
         }
-        let mut named = parts_named_by_the_selection(fields.as_ref(), command.query.as_deref());
-        named.extend(command.parts_named_by_the_page());
-        let parts = requested_parts(&command.want, &named)?;
-        named.retain(|(part, _)| !command.want.iter().any(|want| Part::from(*want) == *part));
-        let page_option = command.page_option();
-        let body_option = command.body_option();
-        if command.captures.len() > MAX_CAPTURES
-            || command
-                .captures
-                .iter()
-                .any(|part| part.trim().is_empty() || part.len() > MAX_CAPTURE_CHARS)
-        {
-            return Err(DomainError::validation(
-                "page.capture",
-                format!("takes at most {MAX_CAPTURES} non-empty parts of an address"),
-            ));
+        check_page(&page)?;
+        let selection = SelectionRules {
+            extractor: &*self.deps.extractor,
+            picker: &*self.deps.picker,
+            max_part_chars: self.deps.settings.max_part_chars,
         }
-        let selection = ContentSelection {
-            include: command.include,
-            exclude: command.exclude,
-            should_keep_main_content_only: command.should_keep_main_content_only,
-        };
-        check_selection(
-            &parts,
-            &selection,
-            fields.as_ref(),
-            command.query.as_deref(),
-            command.max_chars,
-            command.offset,
-        )?;
-        let extraction = ExtractionRequest {
-            parts: parts.clone(),
-            selection,
-            query: command.query,
-            fields,
-            trail: command.trail,
-        };
-        self.deps.extractor.check(&extraction)?;
-        let needs = ReadNeeds::new(parts.clone(), page_option, body_option).asked_by(named);
+        .parse(request.scope, &request.select, trail)?;
+        let needs = ReadNeeds::new(
+            selection.parts().clone(),
+            page.live_option(),
+            selection.body_option(),
+        );
         let site = self.deps.settings.sites.for_host(address.host());
-        let proxy = command
+        let proxy = asked
             .proxy
             .or_else(|| site.and_then(|site| site.proxy.clone()));
         if let Some(name) = &proxy
@@ -874,41 +341,34 @@ impl ReadPage {
         }
         let can_render = self.deps.renderer.can_render() && caller.can(Capability::Render);
         let browser = BrowserUse::of(&address, can_render);
-        let via = match site.and_then(|site| site.via.clone()) {
-            Some(preferred)
-                if via == ReadVia::Auto
-                    && (preferred != ReadVia::Browser || caller.can(Capability::Render))
-                    && ReadPlan::new(&preferred, &needs, browser).is_ok() =>
+        let render = match (RenderPolicy::asked(page.render), site) {
+            (RenderPolicy::Automatic, Some(site))
+                if (site.render != RenderPolicy::Required || caller.can(Capability::Render))
+                    && ReadPlan::new(site.render, &needs, browser).is_ok() =>
             {
-                preferred
+                site.render
             }
-            _ => via,
+            (asked, _) => asked,
         };
-        let plan = ReadPlan::new(&via, &needs, browser)?;
+        let plan = ReadPlan::new(render, &needs, browser)?;
         let address = if plan.only_drives_a_page() {
             address
         } else {
             address.without_fragment()
         };
-        if command.actions.len() > 50 {
-            return Err(DomainError::validation(
-                "page.actions",
-                "must be at most 50 actions",
-            ));
-        }
-        if via == ReadVia::Browser || parts.needs_browser() || needs.needs_a_page() {
+        if render == RenderPolicy::Required
+            || selection.parts().needs_browser()
+            || needs.needs_a_page()
+        {
             caller.require(Capability::Render)?;
         }
-        if via.program().is_some() {
-            caller.require(Capability::Run)?;
-        }
-        if command.should_ignore_robots {
+        if asked.ignore_robots {
             caller.require(Capability::IgnoreRobots)?;
         }
-        if let Some(profile) = &command.profile {
+        if let Some(profile) = &page.profile {
             caller.require_profile(profile)?;
         }
-        let headers = command
+        let headers = asked
             .headers
             .iter()
             .map(|(name, value)| RequestHeader::new(name, value))
@@ -916,7 +376,7 @@ impl ReadPage {
             .into_iter()
             .filter(|header| scope.admits_header(header.name(), &address))
             .collect();
-        let cookies = command
+        let cookies = asked
             .cookies
             .iter()
             .map(|(name, value)| RequestCookie::new(name, value))
@@ -925,43 +385,34 @@ impl ReadPage {
             .filter(|_| scope.is_home(&address))
             .collect();
         Ok(ParsedRead {
+            caller,
             address,
             scope,
+            selection,
+            needs,
+            render,
             plan,
             can_render,
-            parts: parts.clone(),
-            needs,
-            via,
             headers,
             cookies,
-            timeout: command.timeout_ms.map(Duration::from_millis),
-            max_bytes: command.max_bytes,
-            robots: if command.should_ignore_robots {
+            timeout: limits.timeout_ms.map(Duration::from_millis),
+            max_bytes: limits.max_bytes,
+            robots: if asked.ignore_robots {
                 RobotsRule::Ignore
             } else {
                 RobotsRule::Obey
             },
-            extraction,
-            max_age: command
+            max_age: limits
                 .max_age_seconds
                 .map_or(self.deps.settings.default_max_age, Duration::from_secs),
-            max_cost: command.max_cost.map(Cost::new),
-            max_chars: command
-                .max_chars
-                .unwrap_or(self.deps.settings.max_part_chars)
-                .min(self.deps.settings.max_part_chars),
-            offset: command.offset,
-            wait_for: command.wait_for,
-            actions: command.actions,
-            viewport: command.viewport.unwrap_or(Viewport::DESKTOP),
-            profile: command.profile,
-            should_capture_full_page: command.should_capture_full_page,
-            should_inline_screenshot: command.should_inline_screenshot,
-            blocked: command.blocked,
-            captures: command.captures,
-            should_include_frames: command.should_include_frames,
+            max_cost: limits.max_cost.map(Cost::new),
+            wait_for: page.wait_for,
+            actions: page.actions,
+            viewport: page.viewport.unwrap_or(Viewport::DESKTOP),
+            profile: page.profile,
+            blocked: page.block,
+            should_include_frames: page.include_frames,
             proxy,
-            caller,
         })
     }
 
@@ -987,8 +438,8 @@ impl ReadPage {
         let Some(stored) = source.content() else {
             return Ok(None);
         };
-        let content = match self.archive.reuse(stored).await {
-            Ok(content) => content,
+        let answer = match self.archive.reuse(stored).await {
+            Ok(answer) => answer,
             Err(error) => {
                 warn!(%error, read = %source.id(), "a stored answer cannot be reused");
                 return Ok(None);
@@ -1001,62 +452,16 @@ impl ReadPage {
             &*self.deps.clock,
         )?;
         self.deps.records.save(&mut record).await?;
-        let inlined = content
-            .inlined_screenshot()
+        let inlined = answer
+            .content
+            .as_ref()
+            .and_then(|content| content.inlined_screenshot())
             .filter(|_| should_inline_screenshot);
         Ok(Some(
-            ReadDto::new(&record, Some(content))
+            ReadDto::new(&record, Some(answer))
                 .served_from(&source)
                 .inlining_the_screenshot(inlined),
         ))
-    }
-
-    async fn run_program(&self, read: &ParsedRead, program: &str, progress: &mut Progress) {
-        let step_name = format!("program:{program}");
-        let started = self.deps.clock.now();
-        let ProgramAnswer { outcome, cost } = self
-            .deps
-            .programs
-            .read(program, &read.address, &read.caller)
-            .await;
-        let elapsed_ms =
-            u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
-        progress.program_cost = cost;
-        match outcome {
-            Ok(value) => {
-                progress.trace.push(TraceStep {
-                    step: step_name,
-                    outcome: TraceOutcome::Answered,
-                    detail: "the program returned a value".to_owned(),
-                    elapsed_ms,
-                    cost,
-                });
-                progress.answer = Some((
-                    ReadStep::Fetch.into(),
-                    StepAnswer {
-                        final_address: read.address.clone(),
-                        status: 200,
-                        metadata: None,
-                        content: ReadContentDto {
-                            program: Some(value),
-                            ..ReadContentDto::default()
-                        },
-                        reuse: Reuse::Nobody,
-                        is_sufficient: true,
-                    },
-                ));
-            }
-            Err(failure) => {
-                progress.trace.push(TraceStep {
-                    step: step_name,
-                    outcome: TraceOutcome::Failed,
-                    detail: failure.to_string(),
-                    elapsed_ms,
-                    cost,
-                });
-                progress.failure = Some(failure);
-            }
-        }
     }
 
     async fn ask_the_site(&self, read: &ParsedRead, progress: &mut Progress) {
@@ -1085,7 +490,7 @@ impl ReadPage {
                     return;
                 }
             };
-            let is_sufficient = read.via == ReadVia::Auto
+            let is_sufficient = read.render != RenderPolicy::Required
                 && read.needs.is_met_by_a_description()
                 && metadata.title.is_some();
             progress.trace.push(TraceStep {
@@ -1106,7 +511,7 @@ impl ReadPage {
                     final_address: read.address.clone(),
                     status: 200,
                     metadata: Some(metadata),
-                    content: ReadContentDto::default(),
+                    answer: ReadAnswer::default(),
                     reuse: Reuse::Anyone,
                     is_sufficient,
                 },
@@ -1256,13 +661,8 @@ impl ReadPage {
             elapsed_ms: u64::try_from(fetched.elapsed.as_millis()).unwrap_or(u64::MAX),
             truncated: fetched.is_truncated,
         };
-        let file = read.parts.contains(Part::File).then(|| file_of(&fetched));
-        let extracted = if read.parts.is_answered_without_reading_the_page() {
-            ExtractedParts::default()
-        } else {
-            let document = self.deps.decoder.decode(&fetched).await?;
-            self.extract(read, &document).await?
-        };
+        let file = read.wants(Part::File).then(|| file_of(&fetched));
+        let extracted = self.extract_from(read, &fetched).await?;
         let mut answer = self.answer(
             read,
             fetched.final_address,
@@ -1271,7 +671,7 @@ impl ReadPage {
             Some(response),
             fetched.reuse,
         );
-        answer.content.file = file;
+        answer.answer.content_mut().file = file;
         Ok(answer)
     }
 
@@ -1294,14 +694,16 @@ impl ReadPage {
                 viewport: read.viewport,
                 profile: read.profile.clone(),
                 blocked: read.blocked.clone(),
-                captures: read.captures.clone(),
+                network: read
+                    .selection
+                    .network
+                    .as_ref()
+                    .map(|network| network.filter.clone()),
+                picture: read.selection.picture,
                 should_include_frames: read.should_include_frames,
                 proxy: read.proxy.clone(),
                 should_obey_robots: read.robots == RobotsRule::Obey,
-                should_capture_screenshot: read.parts.contains(Part::Screenshot),
-                should_capture_full_page: read.should_capture_full_page,
-                should_record_network: read.parts.contains(Part::Network),
-                should_capture_accessibility: read.parts.contains(Part::Accessibility),
+                should_capture_accessibility: read.wants(Part::Accessibility),
             })
             .await?;
         if rendered.status >= 400 {
@@ -1325,7 +727,7 @@ impl ReadPage {
         if rendered.is_truncated {
             extracted.note_the_page_was_cut();
         }
-        let response = read.parts.contains(Part::Http).then(|| HttpDto {
+        let response = read.wants(Part::Http).then(|| HttpDto {
             headers: read.shown_headers(&rendered.headers),
             redirects: rendered.redirects,
             elapsed_ms: u64::try_from(rendered.elapsed.as_millis()).unwrap_or(u64::MAX),
@@ -1340,19 +742,98 @@ impl ReadPage {
             rendered.reuse,
         );
         answer.is_sufficient = true;
-        answer.content.screenshot = rendered.screenshot.map(|image| ScreenshotDto {
+        if let Some(exchanges) = rendered.network {
+            let exchanges = self
+                .shown_exchanges(read, exchanges, &mut answer.answer)
+                .await;
+            answer.answer.content_mut().network = Some(exchanges);
+        }
+        let content = answer.answer.content_mut();
+        content.screenshot = rendered.screenshot.map(|image| ScreenshotDto {
             media_type: "image/png".to_owned(),
             bytes: 0,
             url: None,
             base64: Some(STANDARD.encode(image)),
         });
-        let exchanges = |seen: Vec<_>| -> Vec<ExchangeDto> {
-            seen.into_iter().map(ExchangeDto::from).collect()
-        };
-        answer.content.network = rendered.network.map(exchanges);
-        answer.content.captured = rendered.captured.map(exchanges);
-        answer.content.accessibility = rendered.accessibility;
+        content.accessibility = rendered.accessibility;
         Ok(answer)
+    }
+
+    async fn shown_exchanges(
+        &self,
+        read: &ParsedRead,
+        exchanges: Vec<NetworkExchange>,
+        answer: &mut ReadAnswer,
+    ) -> Vec<ExchangeDto> {
+        let Some(network) = &read.selection.network else {
+            return Vec::new();
+        };
+        if network.filter.should_keep_bodies
+            && exchanges.iter().any(|exchange| exchange.body.is_none())
+        {
+            answer.note(NETWORK_BODY, SelectionGap::Unavailable);
+        }
+        let Some(rules) = &network.fields else {
+            return exchanges.into_iter().map(ExchangeDto::from).collect();
+        };
+        self.picked_exchanges(rules, exchanges, answer).await
+    }
+
+    async fn picked_exchanges(
+        &self,
+        rules: &FieldRules,
+        mut exchanges: Vec<NetworkExchange>,
+        answer: &mut ReadAnswer,
+    ) -> Vec<ExchangeDto> {
+        let mut whole_bodies = Vec::new();
+        for (index, exchange) in exchanges.iter_mut().enumerate() {
+            let Some(body) = exchange.body.take() else {
+                continue;
+            };
+            if std::mem::take(&mut exchange.is_truncated) {
+                answer.note(NETWORK_BODY, SelectionGap::Cut);
+                continue;
+            }
+            whole_bodies.push((index, body));
+        }
+        let (places, documents): (Vec<usize>, Vec<String>) = whole_bodies.into_iter().unzip();
+        let picked = self
+            .deps
+            .picker
+            .pick(documents, rules, NETWORK_FIELDS)
+            .await;
+        let mut shown: Vec<ExchangeDto> = exchanges.into_iter().map(ExchangeDto::from).collect();
+        for (place, picked) in places.into_iter().zip(picked) {
+            match picked {
+                Picked::NotData => answer.note(NETWORK_BODY, SelectionGap::NotJson),
+                Picked::Values(values, notes) => {
+                    shown[place].body = Some(values);
+                    for note in notes {
+                        answer.note(&note.option, note.gap);
+                    }
+                }
+            }
+        }
+        shown
+    }
+
+    async fn extract_from(
+        &self,
+        read: &ParsedRead,
+        fetched: &FetchedDocument,
+    ) -> StdResult<ExtractedParts, ReadFailure> {
+        let needs_no_page = read
+            .selection
+            .parts()
+            .is_answered_without_reading_the_page();
+        if needs_no_page && read.selection.extraction.trail.is_none() {
+            return Ok(ExtractedParts::default());
+        }
+        match self.deps.decoder.decode(fetched).await {
+            Ok(document) => self.extract(read, &document).await,
+            Err(_) if needs_no_page => Ok(ExtractedParts::default()),
+            Err(failure) => Err(failure),
+        }
     }
 
     async fn extract(
@@ -1362,7 +843,7 @@ impl ReadPage {
     ) -> StdResult<ExtractedParts, ReadFailure> {
         self.deps
             .extractor
-            .extract(document, &read.extraction)
+            .extract(document, &read.selection.extraction)
             .await
     }
 
@@ -1375,21 +856,40 @@ impl ReadPage {
         response: Option<HttpDto>,
         reuse: Reuse,
     ) -> StepAnswer {
-        let is_enough = is_sufficient(&read.parts, &extracted);
+        let is_enough = is_sufficient(read.selection.parts(), &extracted);
         let mut extracted = extracted;
         let metadata = extracted.metadata.take();
+        let mut answer = ReadAnswer::of(extracted, &read.selection.windows);
+        answer.content_mut().http = response.filter(|_| read.wants(Part::Http));
         StepAnswer {
             final_address,
             status,
             metadata,
-            content: ReadContentDto {
-                http: response.filter(|_| read.parts.contains(Part::Http)),
-                ..ReadContentDto::of(extracted, read.offset, read.max_chars)
-            },
+            answer,
             reuse,
             is_sufficient: is_enough,
         }
     }
+}
+
+fn check_page(page: &PageOptions) -> Result<()> {
+    if let Some(selector) = &page.wait_for {
+        check_selector("page.wait_for", selector)?;
+    }
+    if page.actions.len() > MAX_ACTIONS {
+        return Err(DomainError::validation(
+            "page.actions",
+            format!("must be at most {MAX_ACTIONS} actions"),
+        ));
+    }
+    page.actions
+        .iter()
+        .enumerate()
+        .try_for_each(|(index, action)| {
+            action
+                .check()
+                .map_err(|error| error.within(&format!("page.actions[{index}]")))
+        })
 }
 
 async fn within<T>(
