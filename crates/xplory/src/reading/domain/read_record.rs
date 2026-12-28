@@ -10,8 +10,8 @@ use crate::reading::contract::{
 };
 
 use super::body_store::BodyDigest;
-use super::read_failure::ReadFailure;
-use super::read_plan::{ReadStep, ReadWay};
+use super::read_failure::{FailureCode, ReadFailure};
+use super::read_plan::{ReadStep, ReadWay, Shortfall};
 use super::requested_parts::RequestedParts;
 
 #[async_trait]
@@ -46,9 +46,16 @@ pub struct RequestHash(String);
 pub struct TraceStep {
     pub step: String,
     pub outcome: TraceOutcome,
+    pub reason: Option<StepReason>,
     pub detail: String,
     pub elapsed_ms: u64,
     pub cost: Cost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepReason {
+    Shortfall(Shortfall),
+    Failure(FailureCode),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,11 +159,61 @@ impl TraceOutcome {
     }
 }
 
+impl StepReason {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Shortfall(shortfall) => shortfall.as_str(),
+            Self::Failure(code) => code.as_str(),
+        }
+    }
+
+    pub fn new(text: &str) -> Result<Self> {
+        let shortfalls = Shortfall::ALL.into_iter().map(Self::Shortfall);
+        let failures = FailureCode::ALL.into_iter().map(Self::Failure);
+        shortfalls
+            .chain(failures)
+            .find(|reason| reason.as_str() == text)
+            .ok_or_else(|| DomainError::validation("trace", "holds an unknown reason"))
+    }
+}
+
 impl TraceStep {
+    pub fn read(
+        way: &ReadWay,
+        shortfall: Option<Shortfall>,
+        detail: impl Into<String>,
+        elapsed_ms: u64,
+        cost: Cost,
+    ) -> Self {
+        Self {
+            step: way.to_string(),
+            outcome: match shortfall {
+                None => TraceOutcome::Answered,
+                Some(_) => TraceOutcome::Insufficient,
+            },
+            reason: shortfall.map(StepReason::Shortfall),
+            detail: detail.into(),
+            elapsed_ms,
+            cost,
+        }
+    }
+
+    pub fn failed(way: &ReadWay, failure: &ReadFailure, elapsed_ms: u64, cost: Cost) -> Self {
+        Self {
+            step: way.to_string(),
+            outcome: TraceOutcome::Failed,
+            reason: Some(StepReason::Failure(failure.code())),
+            detail: failure.to_string(),
+            elapsed_ms,
+            cost,
+        }
+    }
+
     fn payload(&self) -> TraceStepPayload {
         TraceStepPayload {
             step: self.step.clone(),
             outcome: self.outcome.as_str().to_owned(),
+            reason: self.reason.map(|reason| reason.as_str().to_owned()),
             detail: self.detail.clone(),
             elapsed_ms: self.elapsed_ms,
             cost: self.cost.units(),
@@ -294,6 +351,7 @@ impl ReadRecord {
                 trace: vec![TraceStep {
                     step: "cache".to_owned(),
                     outcome: TraceOutcome::Answered,
+                    reason: None,
                     detail: format!("served from the read {}", source.id),
                     elapsed_ms: 0,
                     cost: Cost::FREE,
@@ -407,6 +465,7 @@ mod tests {
             trace: vec![TraceStep {
                 step: "fetch".to_owned(),
                 outcome: TraceOutcome::Answered,
+                reason: None,
                 detail: "200".to_owned(),
                 elapsed_ms: 80,
                 cost: Cost::new(1),

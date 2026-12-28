@@ -283,7 +283,7 @@ async fn a_read_that_cannot_work_is_refused_naming_exactly_what_was_sent() {
         body.as_object_mut()
             .unwrap()
             .extend(options.as_object().unwrap().clone());
-        let problem = refused(&server, &key, Method::POST, "/v1/read", body.clone()).await;
+        let problem = refused(&server, &key, Method::POST, "/v1/reads", body.clone()).await;
         if problem["errors"][0]["field"] != field {
             wrong.push(format!("{body} should name {field}: {}", problem["detail"]));
         }
@@ -294,9 +294,7 @@ async fn a_read_that_cannot_work_is_refused_naming_exactly_what_was_sent() {
 #[tokio::test]
 async fn every_other_request_is_refused_naming_its_field_too() {
     let server = Server::start(true).await;
-    let mut capabilities = EVERYTHING.to_vec();
-    capabilities.push("admin");
-    let key = server.key(&capabilities, 1000, 0).await;
+    let key = server.key(&EVERYTHING, 1000, 0).await;
     let url = format!("{}/nova", server.site);
     let changes = json!({ "when": "changes" });
     let mut wrong = Vec::new();
@@ -329,75 +327,93 @@ async fn every_other_request_is_refused_naming_its_field_too() {
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "follow": [3] }),
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }, { "url": url }], "follow": true }),
+            "reads",
+        ),
+        (
+            Method::POST,
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": false }),
             "follow",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": "nowhere" }),
-            "url",
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": {} }),
+            "follow",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "follow": { "depth": 1 } }),
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": [3] }),
+            "follow",
+        ),
+        (
+            Method::POST,
+            "/v1/batch",
+            json!({ "reads": [{ "url": "nowhere" }], "follow": true }),
+            "reads[0].url",
+        ),
+        (
+            Method::POST,
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": { "depth": 1 } }),
             "follow.depth",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "follow": { "max_pages": 201 } }),
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": { "max_pages": 201 } }),
             "follow.max_pages",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "follow": { "max_depth": 11 } }),
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": { "max_depth": 11 } }),
             "follow.max_depth",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "follow": { "next": "a", "max_depth": 1 } }),
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": { "next": "a", "max_depth": 1 } }),
             "follow.max_depth",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "follow": { "next": "a[" } }),
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": { "next": "a[" } }),
             "follow.next",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "limits": { "max_seconds": 0 } }),
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "limits": { "max_seconds": 0 } }),
             "limits.max_seconds",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "read": { "select": { "file": true }, "page": { "render": true } } }),
-            "read.select.file",
+            "/v1/batch",
+            json!({ "reads": [{ "url": url, "select": { "file": true }, "page": { "render": true } }], "follow": true }),
+            "reads[0].select.file",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "read": { "via": "browser" } }),
-            "read.via",
+            "/v1/batch",
+            json!({ "reads": [{ "url": url, "via": "browser" }], "follow": true }),
+            "reads[0].via",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "read": { "page": { "render": false, "wait_for": "a" } } }),
-            "read.page.wait_for",
+            "/v1/batch",
+            json!({ "reads": [{ "url": url, "page": { "render": false, "wait_for": "a" } }], "follow": true }),
+            "reads[0].page.wait_for",
         ),
         (
             Method::POST,
-            "/v1/crawl",
-            json!({ "url": url, "read": { "select": { "fields": { "a": "b[" } } } }),
-            "read.select.fields.a",
+            "/v1/batch",
+            json!({ "reads": [{ "url": url, "select": { "fields": { "a": "b[" } } }], "follow": true }),
+            "reads[0].select.fields.a",
         ),
         (
             Method::POST,
@@ -559,28 +575,16 @@ async fn every_other_request_is_refused_naming_its_field_too() {
             "source",
         ),
         (
-            Method::PUT,
-            "/v1/profiles/good",
-            json!([{ "name": "", "value": "a", "domain": "a" }]),
-            "cookies",
+            Method::PATCH,
+            "/v1/watches/x",
+            json!({ "state": "asleep" }),
+            "state",
         ),
         (
-            Method::POST,
-            "/v1/keys",
-            json!({ "name": "a", "capabilities": [] }),
-            "capabilities",
-        ),
-        (
-            Method::POST,
-            "/v1/keys",
-            json!({ "name": "A b", "capabilities": ["read"] }),
+            Method::PATCH,
+            "/v1/watches/x",
+            json!({ "name": "other" }),
             "name",
-        ),
-        (
-            Method::POST,
-            "/v1/keys",
-            json!({ "name": "a", "capabilities": ["read"], "expires_at": "soon" }),
-            "expires_at",
         ),
         (
             Method::POST,
@@ -604,7 +608,7 @@ async fn every_other_request_is_refused_naming_its_field_too() {
             Method::POST,
             "/v1/sessions/x",
             json!({ "steps": [{ "do": "find", "text": "a", "deep": true }] }),
-            "steps[0]",
+            "steps[0].deep",
         ),
         (
             Method::POST,
@@ -659,7 +663,7 @@ async fn each_capability_opens_its_own_part_of_the_api() {
     let server = Server::start(true).await;
     let url = format!("{}/nova", server.site);
     for (needed, method, path, body) in [
-        ("read", Method::POST, "/v1/read", json!({ "url": url })),
+        ("read", Method::POST, "/v1/reads", json!({ "url": url })),
         (
             "search",
             Method::POST,
@@ -685,18 +689,10 @@ async fn each_capability_opens_its_own_part_of_the_api() {
             "/v1/watches",
             json!({ "url": url, "condition": { "when": "changes" } }),
         ),
-        (
-            "admin",
-            Method::POST,
-            "/v1/keys",
-            json!({ "name": "a", "capabilities": ["read"] }),
-        ),
     ] {
         let others: Vec<&str> = EVERYTHING
             .into_iter()
-            .chain(["admin"])
             .filter(|capability| *capability != needed)
-            .filter(|capability| needed == "admin" || *capability != "admin")
             .collect();
         let without = server.key(&others, 60, 0).await;
         let response = server
@@ -709,5 +705,61 @@ async fn each_capability_opens_its_own_part_of_the_api() {
             "{problem}"
         );
         assert_eq!(problem["retry"], "never");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_says_its_reason_in_a_word_a_program_can_read() {
+    let server = Server::start(true).await;
+    let key = server.key(&EVERYTHING, 60, 0).await;
+    let url = "https://example.com/";
+    for (path, body, reason, conflicts_with) in [
+        ("/v1/reads", json!({}), "missing", None),
+        (
+            "/v1/reads",
+            json!({ "url": url, "wants": 1 }),
+            "unknown",
+            None,
+        ),
+        ("/v1/reads", json!({ "url": 5 }), "invalid", None),
+        (
+            "/v1/reads",
+            json!({ "url": url, "page": { "render": false, "wait_for": "a" } }),
+            "conflict",
+            Some("page.render"),
+        ),
+        (
+            "/v1/reads",
+            json!({ "url": url, "page": { "wait_for": "a" }, "select": { "file": true } }),
+            "conflict",
+            Some("page.wait_for"),
+        ),
+        (
+            "/v1/batch",
+            json!({ "reads": [{ "url": url, "page": { "render": false, "wait_for": "a" } }], "follow": true }),
+            "conflict",
+            Some("reads[0].page.render"),
+        ),
+        (
+            "/v1/batch",
+            json!({ "reads": [{ "url": url }], "follow": { "next": "a", "max_depth": 1 } }),
+            "conflict",
+            Some("follow.next"),
+        ),
+        (
+            "/v1/run",
+            json!({ "source": "() => 1", "program": "p" }),
+            "conflict",
+            Some("program"),
+        ),
+    ] {
+        let problem = refused(&server, &key, Method::POST, path, body.clone()).await;
+        let error = &problem["errors"][0];
+        assert_eq!(error["reason"], reason, "{body} {problem}");
+        assert_eq!(
+            error.get("conflicts_with").and_then(Value::as_str),
+            conflicts_with,
+            "{body} {problem}"
+        );
     }
 }

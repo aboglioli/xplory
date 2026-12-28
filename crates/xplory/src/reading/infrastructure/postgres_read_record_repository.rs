@@ -18,7 +18,7 @@ use crate::reading::contract::ReadId;
 use crate::reading::domain::{
     BodyDigest, FailureCode, Part, ReadEffort, ReadFailure, ReadIntent, ReadOutcome, ReadRecord,
     ReadRecordQuery, ReadRecordRepository, ReadRetention, ReadWay, RequestHash, RequestedParts,
-    RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
+    RestoreReadRecord, StepReason, StoredContent, TraceOutcome, TraceStep,
 };
 
 const COLUMNS: &str = "id, key_id, address, parts, request_hash, outcome, step, final_address, status, \
@@ -34,6 +34,8 @@ pub struct PostgresReadRecordRepository {
 struct TraceRow {
     step: String,
     outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     detail: String,
     elapsed_ms: u64,
     cost: u64,
@@ -126,6 +128,7 @@ impl ReadRecordRepository for PostgresReadRecordRepository {
             .map(|step| TraceRow {
                 step: step.step.clone(),
                 outcome: step.outcome.as_str().to_owned(),
+                reason: step.reason.map(|reason| reason.as_str().to_owned()),
                 detail: step.detail.clone(),
                 elapsed_ms: step.elapsed_ms,
                 cost: step.cost.units(),
@@ -288,6 +291,7 @@ fn record_from_row(row: &PgRow) -> Result<ReadRecord> {
                     Ok(TraceStep {
                         step: step.step,
                         outcome: TraceOutcome::new(&step.outcome)?,
+                        reason: step.reason.as_deref().map(StepReason::new).transpose()?,
                         detail: step.detail,
                         elapsed_ms: step.elapsed_ms,
                         cost: Cost::new(step.cost),

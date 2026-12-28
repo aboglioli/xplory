@@ -4,8 +4,6 @@ use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, Result};
 
-const MAX_PAGES: usize = 200;
-const MAX_DEPTH: usize = 10;
 const MAX_PATTERNS: usize = 20;
 const MAX_PATTERN_CHARS: usize = 200;
 const MAX_WAITING: usize = 10_000;
@@ -89,6 +87,9 @@ impl PathPattern {
 }
 
 impl CrawlScope {
+    pub const MOST_PAGES: usize = 200;
+    pub const DEEPEST: usize = 10;
+
     pub fn new(
         max_pages: usize,
         max_depth: usize,
@@ -96,16 +97,16 @@ impl CrawlScope {
         exclude: Vec<PathPattern>,
         can_leave_site: bool,
     ) -> Result<Self> {
-        if !(1..=MAX_PAGES).contains(&max_pages) {
+        if !(1..=Self::MOST_PAGES).contains(&max_pages) {
             return Err(DomainError::validation(
                 "follow.max_pages",
-                format!("must be between 1 and {MAX_PAGES}"),
+                format!("must be between 1 and {}", Self::MOST_PAGES),
             ));
         }
-        if max_depth > MAX_DEPTH {
+        if max_depth > Self::DEEPEST {
             return Err(DomainError::validation(
                 "follow.max_depth",
-                format!("must be at most {MAX_DEPTH}"),
+                format!("must be at most {}", Self::DEEPEST),
             ));
         }
         Ok(Self {
@@ -296,6 +297,8 @@ mod tests {
     #[test]
     fn a_scope_without_pages_is_refused() {
         assert!(CrawlScope::new(0, 1, Vec::new(), Vec::new(), false).is_err());
-        assert!(CrawlScope::new(1, MAX_DEPTH + 1, Vec::new(), Vec::new(), false).is_err());
+        assert!(
+            CrawlScope::new(1, CrawlScope::DEEPEST + 1, Vec::new(), Vec::new(), false).is_err()
+        );
     }
 }

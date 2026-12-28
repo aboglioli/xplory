@@ -213,7 +213,7 @@ function readView() {
   const copy = async () => {
     try {
       const text = JSON.stringify(body()).replaceAll("'", "'\\''");
-      await navigator.clipboard.writeText(`curl -s ${location.origin}/v1/read -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' -d '${text}'`);
+      await navigator.clipboard.writeText(`curl -s ${location.origin}/v1/reads -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' -d '${text}'`);
       copied.textContent = 'Copied. It reads the key from XPLORY_KEY.';
     } catch (error) {
       copied.textContent = error.message;
@@ -223,7 +223,7 @@ function readView() {
     h('form', {
       onsubmit: (event) => {
         event.preventDefault();
-        showing(result, button, async () => readAnswer(await call('POST', '/v1/read', body())));
+        showing(result, button, async () => readAnswer(await call('POST', '/v1/reads', body())));
       },
     },
     h('div', { className: 'field' }, h('label', { htmlFor: 'url' }, 'Address'), h('div', { className: 'address' }, address, button)),
@@ -252,10 +252,10 @@ function crawlView() {
         if (next.value.trim()) follow.next = next.value.trim();
         else follow.max_depth = depth.valueAsNumber;
         showing(result, button, async () => {
-          const crawl = await call('POST', '/v1/crawl', { url: address.value.trim(), follow });
+          const { reads, cost, follow: followed } = await call('POST', '/v1/batch', { reads: [{ url: address.value.trim() }], follow });
           return [
-            h('p', { className: 'notice' }, `${crawl.pages.length} pages, cost ${crawl.cost}. Stopped: ${crawl.stopped.replaceAll('_', ' ')}. Links not read: ${crawl.unread_links}.`),
-            table(['Page', 'Title', 'Depth', 'Way', ''], crawl.pages.map((page) => [
+            h('p', { className: 'notice' }, `${reads.length} pages, cost ${cost}. Stopped: ${followed.stopped.replaceAll('_', ' ')}. Links not read: ${followed.unread_links}.`),
+            table(['Page', 'Title', 'Depth', 'Way', ''], reads.map((page) => [
               outside(page.url ?? page.final_url),
               page.ok ? page.content?.metadata?.title : h('span', { className: 'bad' }, page.failure?.detail ?? 'Failed'),
               page.depth, page.via, page.id ? h('a', { href: `#history/${page.id}` }, 'Open') : '',
@@ -392,8 +392,8 @@ function watchesView(id) {
         [watch.condition.when.replaceAll('_', ' '), watch.condition.value ?? watch.condition.percent ?? watch.condition.text].filter((one) => one !== undefined).join(' '),
         watch.last_seen, watch.paused_because ?? watch.state,
         h('div', { className: 'row' },
-          h('button', { type: 'button', className: 'plain', onclick: act('POST', `${path}/check`) }, 'Check now'),
-          h('button', { type: 'button', className: 'plain', onclick: act('PUT', `${path}/state`, { state: isActive ? 'paused' : 'active' }) }, isActive ? 'Pause' : 'Resume'),
+          h('button', { type: 'button', className: 'plain', onclick: act('POST', `${path}/checks`) }, 'Check now'),
+          h('button', { type: 'button', className: 'plain', onclick: act('PATCH', path, { state: isActive ? 'paused' : 'active' }) }, isActive ? 'Pause' : 'Resume'),
           h('button', {
             type: 'button', className: 'plain',
             onclick: (event) => confirm(`Remove the watch “${watch.name}”?`) && act('DELETE', path)(event),
@@ -434,13 +434,12 @@ function watchesView(id) {
 
 function serverView() {
   const sessions = h('section');
-  const keys = h('section');
   view.replaceChildren(h('h1', {}, 'This server'),
     h('p', {}, `xplory ${server.version}, signed in as ${server.caller}. `, h('a', { href: '/openapi.json' }, 'API description')),
     h('h2', {}, 'Ways to read a page'),
     table(['Way', 'Cost', 'Answers'], server.ways.map((way) => [way.available ? way.way : `${way.way} (not available)`, way.cost, way.answers.join(', ')]), 'None.'),
     h('h2', {}, 'What your key may do'), h('p', {}, server.capabilities.join(', ')),
-    sessions, keys,
+    sessions,
     sessionStorage.getItem(KEY) && h('p', {}, h('button', {
       type: 'button', className: 'plain',
       onclick: () => {
@@ -457,15 +456,6 @@ function serverView() {
       ]), 'No session is open.')];
     });
     list();
-  }
-  if (server.capabilities.includes('admin')) {
-    showing(keys, null, async () => {
-      const list = await call('GET', '/v1/keys');
-      return [h('h2', {}, 'Keys'), table(['Name', 'Starts with', 'May', 'Daily cost', 'State'], list.items.map((key) => [
-        key.name, h('code', {}, key.prefix), key.capabilities.join(', '), key.daily_cost || 'no limit',
-        key.revoked_at ? `revoked ${when(key.revoked_at)}` : 'valid',
-      ]), 'No keys. This server trusts every caller.')];
-    });
   }
 }
 

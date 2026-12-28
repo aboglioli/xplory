@@ -27,6 +27,14 @@ pub enum ReadStep {
     Browser,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortfall {
+    Selection,
+    Text,
+    Title,
+    Parts,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadNeeds {
     parts: RequestedParts,
@@ -87,6 +95,19 @@ impl ReadStep {
     }
 }
 
+impl Shortfall {
+    pub const ALL: [Self; 4] = [Self::Selection, Self::Text, Self::Title, Self::Parts];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Selection => "missing_selection",
+            Self::Text => "missing_text",
+            Self::Title => "missing_title",
+            Self::Parts => "missing_parts",
+        }
+    }
+}
+
 impl ReadNeeds {
     pub fn new(
         parts: RequestedParts,
@@ -126,16 +147,18 @@ impl ReadNeeds {
     fn refusal(&self, render: RenderPolicy) -> DomainError {
         let browser_option = self.browser_option();
         match (render, browser_option) {
-            (RenderPolicy::Never, Some(option)) => {
-                DomainError::validation(option, "needs a browser, and page.render is false")
-            }
-            (_, option) => DomainError::validation(
-                "select.file",
-                format!(
-                    "is the answer of the site as it was sent, which a browser does not keep; leave out {}",
-                    option.as_deref().unwrap_or("page.render")
-                ),
+            (RenderPolicy::Never, Some(option)) => DomainError::contradiction(
+                option,
+                "page.render",
+                "needs a browser, and page.render is false",
             ),
+            (_, option) => {
+                let option = option.unwrap_or_else(|| "page.render".to_owned());
+                let message = format!(
+                    "is the answer of the site as it was sent, which a browser does not keep; leave out {option}"
+                );
+                DomainError::contradiction("select.file", option, message)
+            }
         }
     }
 }
@@ -264,41 +287,35 @@ impl ReadPlan {
     }
 }
 
-pub fn is_sufficient(parts: &RequestedParts, extracted: &ExtractedParts) -> bool {
+pub fn shortfall_of(parts: &RequestedParts, extracted: &ExtractedParts) -> Option<Shortfall> {
     let signals = extracted.signals;
     if signals.is_plain_text {
-        return true;
+        return None;
+    }
+    let runs_scripts = signals.script_count > 0;
+    if runs_scripts && extracted.is_missing_a_selection() {
+        return Some(Shortfall::Selection);
     }
     let wants_content = extracted.trail.is_some()
-        || [
+        || parts.contains_any(&[
             Part::Text,
             Part::Markdown,
             Part::Matches,
             Part::Links,
             Part::Fields,
-        ]
-        .into_iter()
-        .any(|part| parts.contains(part));
-    if signals.script_count > 0 && extracted.is_missing_a_selection() {
-        return false;
+        ]);
+    let is_unfilled = runs_scripts
+        && (signals.text_length < MIN_SHORT_PAGE_TEXT
+            || (signals.text_length < MIN_READABLE_TEXT && signals.has_empty_container)
+            || signals.has_empty_main);
+    if wants_content && (signals.asks_for_scripting || is_unfilled) {
+        return Some(Shortfall::Text);
     }
-    if wants_content
-        && (signals.asks_for_scripting
-            || (signals.script_count > 0
-                && (signals.text_length < MIN_SHORT_PAGE_TEXT
-                    || (signals.text_length < MIN_READABLE_TEXT && signals.has_empty_container))))
-    {
-        return false;
-    }
-    if parts.contains(Part::Metadata)
-        && extracted
-            .metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.title.is_none())
-    {
-        return false;
-    }
-    true
+    let has_no_title = extracted
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.title.is_none());
+    (parts.contains(Part::Metadata) && has_no_title).then_some(Shortfall::Title)
 }
 
 #[cfg(test)]
@@ -418,7 +435,7 @@ mod tests {
     fn what_cannot_be_answered_is_refused_naming_the_option() {
         let refused =
             |render, needs: ReadNeeds| match ReadPlan::new(render, &needs, BrowserUse::Available) {
-                Err(DomainError::Validation { field, message }) => (field, message),
+                Err(DomainError::Validation { field, message, .. }) => (field, message),
                 other => panic!("{other:?}"),
             };
         let waiting = ReadNeeds::new(parts(&[Part::Text]), Some("page.wait_for"), None);
@@ -457,7 +474,7 @@ mod tests {
             },
             ..ExtractedParts::default()
         };
-        assert!(!is_sufficient(&parts(&[Part::Markdown]), &shell));
+        assert!(shortfall_of(&parts(&[Part::Markdown]), &shell).is_some());
         let article = ExtractedParts {
             signals: PageSignals {
                 text_length: 5000,
@@ -466,7 +483,7 @@ mod tests {
             },
             ..ExtractedParts::default()
         };
-        assert!(is_sufficient(&parts(&[Part::Markdown]), &article));
+        assert!(shortfall_of(&parts(&[Part::Markdown]), &article).is_none());
     }
 
     #[test]
@@ -479,7 +496,7 @@ mod tests {
             },
             ..ExtractedParts::default()
         };
-        assert!(is_sufficient(&parts(&[Part::Metadata, Part::Text]), &file));
+        assert!(shortfall_of(&parts(&[Part::Metadata, Part::Text]), &file).is_none());
     }
 
     #[test]
@@ -493,8 +510,8 @@ mod tests {
             },
             ..ExtractedParts::default()
         };
-        assert!(is_sufficient(&parts(&[Part::Markdown]), &short(false)));
-        assert!(!is_sufficient(&parts(&[Part::Markdown]), &short(true)));
+        assert!(shortfall_of(&parts(&[Part::Markdown]), &short(false)).is_none());
+        assert!(shortfall_of(&parts(&[Part::Markdown]), &short(true)).is_some());
     }
 
     #[test]
@@ -516,11 +533,91 @@ mod tests {
             ..ExtractedParts::default()
         };
         let fields = RequestedParts::only(Part::Fields);
-        assert!(!is_sufficient(&fields, &page(1, &["name", "price"])));
-        assert!(!is_sufficient(&fields, &page(1, &["price"])));
-        assert!(!is_sufficient(&fields, &page(1, &["offers.price"])));
-        assert!(is_sufficient(&fields, &page(1, &[])));
-        assert!(is_sufficient(&fields, &page(0, &["name", "price"])));
+        assert!(shortfall_of(&fields, &page(1, &["name", "price"])).is_some());
+        assert!(shortfall_of(&fields, &page(1, &["price"])).is_some());
+        assert!(shortfall_of(&fields, &page(1, &["offers.price"])).is_some());
+        assert!(shortfall_of(&fields, &page(1, &[])).is_none());
+        assert!(shortfall_of(&fields, &page(0, &["name", "price"])).is_none());
+    }
+
+    #[test]
+    fn a_long_menu_does_not_hide_a_main_part_that_scripts_still_have_to_fill() {
+        let page = |has_empty_main, script_count| ExtractedParts {
+            signals: PageSignals {
+                text_length: 5000,
+                script_count,
+                has_empty_main,
+                ..PageSignals::default()
+            },
+            ..ExtractedParts::default()
+        };
+        let markdown = parts(&[Part::Markdown]);
+        assert_eq!(
+            shortfall_of(&markdown, &page(true, 1)),
+            Some(Shortfall::Text)
+        );
+        assert_eq!(shortfall_of(&markdown, &page(true, 0)), None);
+        assert_eq!(shortfall_of(&markdown, &page(false, 1)), None);
+        assert_eq!(shortfall_of(&parts(&[Part::Data]), &page(true, 1)), None);
+    }
+
+    #[test]
+    fn every_combination_of_parts_has_a_way_or_an_exact_refusal() {
+        for mask in 1_u32..1 << Part::ALL.len() {
+            let chosen: Vec<Part> = Part::ALL
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, part)| part)
+                .collect();
+            let wants_file = chosen.contains(&Part::File);
+            let is_live = [Part::Screenshot, Part::Network, Part::Accessibility]
+                .iter()
+                .any(|part| chosen.contains(part));
+            let is_brief = chosen
+                .iter()
+                .all(|part| matches!(part, Part::Metadata | Part::Http));
+            for render in [
+                RenderPolicy::Automatic,
+                RenderPolicy::Required,
+                RenderPolicy::Never,
+            ] {
+                let expected = match render {
+                    RenderPolicy::Automatic if wants_file && is_live => None,
+                    RenderPolicy::Automatic if wants_file => Some(vec![ReadStep::Fetch]),
+                    RenderPolicy::Automatic if is_live => Some(vec![ReadStep::Browser]),
+                    RenderPolicy::Automatic if is_brief => {
+                        Some(vec![ReadStep::Partial, ReadStep::Fetch, ReadStep::Browser])
+                    }
+                    RenderPolicy::Automatic => Some(vec![ReadStep::Fetch, ReadStep::Browser]),
+                    RenderPolicy::Required if wants_file => None,
+                    RenderPolicy::Required => Some(vec![ReadStep::Browser]),
+                    RenderPolicy::Never if is_live => None,
+                    RenderPolicy::Never if is_brief => {
+                        Some(vec![ReadStep::Partial, ReadStep::Fetch])
+                    }
+                    RenderPolicy::Never => Some(vec![ReadStep::Fetch]),
+                };
+                let planned = ReadPlan::new(render, &wanting(&chosen), BrowserUse::Available);
+                match (planned, expected) {
+                    (Ok(plan), Some(steps)) => {
+                        assert_eq!(plan.steps(), steps, "{chosen:?} {render:?}");
+                    }
+                    (
+                        Err(DomainError::Validation {
+                            field,
+                            conflicts_with: Some(other),
+                            ..
+                        }),
+                        None,
+                    ) => {
+                        assert!(field.starts_with("select."), "{chosen:?} {render:?}");
+                        assert_ne!(field, other, "{chosen:?} {render:?}");
+                    }
+                    (planned, _) => panic!("{chosen:?} {render:?}: {planned:?}"),
+                }
+            }
+        }
     }
 
     #[test]
@@ -529,7 +626,7 @@ mod tests {
             metadata: Some(PageMetadata::default()),
             ..ExtractedParts::default()
         };
-        assert!(!is_sufficient(&parts(&[Part::Metadata]), &untitled));
+        assert!(shortfall_of(&parts(&[Part::Metadata]), &untitled).is_some());
         let titled = ExtractedParts {
             metadata: Some(PageMetadata {
                 title: Some(Sourced::new("A title".to_owned(), MetadataSource::Html)),
@@ -537,6 +634,6 @@ mod tests {
             }),
             ..ExtractedParts::default()
         };
-        assert!(is_sufficient(&parts(&[Part::Metadata]), &titled));
+        assert!(shortfall_of(&parts(&[Part::Metadata]), &titled).is_none());
     }
 }

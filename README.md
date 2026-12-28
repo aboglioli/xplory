@@ -12,20 +12,23 @@ Status: first version in development. The API under `/v1` may still change befor
 
 | Endpoint | Does |
 |---|---|
-| `POST /v1/read` | reads one page: metadata, text, Markdown, links, structured data, named fields, screenshot |
-| `POST /v1/batch` | reads up to 20 pages in one request, with shared defaults and a budget |
-| `POST /v1/crawl` | reads a page, then the pages it links to, within the pages, depth, paths and cost you give |
+| `POST /v1/reads` | reads one page: metadata, text, Markdown, links, structured data, named fields, screenshot |
 | `GET /v1/reads`, `GET /v1/reads/{id}` | the history of your reads and their stored content |
-| `GET /v1/reads/{id}/screenshot` | the image of a read that asked for a screenshot |
-| `GET /v1/reads/{id}/file` | the file of a read that asked for one, exactly as the site sent it |
+| `GET /v1/reads/{id}/{attachment}` | the bytes of a `screenshot` or a `file` that a read asked for |
+| `POST /v1/batch` | reads up to 20 pages in one request, or with `follow` one page and the pages it links to |
 | `POST /v1/search` | searches the web through a SearXNG instance |
 | `POST /v1/run` | runs a JavaScript or TypeScript function in a sandbox next to the browser |
-| `PUT /v1/programs/{name}` | stores a script to run by name |
+| `GET /v1/run` | the functions a script can call, as TypeScript declarations |
+| `/v1/programs`, `/v1/programs/{name}` | scripts stored to run by name |
 | `POST /v1/sessions` | opens a browser page of your own to drive step by step |
 | `POST /v1/sessions/{id}` | does steps on the page of a session and reads what it shows, in one call |
 | `POST /v1/watches` | checks an address on a schedule and sends a notice when it changes, crosses a value or shows a phrase |
-| `GET /v1/capabilities` | what this server and your key can do, and what each way to read supports |
+| `PATCH /v1/watches/{id}`, `POST /v1/watches/{id}/checks` | pauses or resumes a watch, and checks it now |
+| `GET /v1/capabilities` | what this server and your key can do, what each way to read supports and the most each option takes |
 | `GET /openapi.json` | the complete contract |
+
+Keys and browser profiles are managed on the server with `xplory key` and `xplory profile`, never over HTTP. A profile made on
+another machine can be piped in: `xplory profile import shop - < state.json`.
 
 Every request carries a key (`Authorization: Bearer xpl_…`). A key has capabilities, a per-minute limit and
 an optional daily budget. The budget is a hard limit: a request holds the most it may cost before it starts and gives
@@ -42,13 +45,24 @@ Answers have one shape each, described field by field in `/openapi.json`:
 - A `failure` and a problem document carry the same three things: a `code` from one list, a `detail` for a
   person and `retry`, which says what to do next: `never`, `later` (with `retry_after_seconds` when known),
   `with_browser` or `with_changes`.
-- `POST /v1/batch`, `POST /v1/crawl` and `POST /v1/run` accept an `Idempotency-Key`: a repeat with the same key and body gets
+- `POST /v1/batch` and `POST /v1/run` accept an `Idempotency-Key`: a repeat with the same key and body gets
   the first answer back and costs nothing.
 
 A page is not the only thing it reads. A PDF comes back as text, and an RSS, Atom or JSON feed as a page with
 one article per entry, so the same parts and selectors work on them.
 
-`POST /v1/crawl` can also read a list page by page: `"follow": {"next": "a[rel=next]"}` follows that one link.
+## Reading a site
+
+`follow` in a batch reads the pages the first one links to, then theirs, each asked for the same:
+
+```json
+{"reads": [{"url": "https://example.com/docs/", "select": {"markdown": true}}],
+ "follow": {"max_pages": 30, "max_depth": 2, "include_paths": ["/docs/*"]},
+ "limits": {"max_cost": 50, "max_seconds": 120}}
+```
+
+`"follow": true` takes the usual limits, and `"follow": {"next": "a[rel=next]"}` goes through a list page by page. Each answer says its `depth`
+and the page it was `found_on`; `follow` in the answer says why it `stopped` and how many links were left unread.
 
 ## What to ask for
 
@@ -172,7 +186,7 @@ Set `server.otlp_endpoint` to send traces and metrics to an OpenTelemetry collec
 counters to Prometheus.
 
 ```bash
-curl -s http://127.0.0.1:8787/v1/read -H "Authorization: Bearer $XPLORY_KEY" \
+curl -s http://127.0.0.1:8787/v1/reads -H "Authorization: Bearer $XPLORY_KEY" \
   -H 'content-type: application/json' -d '{"url": "https://example.com/"}'
 ```
 
@@ -184,19 +198,25 @@ a coding agent to use a running server.
 
 | `code` | Status | Means |
 |---|---|---|
-| `validation` | 422 | the request is not valid; `errors` names the field |
+| `validation` | 422 | the request is not valid; `errors` names each option refused |
 | `unauthorized` | 401 | no key, or the key is not valid |
 | `forbidden` | 403 | the key lacks the capability |
-| `not_found` | 404 | no such read, program, session or key |
+| `not_found` | 404 | no such read, program, session or watch |
 | `conflict` | 409 | the thing changed or is in use |
 | `limited` | 429 | over the rate or the daily budget; see `Retry-After` |
 | `unavailable` | 503 | a part this needs is not configured or did not answer |
+
+Each entry of `errors` has the `field` as it was sent, a `message` for a person and a `reason` for a program: `missing`, `unknown`, `invalid`,
+`repeated` (a key written twice in the same object) or `conflict`, which also names the other option in `conflicts_with`.
 
 Inside an answer with `ok: false`, a read fails with one of `blocked_address`, `robots_disallowed`,
 `timeout`, `too_large`, `http_error`, `unreachable`, `unsupported_content`, `render_unavailable`,
 `profile_busy`, `invalid_selection`, `budget_exceeded` or `action_failed`, and a run with one of
 `syntax_error`, `script_threw`, `timeout`, `out_of_memory`, `too_many_calls`, `output_too_large`,
 `never_finished` or `runtime_failed`.
+
+Each step of `trace` that did not answer has a `reason` too: a failure code of the list above, or what was still missing (`missing_text`,
+`missing_title`, `missing_selection`, `missing_parts`), which is why a browser was tried.
 
 ## Development
 

@@ -279,7 +279,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
     let body = json!({ "url": url, "select": { "metadata": true, "markdown": true, "links": true, "data": true } });
 
     let response = server
-        .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
+        .call(Method::POST, "/v1/reads", Some(&key), Some(body.clone()))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["x-xplory-cost"], "1");
@@ -306,7 +306,7 @@ async fn a_page_is_read_charged_cached_and_kept_in_the_history() {
             .contains("priceCurrency")
     );
 
-    let (_, again) = server.post("/v1/read", &key, body).await;
+    let (_, again) = server.post("/v1/reads", &key, body).await;
     assert_eq!(again["cached"], true);
     assert_eq!(again["cost"], 0);
 
@@ -419,14 +419,14 @@ async fn a_page_that_cannot_be_read_is_an_answer_and_a_bad_request_is_a_problem(
             "blocked_address",
         ),
     ] {
-        let (status, read) = server.post("/v1/read", &key, json!({ "url": url })).await;
+        let (status, read) = server.post("/v1/reads", &key, json!({ "url": url })).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(read["ok"], false, "{read}");
         assert_eq!(read["failure"]["code"], code, "{read}");
     }
     let (status, missing) = server
         .post(
-            "/v1/read",
+            "/v1/reads",
             &key,
             json!({ "url": format!("{}/nothing", server.site) }),
         )
@@ -445,7 +445,7 @@ async fn a_page_that_cannot_be_read_is_an_answer_and_a_bad_request_is_a_problem(
         json!({ "url": "https://example.com/", "scope": { "include": "main" }, "select": { "metadata": true } }),
     ] {
         let response = server
-            .call(Method::POST, "/v1/read", Some(&key), Some(body.clone()))
+            .call(Method::POST, "/v1/reads", Some(&key), Some(body.clone()))
             .await;
         let status = response.status();
         assert!(
@@ -539,9 +539,7 @@ async fn scripts_read_through_the_same_rules_and_programs_are_stored_and_reused(
     assert_eq!(by_name["value"]["title"], "Nova headphones");
     assert_eq!(by_name["program"]["version"], saved["version"]);
 
-    let api = server
-        .call(Method::GET, "/v1/run/api", Some(&key), None)
-        .await;
+    let api = server.call(Method::GET, "/v1/run", Some(&key), None).await;
     assert!(api.text().await.unwrap().contains("interface Xplory"));
 
     let removed = server
@@ -595,14 +593,14 @@ async fn limits_and_budgets_answer_too_many_requests() {
 
     let frugal = server.key(&["read"], 60, 1).await;
     let (status, read) = server
-        .post("/v1/read", &frugal, json!({ "url": url }))
+        .post("/v1/reads", &frugal, json!({ "url": url }))
         .await;
     assert_eq!((status, read["cost"].as_u64()), (StatusCode::OK, Some(1)));
     assert_eq!(read["usage"]["remaining_cost_today"], 0);
     let spent = server
         .call(
             Method::POST,
-            "/v1/read",
+            "/v1/reads",
             Some(&frugal),
             Some(json!({ "url": url })),
         )
@@ -617,12 +615,11 @@ async fn limits_and_budgets_answer_too_many_requests() {
 }
 
 #[tokio::test]
-async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailable() {
+async fn the_capabilities_say_what_there_is_and_missing_parts_say_they_are_unavailable() {
     let server = Server::start(true).await;
     let admin = server
         .key(&["admin", "read", "search", "render"], 120, 0)
         .await;
-    let reader = server.key(&["read"], 60, 0).await;
 
     let (status, capabilities) = server.get("/v1/capabilities", &admin).await;
     assert_eq!(status, StatusCode::OK);
@@ -651,7 +648,7 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (_, rendered) = server
         .post(
-            "/v1/read",
+            "/v1/reads",
             &admin,
             json!({ "url": format!("{}/nova", server.site), "page": { "render": true } }),
         )
@@ -661,97 +658,21 @@ async fn an_administrator_manages_keys_and_missing_parts_say_they_are_unavailabl
         "{rendered}"
     );
 
-    let (status, _) = server.get("/v1/keys", &reader).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = server
-        .post(
-            "/v1/keys",
-            &reader,
-            json!({ "name": "x", "capabilities": ["admin"] }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    let (status, issued) = server
-        .post(
-            "/v1/keys",
-            &admin,
-            json!({ "name": "agents", "capabilities": ["read"] }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED);
-    let token = issued["token"].as_str().unwrap().to_owned();
-    assert!(token.starts_with("xpl_"));
-    assert_eq!(
-        server.get("/v1/capabilities", &token).await.0,
-        StatusCode::OK
-    );
-    let (_, keys) = server.get("/v1/keys", &admin).await;
-    assert_eq!(keys["items"].as_array().unwrap().len(), 3);
-    assert!(!keys.to_string().contains(&token));
-    let (status, _) = server
-        .post(
-            "/v1/keys",
-            &admin,
-            json!({ "name": "x", "capabilities": ["fly"] }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    let path = format!("/v1/keys/{}", issued["key"]["id"].as_str().unwrap());
-    let revoked = server.call(Method::DELETE, &path, Some(&admin), None).await;
-    assert_eq!(revoked.status(), StatusCode::OK);
-    let refused = server
-        .call(Method::GET, "/v1/capabilities", Some(&token), None)
-        .await;
-    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
-
-    let state = json!({
-        "cookies": [
-            { "name": "a", "value": "b", "domain": ".shop.example", "path": "/", "expires": 1893456000.5, "httpOnly": true, "secure": true, "sameSite": "Lax" },
-            { "name": "s", "value": "1", "domain": "shop.example", "expires": -1 }
-        ],
-        "origins": []
-    });
-    let (status, saved) = server
-        .call(Method::PUT, "/v1/profiles/shop", Some(&admin), Some(state))
-        .await
-        .json::<Value>()
-        .await
-        .map(|saved| (StatusCode::OK, saved))
-        .unwrap();
-    assert_eq!((status, &saved["cookies"]), (StatusCode::OK, &json!(2)));
-    let cookies = json!([{ "name": "sid", "value": "1", "domain": "shop.example", "path": "/" }]);
-    let imported = server
-        .call(
-            Method::PUT,
-            "/v1/profiles/shop",
-            Some(&admin),
-            Some(cookies.clone()),
-        )
-        .await;
-    let imported: Value = imported.json().await.unwrap();
-    assert_eq!(
-        (&imported["name"], &imported["cookies"]),
-        (&json!("shop"), &json!(1))
-    );
-    assert_eq!(
-        server.get("/v1/profiles", &admin).await.1["items"],
-        json!(["shop"])
-    );
-    let refused = server
-        .call(
-            Method::PUT,
-            "/v1/profiles/shop",
-            Some(&reader),
-            Some(cookies),
-        )
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let removed = server
-        .call(Method::DELETE, "/v1/profiles/shop", Some(&admin), None)
-        .await;
-    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    for path in ["/v1/keys", "/v1/profiles"] {
+        assert_eq!(
+            server.get(path, &admin).await.0,
+            StatusCode::NOT_FOUND,
+            "keys and profiles are managed on the server"
+        );
+    }
+    let limits = &capabilities["limits"];
+    assert_eq!(limits["batch"]["reads"], 20);
+    assert_eq!(limits["batch"]["follow.max_pages"], 200);
+    assert_eq!(limits["read"]["page.actions"], 50);
+    assert_eq!(limits["session"]["steps"], 50);
+    assert_eq!(limits["search"]["limit"], 50);
+    assert!(limits["run"]["timeout_ms"].as_u64().unwrap() > 0);
+    assert_eq!(capabilities["profiles"], json!([]));
 }
 
 #[tokio::test]
@@ -790,15 +711,13 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         );
     }
     for path in [
-        "/v1/read",
+        "/v1/reads",
         "/v1/reads/{id}",
         "/v1/search",
         "/v1/run",
         "/v1/programs/{name}",
         "/v1/sessions/{id}",
-        "/v1/run/api",
-        "/v1/reads/{id}/screenshot",
-        "/v1/keys",
+        "/v1/reads/{id}/{attachment}",
     ] {
         assert!(openapi["paths"][path].is_object(), "{path} is described");
     }
@@ -812,10 +731,7 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         "SessionStepRequest",
         "DriveSessionRequest",
         "DrivenSessionDto",
-        "ProfileCookiesRequest",
-        "ProfileCookie",
         "UsageDto",
-        "KeyDto",
         "ProblemBody",
         "PageAction",
     ] {
@@ -845,7 +761,7 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
     let refused = server
         .call(
             Method::POST,
-            "/v1/read",
+            "/v1/reads",
             None,
             Some(json!({ "url": large })),
         )
@@ -863,7 +779,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
     let mut rendered = Value::Null;
     for _ in 0..20 {
         let body = json!({ "url": url, "page": { "render": true }, "select": { "metadata": true, "text": true, "screenshot": true }, "limits": { "max_age_seconds": 0 } });
-        rendered = server.post("/v1/read", &key, body).await.1;
+        rendered = server.post("/v1/reads", &key, body).await.1;
         if rendered["ok"] == true {
             break;
         }
@@ -901,7 +817,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
 
     let (_, private) = server
         .post(
-            "/v1/read",
+            "/v1/reads",
             &key,
             json!({ "url": "http://10.0.0.1/", "page": { "render": true } }),
         )
@@ -982,7 +898,7 @@ async fn a_real_browser_renders_pages_holds_sessions_and_serves_scripts() {
         (
             json!({ "steps": [{ "do": "reload", "now": true }] }),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "steps[0]",
+            "steps[0].now",
         ),
         (
             json!({ "steps": [{ "do": "reload" }, { "do": "goto", "url": "nowhere" }] }),
@@ -1102,7 +1018,7 @@ async fn a_body_that_is_not_valid_names_the_field_that_is_wrong() {
             "unknown field `everything`",
         ),
     ] {
-        let (status, problem) = server.post("/v1/read", &key, body).await;
+        let (status, problem) = server.post("/v1/reads", &key, body).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
         assert_eq!(problem["code"], "validation");
         assert_eq!(problem["errors"][0]["field"], field, "{problem}");
@@ -1113,7 +1029,7 @@ async fn a_body_that_is_not_valid_names_the_field_that_is_wrong() {
     }
     let broken = server
         .client
-        .post(format!("{}/v1/read", server.api))
+        .post(format!("{}/v1/reads", server.api))
         .bearer_auth(&key)
         .header("content-type", "application/json")
         .body("{ not json")
@@ -1125,6 +1041,30 @@ async fn a_body_that_is_not_valid_names_the_field_that_is_wrong() {
         broken.json::<Value>().await.unwrap()["errors"][0]["field"],
         "body"
     );
+    for (body, field) in [
+        (
+            r#"{"url":"https://a.example/","url":"https://b.example/"}"#,
+            "url",
+        ),
+        (
+            r#"{"url":"https://a.example/","select":{"fields":{"price":".a","price":".b"}}}"#,
+            "select.fields.price",
+        ),
+    ] {
+        let repeated = server
+            .client
+            .post(format!("{}/v1/reads", server.api))
+            .bearer_auth(&key)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(repeated.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let problem: Value = repeated.json().await.unwrap();
+        assert_eq!(problem["errors"][0]["field"], field, "{problem}");
+        assert_eq!(problem["errors"][0]["reason"], "repeated", "{problem}");
+    }
 }
 
 #[tokio::test]
@@ -1185,15 +1125,15 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
 
     let (status, crawl) = server
         .post(
-            "/v1/crawl",
+            "/v1/batch",
             &key,
-            json!({ "url": start, "follow": { "include_paths": ["/docs/*"] }, "read": { "select": { "metadata": true } } }),
+            json!({ "reads": [{ "key": "docs", "url": start }], "defaults": { "select": { "metadata": true } }, "follow": { "include_paths": ["/docs/*"] } }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{crawl}");
-    assert_eq!(crawl["stopped"], "finished");
-    assert_eq!(crawl["unread_links"], 0);
-    let pages = crawl["pages"].as_array().unwrap();
+    assert_eq!(crawl["follow"]["stopped"], "finished");
+    assert_eq!(crawl["follow"]["unread_links"], 0);
+    let pages = crawl["reads"].as_array().unwrap();
     let read: Vec<(u64, &str, bool)> = pages
         .iter()
         .map(|page| {
@@ -1218,6 +1158,8 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         ],
         "{crawl}"
     );
+    assert_eq!(pages[0]["key"], "docs");
+    assert!(pages[0].get("found_on").is_none() && pages[1].get("key").is_none());
     assert_eq!(pages[1]["found_on"], start);
     assert_eq!(pages[1]["content"]["metadata"]["title"], "Install");
     assert!(pages[0]["content"].get("links").is_none());
@@ -1225,27 +1167,29 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
 
     let (_, short) = server
         .post(
-            "/v1/crawl",
+            "/v1/batch",
             &key,
-            json!({ "url": start, "follow": { "max_pages": 1 } }),
+            json!({ "reads": [{ "url": start }], "follow": { "max_pages": 1 } }),
         )
         .await;
-    assert_eq!(short["stopped"], "max_pages");
-    assert_eq!(short["pages"].as_array().unwrap().len(), 1);
-    assert_eq!(short["unread_links"], 3);
+    assert_eq!(short["follow"]["stopped"], "max_pages");
+    assert_eq!(short["reads"].as_array().unwrap().len(), 1);
+    assert_eq!(short["follow"]["unread_links"], 3);
 
     let (_, listed) = server
         .post(
-            "/v1/crawl",
+            "/v1/batch",
             &key,
             json!({
-                "url": format!("{}/list/1", server.site),
-                "follow": { "next": "a[rel=next]" },
-                "read": { "scope": { "include": ".item" }, "select": { "fields": { "items": [".item"] } } }
+                "reads": [{
+                    "url": format!("{}/list/1", server.site),
+                    "scope": { "include": ".item" }, "select": { "fields": { "items": [".item"] } }
+                }],
+                "follow": { "next": "a[rel=next]" }
             }),
         )
         .await;
-    let pages: Vec<&Value> = listed["pages"]
+    let pages: Vec<&Value> = listed["reads"]
         .as_array()
         .unwrap()
         .iter()
@@ -1256,27 +1200,27 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         [&json!({ "items": ["a"] }), &json!({ "items": ["b"] })],
         "{listed}"
     );
-    assert_eq!(listed["stopped"], "finished");
+    assert_eq!(listed["follow"]["stopped"], "finished");
 
     let (status, refused) = server
         .post(
-            "/v1/crawl",
+            "/v1/batch",
             &key,
-            json!({ "url": start, "follow": { "max_pages": 0 } }),
+            json!({ "reads": [{ "url": start }], "follow": { "max_pages": 0 } }),
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(refused["errors"][0]["field"], "follow.max_pages");
     for (path, body, field) in [
         (
-            "/v1/crawl",
-            json!({ "url": start, "follow": { "next": "a", "max_depth": 3 } }),
+            "/v1/batch",
+            json!({ "reads": [{ "url": start }], "follow": { "next": "a", "max_depth": 3 } }),
             "follow.max_depth",
         ),
         (
-            "/v1/crawl",
-            json!({ "url": start, "read": { "via": "browser" } }),
-            "read.via",
+            "/v1/batch",
+            json!({ "reads": [{ "url": start, "via": "browser" }], "follow": true }),
+            "reads[0].via",
         ),
         (
             "/v1/watches",
@@ -1317,7 +1261,9 @@ async fn a_watched_price_is_checked_told_once_and_forgotten_when_removed() {
 
     server.price.store(90, Ordering::SeqCst);
     for _ in 0..2 {
-        let (status, checked) = server.post(&format!("{path}/check"), &key, json!({})).await;
+        let (status, checked) = server
+            .post(&format!("{path}/checks"), &key, json!({}))
+            .await;
         assert_eq!(status, StatusCode::OK, "{checked}");
         assert_eq!(checked["last_number"], 90.5, "{checked}");
         assert_eq!(checked["notice_pending"], false);
@@ -1357,8 +1303,8 @@ async fn a_watched_price_is_checked_told_once_and_forgotten_when_removed() {
 
     let paused = server
         .call(
-            Method::PUT,
-            &format!("{path}/state"),
+            Method::PATCH,
+            &path,
             Some(&key),
             Some(json!({ "state": "paused" })),
         )
@@ -1376,7 +1322,7 @@ async fn a_file_is_kept_as_it_came_and_served_only_as_a_download() {
     let key = server.key(&["read"], 60, 0).await;
     let (_, read) = server
         .post(
-            "/v1/read",
+            "/v1/reads",
             &key,
             json!({ "url": format!("{}/logo", server.site), "select": { "file": true } }),
         )
@@ -1406,7 +1352,7 @@ async fn a_file_is_kept_as_it_came_and_served_only_as_a_download() {
     let sent = sent.bytes().await.unwrap();
     let (_, read) = server
         .post(
-            "/v1/read",
+            "/v1/reads",
             &key,
             json!({ "url": address, "select": { "file": true } }),
         )

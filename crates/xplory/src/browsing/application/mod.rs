@@ -16,8 +16,8 @@ pub use page_pool::PagePool;
 pub use profiles::{ImportProfile, ImportProfileCommand, ListProfiles, RemoveProfile};
 pub use render_page::RenderPage;
 pub use sessions::{
-    CloseIdleSessions, CloseSession, ListSessions, OpenSession, RunSession, RunSessionStep,
-    SessionRegistry,
+    CloseIdleSessions, CloseSession, ListSessions, MAX_STEPS, OpenSession, RunSession,
+    RunSessionStep, SessionRegistry,
 };
 
 use crate::access::contract::Budget;

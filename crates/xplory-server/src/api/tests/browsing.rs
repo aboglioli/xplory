@@ -12,7 +12,7 @@ async fn rendered(server: &Server, key: &str, options: Value) -> Value {
         .unwrap()
         .extend(options.as_object().unwrap().clone());
     for _ in 0..20 {
-        let (status, read) = server.post("/v1/read", key, body.clone()).await;
+        let (status, read) = server.post("/v1/reads", key, body.clone()).await;
         assert_eq!(status, StatusCode::OK, "{read}");
         if read["failure"]["code"] != "render_unavailable" {
             return read;
@@ -110,7 +110,7 @@ async fn every_page_option(server: &Server, key: &str) {
 
     let (_, document) = server
         .post(
-            "/v1/read",
+            "/v1/reads",
             key,
             json!({ "url": format!("{}/api/items", server.site), "page": { "render": true }, "select": { "fields": { "ids": ["$.items[*].id"] } } }),
         )

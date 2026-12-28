@@ -31,7 +31,7 @@ pub(crate) struct ListReadsParams {
 
 #[utoipa::path(
     post,
-    path = "/v1/read",
+    path = "/v1/reads",
     tag = "read",
     request_body = ReadPageRequest,
     responses(
@@ -136,60 +136,41 @@ pub(crate) async fn get_read(
 
 #[utoipa::path(
     get,
-    path = "/v1/reads/{id}/screenshot",
+    path = "/v1/reads/{id}/{attachment}",
     tag = "read",
-    params(("id" = String, Path, description = "The id of a read that asked for `screenshot`")),
+    params(
+        ("id" = String, Path, description = "The id of a read that asked for it in `select`"),
+        ("attachment" = AttachmentKind, Path, description = "Named like its key in `select`"),
+    ),
     responses(
-        (status = 200, description = "The image", content_type = "image/png", body = Vec<u8>),
-        (status = 404, description = "No such read, or it has no screenshot", body = ProblemBody),
+        (status = 200, description = "The bytes as they were stored: a screenshot as an image, a file always as a download", content(
+            (Vec<u8> = "image/png"),
+            (Vec<u8> = "application/octet-stream"),
+        )),
+        (status = 404, description = "No such read, or it did not ask for this", body = ProblemBody),
     ),
     security(("key" = []))
 )]
-pub(crate) async fn get_screenshot(
+pub(crate) async fn get_attachment(
     State(state): State<ApiState>,
     Extension(caller): Extension<Caller>,
-    ApiPath(read_id): ApiPath<String>,
+    ApiPath((read_id, name)): ApiPath<(String, String)>,
 ) -> ApiResult<Response> {
-    let image = state
+    let attachment = state
         .xplory
         .reading
         .get_attachment
         .execute(GetAttachmentQuery {
             caller,
             read_id,
-            kind: AttachmentKind::Screenshot,
+            name,
         })
         .await?;
-    Ok(([(CONTENT_TYPE, image.media_type)], image.bytes).into_response())
-}
-
-#[utoipa::path(
-    get,
-    path = "/v1/reads/{id}/file",
-    tag = "read",
-    params(("id" = String, Path, description = "The id of a read that asked for `file`")),
-    responses(
-        (status = 200, description = "The file as the site sent it, always as a download", content_type = "application/octet-stream", body = Vec<u8>),
-        (status = 404, description = "No such read, or it has no file", body = ProblemBody),
-    ),
-    security(("key" = []))
-)]
-pub(crate) async fn get_file(
-    State(state): State<ApiState>,
-    Extension(caller): Extension<Caller>,
-    ApiPath(read_id): ApiPath<String>,
-) -> ApiResult<Response> {
-    let file = state
-        .xplory
-        .reading
-        .get_attachment
-        .execute(GetAttachmentQuery {
-            caller,
-            read_id,
-            kind: AttachmentKind::File,
-        })
-        .await?;
-    let ascii_name: String = file
+    let shown = match attachment.kind {
+        AttachmentKind::Screenshot => "inline",
+        AttachmentKind::File => "attachment",
+    };
+    let ascii_name: String = attachment
         .name
         .chars()
         .map(|c| if c.is_ascii() { c } else { '_' })
@@ -197,15 +178,15 @@ pub(crate) async fn get_file(
     Ok((
         Extension(StoredBytes),
         [
-            (CONTENT_TYPE, file.media_type),
+            (CONTENT_TYPE, attachment.media_type),
             (
                 CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{ascii_name}\""),
+                format!("{shown}; filename=\"{ascii_name}\""),
             ),
             (X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
             (CONTENT_SECURITY_POLICY, "sandbox".to_owned()),
         ],
-        file.bytes,
+        attachment.bytes,
     )
         .into_response())
 }

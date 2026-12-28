@@ -1,3 +1,5 @@
 mod web_searcher;
 
-pub use web_searcher::{SearchFreshness, SearchRequest, SearchResult, SearchText, WebSearcher};
+pub use web_searcher::{
+    MAX_RESULTS, SearchFreshness, SearchRequest, SearchResult, SearchText, WebSearcher,
+};

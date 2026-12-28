@@ -1,6 +1,4 @@
-mod admin;
 mod admission;
-mod crawl;
 mod idempotency;
 mod meta;
 mod problem;
@@ -9,6 +7,7 @@ mod request_span;
 mod scripts;
 mod search;
 mod sessions;
+mod unique_keys;
 mod watches;
 mod web;
 
@@ -23,7 +22,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use opentelemetry::global;
 use serde::Serialize;
@@ -132,17 +131,14 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize, has_web_interface: 
     let retried_safely = Router::new()
         .route("/batch", post(reads::read_pages))
         .route("/run", post(scripts::run_script))
-        .route("/crawl", post(crawl::crawl_site))
         .route_layer(from_fn_with_state(state.clone(), idempotency::once_per_key));
     let versioned = Router::new()
-        .route("/read", post(reads::read_page))
-        .route("/reads", get(reads::list_reads))
         .merge(retried_safely)
+        .route("/reads", get(reads::list_reads).post(reads::read_page))
         .route("/reads/{id}", get(reads::get_read))
-        .route("/reads/{id}/screenshot", get(reads::get_screenshot))
-        .route("/reads/{id}/file", get(reads::get_file))
+        .route("/reads/{id}/{attachment}", get(reads::get_attachment))
         .route("/search", post(search::search_web))
-        .route("/run/api", get(scripts::script_api))
+        .route("/run", get(scripts::script_api))
         .route("/programs", get(scripts::list_programs))
         .route(
             "/programs/{name}",
@@ -164,18 +160,13 @@ pub(crate) fn router(state: ApiState, max_body_bytes: usize, has_web_interface: 
         )
         .route(
             "/watches/{id}",
-            get(watches::get_watch).delete(watches::remove_watch),
+            get(watches::get_watch)
+                .merge(patch(watches::change_watch).delete(watches::remove_watch)),
         )
-        .route("/watches/{id}/state", put(watches::set_watch_state))
-        .route("/watches/{id}/check", post(watches::check_watch))
-        .route("/watches/{id}/checks", get(watches::list_checks))
-        .route("/profiles", get(admin::list_profiles))
         .route(
-            "/profiles/{name}",
-            put(admin::import_profile).delete(admin::remove_profile),
+            "/watches/{id}/checks",
+            get(watches::list_checks).post(watches::check_watch),
         )
-        .route("/keys", get(admin::list_keys).post(admin::issue_key))
-        .route("/keys/{id}", delete(admin::revoke_key))
         .route("/capabilities", get(meta::capabilities))
         .fallback(meta::unknown)
         .layer(from_fn_with_state(state.clone(), admission::admit))

@@ -28,7 +28,7 @@ pub use document_fetcher::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FetchedDocument, RequestCookie,
     RequestHeader, Reuse, RobotsRule,
 };
-pub use field_rules::{FieldPlace, FieldRule, FieldRules, FieldValue};
+pub use field_rules::{FieldPlace, FieldRule, FieldRules, FieldValue, MAX_FIELDS};
 pub use host_resolver::HostResolver;
 pub use open_page_reader::{DrivenPage, OpenPageReader, OpenPageSnapshot, PagePicture, PageVisit};
 pub use page::{
@@ -36,14 +36,15 @@ pub use page::{
     ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
 };
 pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPage};
-pub use passage_search::{FoundPassages, PassageQueries, PassageQuery, PassageSearch};
+pub use passage_search::{FoundPassages, MAX_QUERIES, PassageQueries, PassageQuery, PassageSearch};
 pub use read_failure::{FailureCode, ReadFailure};
 pub use read_plan::{
-    BrowserUse, ReadNeeds, ReadPlan, ReadStep, ReadWay, RenderPolicy, is_sufficient,
+    BrowserUse, ReadNeeds, ReadPlan, ReadStep, ReadWay, RenderPolicy, Shortfall, shortfall_of,
 };
 pub use read_record::{
     ReadEffort, ReadIntent, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository,
-    ReadRetention, RequestHash, RestoreReadRecord, StoredContent, TraceOutcome, TraceStep,
+    ReadRetention, RequestHash, RestoreReadRecord, StepReason, StoredContent, TraceOutcome,
+    TraceStep,
 };
 pub use request_fingerprinter::RequestFingerprinter;
 pub use requested_parts::{Part, RequestedParts};

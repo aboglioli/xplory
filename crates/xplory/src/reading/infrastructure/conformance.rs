@@ -11,8 +11,8 @@ use crate::kernel::{Clock, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::postgres::TestDatabase;
 use crate::reading::domain::{
     BodyDigest, BodyStore, FailureCode, Part, ReadEffort, ReadFailure, ReadIntent, ReadRecord,
-    ReadRecordQuery, ReadRecordRepository, ReadStep, RequestHash, RequestedParts, StoredContent,
-    TraceOutcome, TraceStep,
+    ReadRecordQuery, ReadRecordRepository, ReadStep, RequestHash, RequestedParts, Shortfall,
+    StepReason, StoredContent, TraceOutcome, TraceStep,
 };
 
 use super::{
@@ -49,6 +49,7 @@ fn effort() -> ReadEffort {
             TraceStep {
                 step: "fetch".to_owned(),
                 outcome: TraceOutcome::Insufficient,
+                reason: Some(StepReason::Shortfall(Shortfall::Text)),
                 detail: "status 200".to_owned(),
                 elapsed_ms: 20,
                 cost: Cost::new(1),
@@ -56,6 +57,7 @@ fn effort() -> ReadEffort {
             TraceStep {
                 step: "browser".to_owned(),
                 outcome: TraceOutcome::Answered,
+                reason: None,
                 detail: "status 200".to_owned(),
                 elapsed_ms: 400,
                 cost: Cost::new(5),

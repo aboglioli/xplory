@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::kernel::{DomainError, Result};
 
-const MAX_FIELDS: usize = 40;
+pub const MAX_FIELDS: usize = 40;
 const MAX_DEPTH: usize = 3;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_SELECTOR_CHARS: usize = 500;

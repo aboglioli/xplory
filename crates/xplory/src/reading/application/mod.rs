@@ -2,6 +2,7 @@ mod admit_destination;
 mod asked;
 mod content_archive;
 mod crawl_site;
+mod describe_limits;
 mod describe_ways;
 mod expire_reads;
 mod field_spec;
@@ -24,18 +25,18 @@ use std::time::Duration;
 
 pub use admit_destination::AdmitDestination;
 pub use asked::{Asked, AskedWith, given_group, group};
-pub use crawl_site::{
-    CrawlDto, CrawlLimits, CrawlRequest, CrawlSite, CrawlStop, CrawledPageDto, FollowOptions,
-};
+pub use crawl_site::{FollowOptions, FollowStop, FollowedDto};
+pub use describe_limits::DescribeLimits;
 pub use describe_ways::{DescribeWays, ReadWayDto};
 pub use expire_reads::ExpireReads;
 pub use field_spec::{FieldKind, FieldRuleSpec, FieldSpec};
 pub use get_attachment::{AttachmentDto, AttachmentKind, GetAttachment, GetAttachmentQuery};
 pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
 pub use read_dto::{
-    AssetDto, AssetKindDto, DataDto, ExchangeDto, FailureCodeDto, FailureDto, FileDto, HeaderDto,
-    HttpDto, LinkDto, LinkKindDto, MatchesDto, MetadataDto, PartDto, ReadContentDto, ReadDto,
-    ReadNoteCode, ReadNoteDto, ScreenshotDto, StepOutcomeDto, TraceStepDto,
+    AssetDto, AssetKindDto, DataDto, ExchangeDto, FailureCodeDto, FailureDto, FieldErrorDto,
+    FileDto, HeaderDto, HttpDto, LinkDto, LinkKindDto, MatchesDto, MetadataDto, PartDto,
+    ReadContentDto, ReadDto, ReadNoteCode, ReadNoteDto, ScreenshotDto, ShortfallDto,
+    StepOutcomeDto, StepReasonDto, TraceStepDto,
 };
 pub use read_open_page::{OpenPageDto, ReadOpenPage, ReadOpenPageCommand};
 pub use read_page::{ReadPage, ReadPageDeps};
@@ -55,13 +56,13 @@ pub use select_options::{
 pub struct ReadingApplication {
     pub read_page: Arc<ReadPage>,
     pub read_pages: ReadPages,
-    pub crawl_site: CrawlSite,
     pub read_open_page: ReadOpenPage,
     pub get_read: GetRead,
     pub get_attachment: GetAttachment,
     pub list_reads: ListReads,
     pub expire_reads: ExpireReads,
     pub describe_ways: DescribeWays,
+    pub describe_limits: DescribeLimits,
 }
 
 impl ReadingApplication {
@@ -81,6 +82,7 @@ impl ReadingApplication {
             deps.site_resolvers.iter().map(Arc::clone).collect(),
             deps.settings.clone(),
         );
+        let describe_limits = DescribeLimits::new(deps.settings.clone());
         let read_page = Arc::new(ReadPage::new(deps));
         Self {
             get_read: GetRead::new(
@@ -96,9 +98,9 @@ impl ReadingApplication {
             list_reads: ListReads::new(Arc::clone(&records), history_page_size),
             expire_reads: ExpireReads::new(records, bodies, clock, retention),
             describe_ways,
+            describe_limits,
             read_open_page,
             read_pages: ReadPages::new(Arc::clone(&read_page)),
-            crawl_site: CrawlSite::new(Arc::clone(&read_page)),
             read_page,
         }
     }

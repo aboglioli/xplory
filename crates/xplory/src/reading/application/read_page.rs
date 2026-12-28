@@ -18,8 +18,8 @@ use crate::reading::domain::{
     FieldRules, NetworkExchange, OpenPageReader, PageDocument, PageMetadata, PageRenderer, Part,
     Picked, ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
     ReadRecordRepository, ReadStep, ReadWay, RenderPolicy, RenderRequest, RequestCookie,
-    RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap,
-    SiteMetadataResolver, StoredContent, TraceOutcome, TraceStep, is_sufficient,
+    RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall,
+    SiteMetadataResolver, StepReason, StoredContent, TraceOutcome, TraceStep, shortfall_of,
 };
 
 use super::content_archive::{ContentArchive, KeptContent};
@@ -30,7 +30,7 @@ use super::read_request::{PageOptions, ReadPageCommand};
 use super::read_settings::ReadSettings;
 use super::selection::{Selection, SelectionRules};
 
-const MAX_ACTIONS: usize = 50;
+pub(super) const MAX_ACTIONS: usize = 50;
 const NETWORK_BODY: &str = "select.network.body";
 const NETWORK_FIELDS: &str = "select.network.body.fields";
 
@@ -107,7 +107,7 @@ struct StepAnswer {
     metadata: Option<PageMetadata>,
     answer: ReadAnswer,
     reuse: Reuse,
-    is_sufficient: bool,
+    shortfall: Option<Shortfall>,
 }
 
 impl ParsedRead {
@@ -211,7 +211,7 @@ impl ReadPage {
             if progress
                 .answer
                 .as_ref()
-                .is_some_and(|(_, answer)| answer.is_sufficient)
+                .is_some_and(|(_, answer)| answer.shortfall.is_none())
             {
                 break;
             }
@@ -480,30 +480,25 @@ impl ReadPage {
                 Ok(None) => continue,
                 Ok(Some(metadata)) => metadata,
                 Err(failure) => {
-                    progress.trace.push(TraceStep {
-                        step: way.to_string(),
-                        outcome: TraceOutcome::Failed,
-                        detail: failure.to_string(),
-                        elapsed_ms,
-                        cost,
-                    });
+                    progress
+                        .trace
+                        .push(TraceStep::failed(&way, &failure, elapsed_ms, cost));
                     return;
                 }
             };
-            let is_sufficient = read.render != RenderPolicy::Required
-                && read.needs.is_met_by_a_description()
-                && metadata.title.is_some();
-            progress.trace.push(TraceStep {
-                step: way.to_string(),
-                outcome: if is_sufficient {
-                    TraceOutcome::Answered
+            let shortfall =
+                if read.render == RenderPolicy::Required || !read.needs.is_met_by_a_description() {
+                    Some(Shortfall::Parts)
                 } else {
-                    TraceOutcome::Insufficient
-                },
-                detail: "the site described the address".to_owned(),
+                    metadata.title.is_none().then_some(Shortfall::Title)
+                };
+            progress.trace.push(TraceStep::read(
+                &way,
+                shortfall,
+                "the site described the address",
                 elapsed_ms,
                 cost,
-            });
+            ));
             progress.site_metadata = Some(metadata.clone());
             progress.answer = Some((
                 way,
@@ -513,7 +508,7 @@ impl ReadPage {
                     metadata: Some(metadata),
                     answer: ReadAnswer::default(),
                     reuse: Reuse::Anyone,
-                    is_sufficient,
+                    shortfall,
                 },
             ));
             return;
@@ -536,6 +531,7 @@ impl ReadPage {
         progress.trace.push(TraceStep {
             step: step.to_owned(),
             outcome: TraceOutcome::Skipped,
+            reason: Some(StepReason::Failure(code)),
             detail: detail.clone(),
             elapsed_ms: 0,
             cost: Cost::FREE,
@@ -581,29 +577,21 @@ impl ReadPage {
                         .take()
                         .map(|read| described.filled_from(read));
                 }
-                progress.trace.push(TraceStep {
-                    step: way.to_string(),
-                    outcome: if answer.is_sufficient {
-                        TraceOutcome::Answered
-                    } else {
-                        TraceOutcome::Insufficient
-                    },
-                    detail: format!("status {}", answer.status),
+                progress.trace.push(TraceStep::read(
+                    &way,
+                    answer.shortfall,
+                    format!("status {}", answer.status),
                     elapsed_ms,
                     cost,
-                });
+                ));
                 progress.answer = Some((way, answer));
                 true
             }
             Err(failure) => {
                 let is_final = failure.is_final();
-                progress.trace.push(TraceStep {
-                    step: way.to_string(),
-                    outcome: TraceOutcome::Failed,
-                    detail: failure.to_string(),
-                    elapsed_ms,
-                    cost,
-                });
+                progress
+                    .trace
+                    .push(TraceStep::failed(&way, &failure, elapsed_ms, cost));
                 let says_less = !failure.names_a_status()
                     && progress
                         .failure
@@ -741,7 +729,7 @@ impl ReadPage {
             response,
             rendered.reuse,
         );
-        answer.is_sufficient = true;
+        answer.shortfall = None;
         if let Some(exchanges) = rendered.network {
             let exchanges = self
                 .shown_exchanges(read, exchanges, &mut answer.answer)
@@ -856,7 +844,7 @@ impl ReadPage {
         response: Option<HttpDto>,
         reuse: Reuse,
     ) -> StepAnswer {
-        let is_enough = is_sufficient(read.selection.parts(), &extracted);
+        let shortfall = shortfall_of(read.selection.parts(), &extracted);
         let mut extracted = extracted;
         let metadata = extracted.metadata.take();
         let mut answer = ReadAnswer::of(extracted, &read.selection.windows);
@@ -867,7 +855,7 @@ impl ReadPage {
             metadata,
             answer,
             reuse,
-            is_sufficient: is_enough,
+            shortfall,
         }
     }
 }

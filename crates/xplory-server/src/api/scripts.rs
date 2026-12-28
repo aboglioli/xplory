@@ -22,6 +22,7 @@ pub(crate) struct RunRequest {
     /// One function: `async (xplory, input) => value`. TypeScript types are allowed.
     source: Option<String>,
     /// The name of a stored program, instead of `source`.
+    #[schema(pattern = "^[a-z][a-z0-9_-]{0,63}$", min_length = 1, max_length = 64)]
     program: Option<String>,
     /// Any JSON, passed to the function as its second argument.
     #[schema(value_type = Value)]
@@ -83,7 +84,7 @@ pub(crate) async fn run_script(
 
 #[utoipa::path(
     get,
-    path = "/v1/run/api",
+    path = "/v1/run",
     tag = "scripts",
     responses((status = 200, description = "The TypeScript declarations of what a script can call", content_type = "text/plain", body = String)),
     security(("key" = []))
@@ -111,7 +112,7 @@ pub(crate) async fn list_programs(
     get,
     path = "/v1/programs/{name}",
     tag = "scripts",
-    params(("name" = String, Path, description = "The name of a program")),
+    params(("name" = String, Path, description = "The name of a program", pattern = "^[a-z][a-z0-9_-]{0,63}$")),
     responses((status = 200, body = ProgramDto), (status = 404, body = ProblemBody)),
     security(("key" = []))
 )]
@@ -133,7 +134,7 @@ pub(crate) async fn get_program(
     put,
     path = "/v1/programs/{name}",
     tag = "scripts",
-    params(("name" = String, Path, description = "Lowercase letters, digits, dashes and underscores")),
+    params(("name" = String, Path, description = "A letter, then up to 63 lowercase letters, digits, dashes and underscores", pattern = "^[a-z][a-z0-9_-]{0,63}$")),
     request_body = SaveProgramRequest,
     responses(
         (status = 200, description = "The program as stored; its version changes only when the source does", body = ProgramDto),
@@ -166,7 +167,7 @@ pub(crate) async fn save_program(
     delete,
     path = "/v1/programs/{name}",
     tag = "scripts",
-    params(("name" = String, Path, description = "The name of a program")),
+    params(("name" = String, Path, description = "The name of a program", pattern = "^[a-z][a-z0-9_-]{0,63}$")),
     responses((status = 204), (status = 403, body = ProblemBody), (status = 404, body = ProblemBody)),
     security(("key" = []))
 )]

@@ -1,15 +1,18 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::access::contract::Caller;
-use crate::kernel::{DomainError, Result, RetryAdvice};
+use crate::kernel::{DomainError, Result, RetryAdvice, unreadable_input};
 
-use super::asked::{given_group, group};
+use super::asked::{AskedWith, given, given_group, group};
+use super::crawl_site::{CrawlSite, CrawlStart, FollowOptions, FollowedDto};
 use super::read_dto::{
     FailureCodeDto, FailureDto, ReadContentDto, ReadDto, ReadNoteDto, TraceStepDto,
 };
@@ -17,12 +20,13 @@ use super::read_page::ReadPage;
 use super::read_request::{LimitOptions, PageOptions, ReadPageRequest, RequestOptions};
 use super::select_options::{ScopeOptions, SelectOptions};
 
-const MAX_READS: usize = 20;
+pub(super) const MAX_READS: usize = 20;
 const READS_AT_ONCE: usize = 4;
 const MAX_KEY_CHARS: usize = 100;
+pub(super) const MAX_SECONDS: u64 = 600;
 
-/// Several reads in one request. Each is answered on its own: one that fails or is not valid
-/// does not affect the others.
+/// Several reads in one request, each answered on its own: one that fails or is not valid does not affect the others.
+/// With `follow` there is one read to start from, and the pages it links to are read the same way.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +37,11 @@ pub struct ReadPagesRequest {
     /// Between 1 and 20 reads.
     #[cfg_attr(feature = "openapi", schema(value_type = Vec<BatchReadRequest>, min_items = 1, max_items = 20))]
     pub reads: Vec<Value>,
+    /// Also read the pages the first one links to, then theirs: `true`, or how far to go. It takes exactly one read, and every
+    /// page found is asked for the same as that one. Without it no link is followed.
+    #[serde(default, deserialize_with = "given")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub follow: Option<AskedWith<FollowOptions>>,
     #[serde(default, deserialize_with = "group")]
     pub limits: BatchLimits,
 }
@@ -59,7 +68,7 @@ pub struct ReadDefaults {
     pub limits: Option<LimitOptions>,
 }
 
-/// One read of a batch: the body of `POST /v1/read`, plus a `key` of your own. A group it names
+/// One read of a batch: the body of `POST /v1/reads`, plus a `key` of your own. A group it names
 /// replaces the same group of `defaults` whole.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Deserialize)]
@@ -91,9 +100,12 @@ pub struct BatchReadRequest {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BatchLimits {
-    /// No read starts once the batch has spent this much; those answer `budget_exceeded`. Reads
-    /// run a few at a time, so the batch may spend somewhat more than this.
+    /// No read starts once the batch has spent this much. Reads run a few at a time, so the batch may spend somewhat more.
+    /// A read of `reads` that did not start answers `budget_exceeded`; a link that was not followed is only counted.
     pub max_cost: Option<u64>,
+    /// No read starts after this long; a read of `reads` that did not start answers `timeout`. 120 with `follow` when left out.
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 600))]
+    pub max_seconds: Option<u64>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -101,16 +113,25 @@ pub struct BatchLimits {
 pub struct ReadBatchDto {
     /// Cost units charged for the whole batch.
     pub cost: u64,
-    /// One answer per read asked for, in the same order.
+    /// One answer per read asked for, in the same order. With `follow`, one per page read, nearest to the first one first.
     pub reads: Vec<BatchReadDto>,
+    /// Present when the request had `follow`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow: Option<FollowedDto>,
 }
 
-/// The answer to one read of a batch: a read, as `POST /v1/read` returns it, with your `key`.
+/// The answer to one read of a batch: a read, as `POST /v1/reads` returns it, with your `key`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BatchReadDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Links between the first page and this one. Only with `follow`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<usize>,
+    /// The page whose link led here. Only with `follow`, and absent for the first page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found_on: Option<String>,
     /// Absent when the read never started: a request that is not valid, or a spent batch budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -146,17 +167,21 @@ pub struct BatchReadDto {
 
 pub struct ReadPages {
     read_page: Arc<ReadPage>,
+    crawl_site: CrawlSite,
 }
 
 struct BatchRead {
     key: Option<String>,
     url: Option<String>,
-    request: std::result::Result<ReadPageRequest, String>,
+    request: Result<ReadPageRequest>,
 }
 
 impl ReadPages {
     pub fn new(read_page: Arc<ReadPage>) -> Self {
-        Self { read_page }
+        Self {
+            crawl_site: CrawlSite::new(Arc::clone(&read_page)),
+            read_page,
+        }
     }
 
     pub async fn execute(&self, caller: Caller, request: ReadPagesRequest) -> Result<ReadBatchDto> {
@@ -166,73 +191,99 @@ impl ReadPages {
                 format!("takes between 1 and {MAX_READS} reads"),
             ));
         }
-        let defaults = request.defaults;
-        let budget = request.limits.max_cost;
+        if let Some(seconds) = request.limits.max_seconds
+            && !(1..=MAX_SECONDS).contains(&seconds)
+        {
+            return Err(DomainError::validation(
+                "limits.max_seconds",
+                format!("must be between 1 and {MAX_SECONDS}"),
+            ));
+        }
+        let ReadPagesRequest {
+            defaults,
+            mut reads,
+            follow,
+            limits,
+        } = request;
+        if let Some(follow) = follow {
+            let (Some(first), true) = (reads.pop(), reads.is_empty()) else {
+                return Err(DomainError::contradiction(
+                    "reads",
+                    "follow",
+                    "must hold exactly one read with follow: the page to start from",
+                ));
+            };
+            let BatchRead { key, request, .. } = batch_read(0, first, &defaults);
+            let first = CrawlStart {
+                key,
+                request: request?,
+            };
+            let options = follow.options().cloned().unwrap_or_default();
+            return self
+                .crawl_site
+                .execute(caller, first, &options, &limits)
+                .await;
+        }
+        let deadline = limits
+            .max_seconds
+            .map(|seconds| Instant::now() + Duration::from_secs(seconds));
         let spent = AtomicU64::new(0);
-        let reads: Vec<BatchReadDto> = stream::iter(request.reads)
-            .map(|read| batch_read(read, &defaults))
-            .map(|read| self.answer(&caller, read, budget, &spent))
+        let reads: Vec<BatchReadDto> = stream::iter(reads.into_iter().enumerate())
+            .map(|(index, read)| (index, batch_read(index, read, &defaults)))
+            .map(|(index, read)| {
+                self.answer(&caller, index, read, limits.max_cost, deadline, &spent)
+            })
             .buffered(READS_AT_ONCE)
             .collect()
             .await;
         Ok(ReadBatchDto {
             cost: spent.load(Ordering::Relaxed),
             reads,
+            follow: None,
         })
     }
 
     async fn answer(
         &self,
         caller: &Caller,
+        index: usize,
         read: BatchRead,
         budget: Option<u64>,
+        deadline: Option<Instant>,
         spent: &AtomicU64,
     ) -> BatchReadDto {
-        let request = match read.request {
+        let BatchRead { key, url, request } = read;
+        let request = match request {
             Ok(request) => request,
-            Err(detail) => {
-                return BatchReadDto::unread(
-                    read.key,
-                    read.url,
-                    FailureDto::new(FailureCodeDto::Validation, detail, RetryAdvice::WithChanges),
-                );
-            }
+            Err(error) => return BatchReadDto::unread(key, url, FailureDto::of(&error)),
         };
-        if budget.is_some_and(|budget| spent.load(Ordering::Relaxed) >= budget) {
-            return BatchReadDto::unread(
-                read.key,
-                read.url,
-                FailureDto::new(
-                    FailureCodeDto::BudgetExceeded,
-                    "the batch had spent its max_cost before this read started",
-                    RetryAdvice::WithChanges,
-                ),
-            );
+        let missed = if budget.is_some_and(|budget| spent.load(Ordering::Relaxed) >= budget) {
+            Some((FailureCodeDto::BudgetExceeded, "max_cost"))
+        } else {
+            deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+                .then_some((FailureCodeDto::Timeout, "max_seconds"))
+        };
+        if let Some((code, limit)) = missed {
+            let detail = format!("the batch reached its {limit} before this read started");
+            let failure = FailureDto::new(code, detail, RetryAdvice::WithChanges);
+            return BatchReadDto::unread(key, url, failure);
         }
         let command = request.into_command(caller.clone());
         match self.read_page.execute(command).await {
             Ok(answer) => {
                 spent.fetch_add(answer.cost, Ordering::Relaxed);
-                BatchReadDto::read(read.key, answer)
+                BatchReadDto::read(key, answer)
             }
-            Err(error) => BatchReadDto::unread(read.key, read.url, FailureDto::of(&error)),
+            Err(error) => {
+                let error = error.within(&format!("reads[{index}]"));
+                BatchReadDto::unread(key, url, FailureDto::of(&error))
+            }
         }
     }
 }
 
 impl ReadDefaults {
-    pub(super) fn request_for(&self, url: String) -> ReadPageRequest {
-        self.filling(BatchReadRequest {
-            key: None,
-            url,
-            request: None,
-            page: None,
-            scope: None,
-            select: None,
-            limits: None,
-        })
-    }
-
     fn filling(&self, read: BatchReadRequest) -> ReadPageRequest {
         ReadPageRequest {
             url: read.url,
@@ -249,6 +300,8 @@ impl BatchReadDto {
     pub(super) fn read(key: Option<String>, read: ReadDto) -> Self {
         Self {
             key,
+            depth: None,
+            found_on: None,
             id: Some(read.id),
             ok: read.ok,
             url: Some(read.url),
@@ -271,6 +324,8 @@ impl BatchReadDto {
     pub(super) fn unread(key: Option<String>, url: Option<String>, failure: FailureDto) -> Self {
         Self {
             key,
+            depth: None,
+            found_on: None,
             id: None,
             ok: false,
             url,
@@ -295,22 +350,32 @@ fn chosen<T: Clone + Default>(own: Option<T>, default: &Option<T>) -> T {
     own.or_else(|| default.clone()).unwrap_or_default()
 }
 
-fn batch_read(read: Value, defaults: &ReadDefaults) -> BatchRead {
+fn batch_read(index: usize, read: Value, defaults: &ReadDefaults) -> BatchRead {
     let url = read.get("url").and_then(Value::as_str).map(str::to_owned);
     let key = read
         .get("key")
         .and_then(Value::as_str)
         .filter(|key| key.chars().count() <= MAX_KEY_CHARS)
         .map(str::to_owned);
+    let place = format!("reads[{index}]");
     let request = serde_path_to_error::deserialize::<_, BatchReadRequest>(read)
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            let path = match error.path().to_string() {
+                path if path == "." => place.clone(),
+                path => format!("{place}.{path}"),
+            };
+            unreadable_input(Some(&path), &error.inner().to_string())
+        })
         .and_then(|read| {
             if read
                 .key
                 .as_ref()
                 .is_some_and(|key| key.chars().count() > MAX_KEY_CHARS)
             {
-                return Err(format!("key is text of at most {MAX_KEY_CHARS} characters"));
+                return Err(DomainError::validation(
+                    format!("{place}.key"),
+                    format!("is text of at most {MAX_KEY_CHARS} characters"),
+                ));
             }
             Ok(defaults.filling(read))
         });

@@ -25,7 +25,7 @@ use super::kept_text::KeptText;
 use super::page_pool::{OpenPage, PagePool};
 use super::render_page::browse_error;
 
-const MAX_STEPS: usize = 50;
+pub const MAX_STEPS: usize = 50;
 const FIND_SCRIPT: &str = r#"(needle) => {
   const lowered = needle.toLowerCase();
   const matches = [];

@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -89,6 +90,30 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
         .to_owned();
     assert!(text(&run(url, &["key", "list"]).stdout).contains("agents"));
     assert!(!text(&run(url, &["key", "list"]).stdout).contains(&token));
+
+    let data = std::env::temp_dir().join(format!("xplory-profiles-{}", std::process::id()));
+    let profile = |arguments: &[&str]| {
+        let mut command = xplory(url, arguments);
+        command.env("XPLORY_STORAGE__DATA_DIRECTORY", &data);
+        command
+    };
+    let mut importing = profile(&["profile", "import", "shop", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    importing
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"cookies":[{"name":"a","value":"1","domain":"shop.example","expires":-1}],"origins":[]}"#)
+        .unwrap();
+    let imported = importing.wait_with_output().unwrap();
+    assert!(imported.status.success(), "{}", text(&imported.stderr));
+    let listed = profile(&["profile", "list"]).output().unwrap();
+    assert_eq!(text(&listed.stdout).trim(), "shop");
+    std::fs::remove_dir_all(&data).unwrap();
 
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()

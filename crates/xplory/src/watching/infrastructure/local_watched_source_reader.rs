@@ -32,7 +32,10 @@ impl LocalWatchedSourceReader {
             .read_page
             .execute(request.into_command(caller.clone()))
             .await
-            .map_err(|error| error.within("read"))?;
+            .map_err(|error| match error.is_about("url") {
+                true => error,
+                false => error.within("read"),
+            })?;
         Ok(SourceObservation {
             read_id: Some(read.id),
             cost: read.cost,

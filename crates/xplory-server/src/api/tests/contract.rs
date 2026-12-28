@@ -10,7 +10,6 @@ use super::Server;
 
 const JSON: &str = "application/json";
 const PROBLEM: &str = "application/problem+json";
-const WRITTEN_BY_OTHER_TOOLS: [&str; 2] = ["ProfileCookie", "ProfileStorageState"];
 
 static STRICT: LazyLock<Value> = LazyLock::new(|| {
     let mut components = DESCRIPTION["components"].clone();
@@ -20,8 +19,7 @@ static STRICT: LazyLock<Value> = LazyLock::new(|| {
         composed_in(schema, &mut composed);
     }
     for (name, schema) in schemas.iter_mut() {
-        let is_open = WRITTEN_BY_OTHER_TOOLS.contains(&name.as_str());
-        close(schema, is_open || composed.contains(name));
+        close(schema, composed.contains(name));
     }
     components
 });
@@ -61,6 +59,15 @@ fn close(schema: &mut Value, is_composed: bool) {
     if let Some(options) = fields.get_mut("oneOf").and_then(Value::as_array_mut) {
         options.iter_mut().for_each(|option| close(option, false));
     }
+}
+
+fn violations_as_served(schema: &Value, value: &Value) -> Vec<String> {
+    let whole = json!({ "allOf": [schema], "components": &DESCRIPTION["components"] });
+    validator_for(&whole)
+        .unwrap()
+        .iter_errors(value)
+        .map(|error| format!("{}: {error}", error.instance_path()))
+        .collect()
 }
 
 fn violations(schema: &Value, value: &Value) -> Vec<String> {
@@ -179,7 +186,10 @@ async fn every_operation_described_is_served_and_needs_a_key() {
     let mut count = 0;
     for (method, path, operation) in operations() {
         count += 1;
-        let path = path.replace("{id}", "x").replace("{name}", "x");
+        let path = path
+            .replace("{id}", "x")
+            .replace("{name}", "x")
+            .replace("{attachment}", "file");
         let response = server.call(method.clone(), &path, None, None).await;
         assert_eq!(
             response.status(),
@@ -201,7 +211,8 @@ async fn every_operation_described_is_served_and_needs_a_key() {
             "{method} {path} describes its answer"
         );
     }
-    assert_eq!(count, 32, "an operation was added or removed");
+    assert_eq!(DESCRIPTION["paths"].as_object().unwrap().len(), 14);
+    assert_eq!(count, 24, "an operation was added or removed");
 }
 
 #[test]
@@ -227,7 +238,11 @@ fn every_schema_is_used_every_reference_resolves_and_every_request_is_closed() {
         .filter(|name| !used.contains(*name) && !schemas.contains_key(&format!("Listed_{name}")))
         .collect();
     assert_eq!(unused, Vec::<&String>::new());
-    assert!(used.iter().all(|name| schemas.contains_key(name)));
+    let undescribed: Vec<&String> = used
+        .iter()
+        .filter(|name| !schemas.contains_key(*name))
+        .collect();
+    assert_eq!(undescribed, Vec::<&String>::new());
 
     let mut reachable = BTreeSet::new();
     for (_, _, operation) in operations() {
@@ -243,9 +258,6 @@ fn every_schema_is_used_every_reference_resolves_and_every_request_is_closed() {
         }
     }
     for name in reachable {
-        if WRITTEN_BY_OTHER_TOOLS.contains(&name.as_str()) {
-            continue;
-        }
         let schema = &schemas[&name];
         let variants = schema["oneOf"].as_array().cloned();
         for object in variants.unwrap_or_else(|| vec![schema.clone()]) {
@@ -265,13 +277,15 @@ fn examples(document: &str) -> Vec<(String, String)> {
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
         .filter(|block| {
-            block.trim_start().starts_with(r#"{"url""#) || block.contains(r#""limits""#)
+            block.trim_start().starts_with(r#"{"url""#)
+                || block.contains(r#""reads""#)
+                || block.contains(r#""limits""#)
         })
         .map(|block| {
             let path = match block {
-                block if block.contains(r#""follow""#) => "/v1/crawl",
+                block if block.contains(r#""follow""#) => "/v1/batch",
                 block if block.contains(r#""condition""#) => "/v1/watches",
-                _ => "/v1/read",
+                _ => "/v1/reads",
             };
             (path.to_owned(), block.to_owned())
         })
@@ -298,6 +312,10 @@ fn examples(document: &str) -> Vec<(String, String)> {
 fn a_body_the_service_refuses_by_its_shape_is_refused_by_its_schema_too() {
     let url = "https://example.com/";
     let read = |select: Value| json!({ "url": url, "select": select });
+    let schema_of = |path: &str| {
+        &operation(&Method::POST, path).unwrap()["requestBody"]["content"][JSON]["schema"]
+    };
+    let read_schema = schema_of("/v1/reads");
     for body in [
         read(json!({ "text": true, "links": true, "metadata": true })),
         read(json!({ "text": { "max_chars": 5 }, "html": { "offset": 5 } })),
@@ -311,7 +329,7 @@ fn a_body_the_service_refuses_by_its_shape_is_refused_by_its_schema_too() {
         read(json!({ "fields": { "a": { "selector": "b", "exclude": "i" } } })),
         json!({ "url": url, "page": { "render": false }, "scope": { "include": "main" } }),
     ] {
-        let violations = request_violations(&Method::POST, "/v1/read", &body);
+        let violations = violations_as_served(read_schema, &body);
         assert!(violations.is_empty(), "{body} {violations:#?}");
     }
     for body in [
@@ -332,8 +350,46 @@ fn a_body_the_service_refuses_by_its_shape_is_refused_by_its_schema_too() {
         json!({ "url": url, "scope": ["main"] }),
         json!({ "select": { "text": true } }),
     ] {
-        let violations = request_violations(&Method::POST, "/v1/read", &body);
+        let violations = violations_as_served(read_schema, &body);
         assert!(!violations.is_empty(), "{body} fits the schema");
+    }
+}
+
+#[test]
+fn a_batch_and_a_program_name_are_refused_by_the_schema_as_served_too() {
+    let schema_of = |path: &str| {
+        &operation(&Method::POST, path).unwrap()["requestBody"]["content"][JSON]["schema"]
+    };
+    let reads = json!([{ "url": "https://example.com/" }]);
+    for (path, body, is_valid) in [
+        ("/v1/batch", json!({ "reads": reads }), true),
+        ("/v1/batch", json!({ "reads": reads, "follow": true }), true),
+        (
+            "/v1/batch",
+            json!({ "reads": reads, "follow": { "max_pages": 5 } }),
+            true,
+        ),
+        ("/v1/batch", json!({ "reads": [] }), false),
+        (
+            "/v1/batch",
+            json!({ "reads": reads, "follow": false }),
+            false,
+        ),
+        ("/v1/batch", json!({ "reads": reads, "follow": {} }), false),
+        (
+            "/v1/batch",
+            json!({ "reads": reads, "follow": { "max_pages": 201 } }),
+            false,
+        ),
+        ("/v1/run", json!({ "program": "product-title" }), true),
+        ("/v1/run", json!({ "program": "Bad Name" }), false),
+    ] {
+        let violations = violations_as_served(schema_of(path), &body);
+        assert_eq!(
+            violations.is_empty(),
+            is_valid,
+            "{path} {body} {violations:#?}"
+        );
     }
 }
 
@@ -365,8 +421,8 @@ fn the_examples_of_the_skill_and_the_readme_are_requests_the_api_takes() {
         }
     }
     for path in [
-        "/v1/read",
-        "/v1/crawl",
+        "/v1/reads",
+        "/v1/batch",
         "/v1/watches",
         "/v1/run",
         "/v1/sessions/x",

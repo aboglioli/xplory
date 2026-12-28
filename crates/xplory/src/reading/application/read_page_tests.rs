@@ -688,7 +688,7 @@ async fn a_screenshot_comes_from_the_browser_with_the_requested_options() {
         .application
         .get_attachment
         .execute(GetAttachmentQuery {
-            kind: AttachmentKind::Screenshot,
+            name: "screenshot".to_owned(),
             caller: shot.caller.clone(),
             read_id: read.id.clone(),
         })
@@ -1703,18 +1703,17 @@ async fn a_crawl_that_asks_only_for_http_facts_or_files_still_follows_links() {
     for part in ["http", "file"] {
         let fixture = fixture(Ok((200, page)), false);
         let request = serde_json::from_value(json!({
-            "url": "https://example.com/start",
-            "read": { "select": { part: true } },
+            "reads": [{ "url": "https://example.com/start", "select": { part: true } }],
             "follow": { "max_pages": 2 }
         }))
         .unwrap();
         let crawl = fixture
             .application
-            .crawl_site
+            .read_pages
             .execute(caller(&[Capability::Read]), request)
             .await
             .unwrap();
-        assert_eq!(crawl.pages.len(), 2, "{part}");
+        assert_eq!(crawl.reads.len(), 2, "{part}");
     }
 }
 
@@ -1963,18 +1962,17 @@ async fn a_crawl_reads_every_page_from_the_origin_it_started_at() {
     }
     .staged();
     let request = serde_json::from_value(json!({
-        "url": "https://example.com/start",
-        "read": { "request": { "headers": { "X-Api-Key": "secret" } } },
+        "reads": [{ "url": "https://example.com/start", "request": { "headers": { "X-Api-Key": "secret" } } }],
         "follow": { "other_sites": true, "max_pages": 2 }
     }))
     .unwrap();
     let crawl = fixture
         .application
-        .crawl_site
+        .read_pages
         .execute(caller(&[Capability::Read]), request)
         .await
         .unwrap();
-    assert_eq!(crawl.pages.len(), 2);
+    assert_eq!(crawl.reads.len(), 2);
     let requests = fixture.fetcher.requests.lock().unwrap();
     assert_eq!(requests[1].address.as_str(), "https://other.example/a");
     for request in requests.iter() {
@@ -1987,6 +1985,48 @@ async fn a_crawl_reads_every_page_from_the_origin_it_started_at() {
             request
                 .scope
                 .is_home(&WebAddress::new("https://example.com/").unwrap())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_browser_is_opened_once_for_a_page_that_needs_it_and_never_for_one_that_does_not() {
+    let menu = "<li>A long menu entry that says nothing about the page itself</li>".repeat(20);
+    let hollow: &'static str = format!(
+        "<html><head><title>Shop</title></head><body><nav>{menu}</nav><main></main><script src=\"/app.js\"></script></body></html>"
+    )
+    .leak();
+    let legitimately_empty: &'static str = format!(
+        "<html><head><title>Shop</title></head><body><nav>{menu}</nav><main></main></body></html>"
+    )
+    .leak();
+    let missing = json!({ "fields": { "price": ".price" } });
+    let optional = json!({ "fields": { "price": { "selector": ".price", "optional": true } } });
+    for (page, select, opened, reason) in [
+        (ARTICLE, json!({ "markdown": true }), 0, None),
+        (SCRIPTED_ARTICLE, json!({ "markdown": true }), 0, None),
+        (SCRIPTED_ARTICLE, optional, 0, None),
+        (ARTICLE, missing.clone(), 0, None),
+        (legitimately_empty, json!({ "markdown": true }), 0, None),
+        (hollow, json!({ "data": true }), 0, None),
+        (hollow, json!({ "markdown": true }), 1, Some("missing_text")),
+        (SHELL, json!({ "markdown": true }), 1, Some("missing_text")),
+        (SCRIPTED_ARTICLE, missing, 1, Some("missing_selection")),
+    ] {
+        let fixture = fixture(Ok((200, page)), true);
+        let read = reading(&fixture, asking(json!({ "select": select }))).await;
+        assert_eq!(
+            fixture.renderer.requests.lock().unwrap().len(),
+            opened,
+            "{select} of {page}"
+        );
+        assert_eq!(fixture.fetcher.requests.lock().unwrap().len(), 1);
+        assert_eq!(read.cost, 1 + 5 * opened as u64, "{select} of {page}");
+        let told = serde_json::to_value(&read.trace[0]).unwrap();
+        assert_eq!(
+            told.get("reason").and_then(|reason| reason.as_str()),
+            reason,
+            "{told}"
         );
     }
 }

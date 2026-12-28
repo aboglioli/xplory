@@ -47,7 +47,7 @@ is the one place that chooses implementations and builds every context from sett
 ## Known exceptions
 
 - What a caller sends belongs to one origin, the home of the read (`OriginScope`): the address asked for, or the start of
-  the crawl. `accept`, `accept-language` and `user-agent` are the only headers that leave it, in every adapter.
+  a batch with `follow`. `accept`, `accept-language` and `user-agent` are the only headers that leave it, in every adapter.
 - Caller headers in a browser page are written by request interception (`ScopedHeaders`), never by a page-wide extra-headers setting, which would send them to every third party.
 - A read request has five groups (`request`, `page`, `scope`, `select`, `limits`) and `ReadStep` owns the table of what
   each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan` is built from `ReadNeeds` and a `RenderPolicy`
@@ -83,8 +83,8 @@ is the one place that chooses implementations and builds every context from sett
 - A run of a script is not recorded in the history; the reads it makes are.
 - A session read (`ReadOpenPage`) is not recorded, costs nothing beyond the session and returns its
   screenshot inline; a read stores its screenshot and answers the address that serves it.
-- Answers kept for an `Idempotency-Key` live in the memory of one process, for a day, and only for `/batch`,
-  `/crawl` and `/run`; a restart forgets them, and the oldest leave when they fill 64 MiB. An answer too large to keep
+- Answers kept for an `Idempotency-Key` live in the memory of one process, for a day, and only for `/batch`
+  and `/run`; a restart forgets them, and the oldest leave when they fill 64 MiB. An answer too large to keep
   is remembered without its body: repeating it is a conflict, never a second run.
 - Agents use the HTTP API through `skills/xplory/SKILL.md`; there is no Model Context Protocol endpoint.
 - `XPLORY_URL` and `XPLORY_KEY` belong to clients. The server ignores them when it reads its own `XPLORY_*` settings.
@@ -99,7 +99,11 @@ is the one place that chooses implementations and builds every context from sett
 - A place that starts with `$` is a JSONPath and its root is the thing it is read in: the `data` part of a page, a JSON document,
   a value, or the JSON written in an element. A path may use `..` twice, and data too deep to search twice is `cut`.
 - An answer leaves out what is not known; `null` only appears inside `fields`, in what a script or page returned, and nowhere else.
-- An error names the exact option that was sent (`page.wait_for`, `read.via`, `steps[1].url`), never its group.
+- An error names the exact option that was sent (`page.wait_for`, `reads[0].url`, `steps[1].url`), never its group. Its `reason` is one of
+  `InvalidReason`, and a conflict names the other option in `conflicts_with`. A key written twice in one object is refused (`api/unique_keys.rs`).
+- A trace step says why it did not answer in `reason`: a `Shortfall` or a `FailureCode`. The words are part of the contract; `detail` is not.
+- An empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content.
+- Keys and profiles have no endpoint. They are managed with the `xplory` command, so a leaked key cannot make another one.
 - A session has one call: the whole request is checked, then its steps run, then the page is read, all under one lease of the session, so
   two calls never mix.
 - A watch compares exactly one thing: one part of `read.select`, or what the program in `run` returns. It never answers the values of headers,
@@ -107,7 +111,7 @@ is the one place that chooses implementations and builds every context from sett
 - No option of a request is ignored in silence: one that cannot apply is a `422`, and a selection that found nothing is a
   note in `notes`, beside `content`. `scope` prunes the page, so nested selectors still see its ancestors.
 - The links a crawl follows (`trail`) are taken from the whole page, whatever `scope` and `select` keep, and never leave the crawl.
-- A crawl is not an aggregate: it is a use case over reads, and the history holds its pages, not the crawl.
+- Following links is an option of a batch, not a resource: `CrawlSite` is a part of `ReadPages`, and the history holds the pages, not the crawl.
 - A frame of another site cannot be read or driven: the browser isolates it in another process. The error says so.
 - A document that is not a page (PDF, JSON, text) never goes to the browser (`PageSignals::is_plain_text`).
 - `file` is answered by `fetch` alone: what a browser renders is not what the site sent. It is served only as an
@@ -118,6 +122,24 @@ is the one place that chooses implementations and builds every context from sett
   step and no dependency. It is a client of `/v1` like any other. Everything from a page is written as text, never
   as markup, and its content policy allows nothing from another origin.
 - The body of a file or a screenshot is served as it was stored: the admission layer adds `usage` only to answers it generated (`StoredBytes`).
+
+## How the API grows
+
+The surface is 24 operations on 14 paths, and a test counts them. Before adding a path, find the place that already holds the idea:
+
+| To add | Put it in |
+|---|---|
+| something else to take from a page | a key in `select`, and the same key in `content` |
+| an option of one part | the object of that part |
+| another way to follow links | an option of `follow` |
+| bytes too large for JSON | a name in `/reads/{id}/{attachment}`, equal to its key in `select` |
+| something to change in a watch | a field of `PATCH /watches/{id}` |
+| something to do on a page | a `do` in `page.actions` and `steps` |
+| a limit | `limits` of the request, and its maximum in `GET /capabilities` |
+| administration of the server | a command of `xplory` |
+
+A new path is for a new kind of thing with a life of its own. Work that outlives a request would be the first: a `jobs` resource that takes the
+body of a batch or a run.
 
 ## Naming
 

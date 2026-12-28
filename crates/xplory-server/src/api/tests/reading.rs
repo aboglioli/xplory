@@ -15,7 +15,7 @@ impl Server {
         body.as_object_mut()
             .unwrap()
             .extend(options.as_object().unwrap().clone());
-        let (status, read) = self.post("/v1/read", key, body).await;
+        let (status, read) = self.post("/v1/reads", key, body).await;
         assert_eq!(status, StatusCode::OK, "{read}");
         read
     }
@@ -578,7 +578,7 @@ async fn a_stored_read_is_found_by_its_id_and_a_wrong_one_is_a_problem() {
         .read(&key, "/nova", json!({ "select": { "text": true } }))
         .await;
     let id = read["id"].as_str().unwrap();
-    for attachment in ["screenshot", "file"] {
+    for attachment in ["screenshot", "file", "markdown"] {
         let (status, _) = server
             .get(&format!("/v1/reads/{id}/{attachment}"), &key)
             .await;

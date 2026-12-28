@@ -70,7 +70,7 @@ impl RunScript {
         let (source, program) = match (command.source, command.program) {
             (Some(source), None) => (ProgramSource::new(&source)?, None),
             (None, Some(name)) => {
-                let name = ProgramName::new(&name)?;
+                let name = ProgramName::new(&name).map_err(|error| error.at("program"))?;
                 let stored = self
                     .programs
                     .find_by_name(&name)
@@ -83,10 +83,17 @@ impl RunScript {
                 };
                 (stored.source().clone(), Some(reference))
             }
-            _ => {
-                return Err(DomainError::validation(
+            (Some(_), Some(_)) => {
+                return Err(DomainError::contradiction(
                     "source",
+                    "program",
                     "give either the source of a script or the name of a program, not both",
+                ));
+            }
+            (None, None) => {
+                return Err(DomainError::missing(
+                    "source",
+                    "say what to run: the source of a script, or the name of a stored program in program",
                 ));
             }
         };

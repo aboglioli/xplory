@@ -18,8 +18,16 @@ pub struct ImportProfileCommand {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum CookieDocument {
-    State { cookies: Vec<BrowserCookie> },
-    List(Vec<BrowserCookie>),
+    State { cookies: Vec<ExportedCookie> },
+    List(Vec<ExportedCookie>),
+}
+
+#[derive(Deserialize)]
+struct ExportedCookie {
+    #[serde(flatten)]
+    cookie: BrowserCookie,
+    #[serde(default)]
+    expires: Option<f64>,
 }
 
 pub struct ImportProfile {
@@ -32,6 +40,18 @@ pub struct ListProfiles {
 
 pub struct RemoveProfile {
     profiles: Arc<dyn ProfileStore>,
+}
+
+impl From<ExportedCookie> for BrowserCookie {
+    fn from(exported: ExportedCookie) -> Self {
+        Self {
+            expires: exported
+                .expires
+                .filter(|expires| *expires > 0.0)
+                .map(|expires| expires as i64),
+            ..exported.cookie
+        }
+    }
 }
 
 impl ImportProfile {
@@ -50,6 +70,7 @@ impl ImportProfile {
                 )
             })?;
         let (CookieDocument::State { cookies } | CookieDocument::List(cookies)) = document;
+        let cookies: Vec<BrowserCookie> = cookies.into_iter().map(BrowserCookie::from).collect();
         if cookies.len() > MAX_COOKIES {
             return Err(DomainError::validation(
                 "cookies",

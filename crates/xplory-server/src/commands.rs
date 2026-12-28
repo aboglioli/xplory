@@ -239,8 +239,14 @@ async fn profile(command: ProfileCommand, config: &Config) -> Result<(), String>
     let caller = Caller::trusted(OPERATOR);
     match command {
         ProfileCommand::Import { name, file } => {
-            let cookies_json = std::fs::read_to_string(&file)
-                .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+            let is_piped = file.as_os_str() == "-";
+            let cookies_json = if is_piped {
+                std::io::read_to_string(std::io::stdin())
+            } else {
+                std::fs::read_to_string(&file)
+            };
+            let cookies_json =
+                cookies_json.map_err(|error| format!("cannot read {}: {error}", file.display()))?;
             let imported = xplory
                 .browsing
                 .import_profile

@@ -1,4 +1,5 @@
 use axum::Json;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::header::{CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
@@ -8,8 +9,10 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use utoipa::ToSchema;
-use xplory::kernel::{DomainError, RetryAdvice};
-use xplory::reading::application::{FailureCodeDto, FailureDto};
+use xplory::kernel::{DomainError, RetryAdvice, unreadable_input};
+use xplory::reading::application::{FailureCodeDto, FailureDto, FieldErrorDto};
+
+use super::unique_keys::refuse_repeated_keys;
 
 const TYPE_BASE: &str = "https://github.com/aboglioli/xplory/blob/main/README.md#errors";
 
@@ -34,16 +37,9 @@ pub(crate) struct ProblemBody {
     /// How long to wait before trying again; also sent as `Retry-After`.
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_seconds: Option<u64>,
-    /// The fields of the request that are not valid.
+    /// The fields of the request that were refused.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    errors: Vec<FieldError>,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub(crate) struct FieldError {
-    /// The name of the field, with dots for nesting: `select.fields`.
-    field: String,
-    message: String,
+    errors: Vec<FieldErrorDto>,
 }
 
 pub(crate) struct ApiJson<T>(pub(crate) T);
@@ -77,13 +73,6 @@ impl IntoResponse for Problem {
         let status = self.status();
         let failure = FailureDto::of(&self.0);
         let code = self.0.code().as_str();
-        let errors = match &self.0 {
-            DomainError::Validation { field, message } => vec![FieldError {
-                field: field.clone(),
-                message: message.clone(),
-            }],
-            _ => Vec::new(),
-        };
         let body = ProblemBody {
             kind: format!("{TYPE_BASE}-{code}"),
             title: status.canonical_reason().unwrap_or("Error").to_owned(),
@@ -92,7 +81,7 @@ impl IntoResponse for Problem {
             code: failure.code,
             retry: failure.retry,
             retry_after_seconds: failure.retry_after_seconds,
-            errors,
+            errors: failure.errors,
         };
         let mut response = (status, Json(body)).into_response();
         let headers = response.headers_mut();
@@ -120,11 +109,19 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
     type Rejection = Problem;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match Json::<T>::from_request(request, state).await {
+        let (parts, body) = request.into_parts();
+        let bytes = Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+            .await
+            .map_err(|rejection| Problem(DomainError::validation("body", rejection.body_text())))?;
+        let request = Request::from_parts(parts, Body::from(bytes.clone()));
+        let read = Json::<T>::from_request(request, state).await;
+        if let Err(rejection @ JsonRejection::MissingJsonContentType(_)) = &read {
+            let message = rejection.body_text();
+            return Err(Problem(DomainError::validation("content-type", message)));
+        }
+        refuse_repeated_keys(&bytes).map_err(Problem)?;
+        match read {
             Ok(Json(value)) => Ok(Self(value)),
-            Err(rejection @ JsonRejection::MissingJsonContentType(_)) => Err(Problem(
-                DomainError::validation("content-type", rejection.body_text()),
-            )),
             Err(rejection) => Err(Problem(body_problem(&rejection.body_text()))),
         }
     }
@@ -138,25 +135,15 @@ fn body_problem(rejection: &str) -> DomainError {
     let reason = reason
         .rsplit_once(" at line ")
         .map_or(reason, |(reason, _)| reason);
-    let named = |marker: &str| {
-        reason
-            .split_once(marker)
-            .and_then(|(_, rest)| rest.split_once('`'))
-            .map(|(field, _)| field)
-    };
     let path = reason.split_once(": ").filter(|(path, _)| {
         !path.is_empty()
             && path
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c))
     });
-    match (path, named("missing field `")) {
-        (Some((path, reason)), Some(field)) => {
-            DomainError::validation(format!("{path}.{field}"), reason)
-        }
-        (Some((path, reason)), None) => DomainError::validation(path, reason),
-        (None, Some(field)) => DomainError::validation(field, reason),
-        (None, None) => DomainError::validation(named("unknown field `").unwrap_or("body"), reason),
+    match path {
+        Some((path, reason)) => unreadable_input(Some(path), reason),
+        None => unreadable_input(None, reason),
     }
 }
 

@@ -32,6 +32,21 @@ pub struct ReadFailure {
 const STATUSES_ANOTHER_WAY_MAY_PASS: [u16; 4] = [403, 406, 429, 503];
 
 impl FailureCode {
+    pub const ALL: [Self; 12] = [
+        Self::BlockedAddress,
+        Self::RobotsDisallowed,
+        Self::Timeout,
+        Self::TooLarge,
+        Self::HttpError,
+        Self::Unreachable,
+        Self::UnsupportedContent,
+        Self::InvalidSelection,
+        Self::BudgetExceeded,
+        Self::RenderUnavailable,
+        Self::ActionFailed,
+        Self::ProfileBusy,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::BlockedAddress => "blocked_address",

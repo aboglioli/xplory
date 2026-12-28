@@ -75,6 +75,7 @@ enum ProfileCommand {
     /// Store the cookies of a JSON file (a cookie list or a storage state) as a profile.
     Import {
         name: String,
+        /// `-` reads it from the standard input, so it can come from another machine.
         file: PathBuf,
     },
     List,

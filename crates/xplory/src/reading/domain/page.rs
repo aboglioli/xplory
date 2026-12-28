@@ -120,6 +120,8 @@ pub struct PageSignals {
     pub script_count: usize,
     pub asks_for_scripting: bool,
     pub has_empty_container: bool,
+    #[serde(default)]
+    pub has_empty_main: bool,
     pub is_plain_text: bool,
 }
 

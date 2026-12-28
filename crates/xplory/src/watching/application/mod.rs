@@ -11,7 +11,7 @@ mod tests;
 use std::sync::Arc;
 
 pub use check_watches::CheckWatches;
-pub use create_watch::{CreateWatch, CreateWatchCommand, CreatedWatch};
+pub use create_watch::{CreateWatch, CreateWatchCommand, CreatedWatch, MAX_WATCHES_PER_KEY};
 pub use manage_watch::{GetWatch, ListWatchChecks, ListWatches, RemoveWatch, SetWatchState};
 pub use notices::Notices;
 pub use watch_dto::{CheckResultDto, WatchCheckDto, WatchDto, WatchState, WatchedProgramDto};

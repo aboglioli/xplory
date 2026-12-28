@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use super::invalid_reason::InvalidReason;
 use super::retry_advice::RetryAdvice;
 
 pub type Result<T> = StdResult<T, DomainError>;
@@ -11,7 +12,12 @@ pub type Result<T> = StdResult<T, DomainError>;
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DomainError {
     #[error("{field} {message}")]
-    Validation { field: String, message: String },
+    Validation {
+        field: String,
+        message: String,
+        reason: InvalidReason,
+        conflicts_with: Option<String>,
+    },
     #[error("{resource} {id} was not found")]
     NotFound { resource: String, id: String },
     #[error("{0}")]
@@ -42,15 +48,44 @@ pub enum ErrorCode {
 
 impl DomainError {
     pub fn validation(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::refused(field, message, InvalidReason::Invalid)
+    }
+
+    pub fn missing(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::refused(field, message, InvalidReason::Missing)
+    }
+
+    pub fn contradiction(
+        field: impl Into<String>,
+        conflicts_with: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
         Self::Validation {
             field: field.into(),
             message: message.into(),
+            reason: InvalidReason::Conflict,
+            conflicts_with: Some(conflicts_with.into()),
         }
     }
 
-    pub fn at(self, field: impl Into<String>) -> Self {
+    pub fn refused(
+        field: impl Into<String>,
+        message: impl Into<String>,
+        reason: InvalidReason,
+    ) -> Self {
+        Self::Validation {
+            field: field.into(),
+            message: message.into(),
+            reason,
+            conflicts_with: None,
+        }
+    }
+
+    pub fn at(self, place: impl Into<String>) -> Self {
         match self {
-            Self::Validation { message, .. } => Self::validation(field, message),
+            Self::Validation {
+                message, reason, ..
+            } => Self::refused(place, message, reason),
             other => other,
         }
     }
@@ -61,9 +96,17 @@ impl DomainError {
 
     pub fn within(self, group: &str) -> Self {
         match self {
-            Self::Validation { field, message } if field != "url" => {
-                Self::validation(format!("{group}.{field}"), message)
-            }
+            Self::Validation {
+                field,
+                message,
+                reason,
+                conflicts_with,
+            } => Self::Validation {
+                field: format!("{group}.{field}"),
+                message,
+                reason,
+                conflicts_with: conflicts_with.map(|other| format!("{group}.{other}")),
+            },
             other => other,
         }
     }

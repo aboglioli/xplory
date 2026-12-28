@@ -10,7 +10,7 @@ use crate::watching::domain::{
 use super::notices::Notices;
 use super::watch_dto::WatchDto;
 
-const MAX_WATCHES_PER_KEY: usize = 200;
+pub const MAX_WATCHES_PER_KEY: usize = 200;
 
 #[derive(Debug, Clone)]
 pub struct CreateWatchCommand {

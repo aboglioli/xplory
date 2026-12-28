@@ -8,7 +8,7 @@
  * timers, no network and no file system: everything goes through `xplory`.
  */
 interface Xplory {
-  /** Read one page. The answer has the same shape as `POST /v1/read`. */
+  /** Read one page. The answer has the same shape as `POST /v1/reads`. */
   read(url: string, options?: ReadOptions): Promise<Read>;
   /** Search the web. The answer has the same shape as `POST /v1/search`. */
   search(query: string, options?: SearchOptions): Promise<Search>;
@@ -127,6 +127,8 @@ interface Failure {
   code: string;
   detail: string;
   retry: Retry;
+  /** Which options were refused, when `code` is `validation`. */
+  errors?: { field: string; reason: 'invalid' | 'missing' | 'unknown' | 'repeated' | 'conflict'; conflicts_with?: string; message: string }[];
   retry_after_seconds?: number;
 }
 
@@ -199,7 +201,7 @@ interface Read {
   failure?: Failure;
   content?: Content;
   notes?: Note[];
-  trace: { step: string; outcome: string; detail: string; cost: number; elapsed_ms: number }[];
+  trace: { step: string; outcome: string; reason?: string; detail: string; cost: number; elapsed_ms: number }[];
 }
 
 interface SearchOptions {

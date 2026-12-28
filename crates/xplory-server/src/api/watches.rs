@@ -56,7 +56,7 @@ pub(crate) struct CreateWatchRequest {
     notify: Vec<String>,
 }
 
-/// How the address is read at every check, with the groups of `POST /v1/read`. `select` asks for exactly one of `text`,
+/// How the address is read at every check, with the groups of `POST /v1/reads`. `select` asks for exactly one of `text`,
 /// `markdown`, `html`, `metadata`, `links`, `fields` or `matches`, and that is what is compared; without it, `text`. To
 /// follow a number, such as a price, take one field.
 #[derive(Debug, Default, Deserialize, ToSchema)]
@@ -78,6 +78,7 @@ pub(crate) struct WatchedRead {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WatchedRun {
+    #[schema(pattern = "^[a-z][a-z0-9_-]{0,63}$", min_length = 1, max_length = 64)]
     program: String,
     /// Any JSON, passed to the program.
     #[serde(default)]
@@ -87,7 +88,8 @@ pub(crate) struct WatchedRun {
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct WatchStateRequest {
+pub(crate) struct ChangeWatchRequest {
+    /// `paused` stops the checks and keeps the watch; `active` checks it at once and goes on.
     state: WatchState,
 }
 
@@ -116,14 +118,15 @@ impl CreateWatchRequest {
                 input: run.input,
             },
             (None, _, None) => {
-                return Err(DomainError::validation(
+                return Err(DomainError::missing(
                     "url",
                     "say what to watch: an address in url, or a stored program in run",
                 ));
             }
-            (_, _, Some(_)) => {
-                return Err(DomainError::validation(
+            (url, _, Some(_)) => {
+                return Err(DomainError::contradiction(
                     "run",
+                    if url.is_some() { "url" } else { "read" },
                     "does not go with url or read: the program decides what to read, and run.input can carry an address",
                 ));
             }
@@ -277,18 +280,18 @@ pub(crate) async fn remove_watch(
 }
 
 #[utoipa::path(
-    put,
-    path = "/v1/watches/{id}/state",
+    patch,
+    path = "/v1/watches/{id}",
     tag = "watches",
-    request_body = WatchStateRequest,
+    request_body = ChangeWatchRequest,
     responses((status = 200, description = "A watch made active again is checked at once", body = WatchDto), (status = 404, body = ProblemBody)),
     security(("key" = []))
 )]
-pub(crate) async fn set_watch_state(
+pub(crate) async fn change_watch(
     State(state): State<ApiState>,
     Extension(caller): Extension<Caller>,
     ApiPath(id): ApiPath<String>,
-    ApiJson(request): ApiJson<WatchStateRequest>,
+    ApiJson(request): ApiJson<ChangeWatchRequest>,
 ) -> ApiResult<Response> {
     let watch = state
         .xplory
@@ -301,7 +304,7 @@ pub(crate) async fn set_watch_state(
 
 #[utoipa::path(
     post,
-    path = "/v1/watches/{id}/check",
+    path = "/v1/watches/{id}/checks",
     tag = "watches",
     responses((status = 200, description = "The watch after checking it now", body = WatchDto), (status = 404, body = ProblemBody)),
     security(("key" = []))

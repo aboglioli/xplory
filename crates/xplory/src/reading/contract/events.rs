@@ -10,6 +10,8 @@ use super::read_id::ReadId;
 pub struct TraceStepPayload {
     pub step: String,
     pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub detail: String,
     pub elapsed_ms: u64,
     pub cost: u64,

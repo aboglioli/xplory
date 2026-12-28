@@ -7,7 +7,7 @@ use xplory_address::WebAddress;
 use crate::kernel::{DomainError, Result};
 
 const MAX_QUERY_LENGTH: usize = 400;
-const MAX_RESULTS: usize = 50;
+pub const MAX_RESULTS: usize = 50;
 
 #[async_trait]
 pub trait WebSearcher: Send + Sync {

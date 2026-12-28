@@ -60,6 +60,13 @@ impl Caller {
         )))
     }
 
+    pub fn profiles(&self) -> impl Iterator<Item = &str> {
+        self.profiles
+            .iter()
+            .filter(|_| self.can(Capability::Profile))
+            .map(String::as_str)
+    }
+
     pub fn require_profile(&self, profile: &str) -> Result<()> {
         self.require(Capability::Profile)?;
         if self.profiles.contains(profile) {

@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::browsing::contract::AccessibleNode;
-use crate::kernel::{DomainError, ErrorCode, RetryAdvice};
+use crate::kernel::{DomainError, ErrorCode, InvalidReason, RetryAdvice};
 use crate::reading::domain::{
     ExtractedParts, FailureCode, FoundPassages, LinkKind, NetworkExchange, PageLink, PageMetadata,
     PageResource, Part, ReadOutcome, ReadRecord, ResourceKind, SelectionGap, SelectionNote,
-    Sourced, StructuredData, TraceOutcome, TraceStep,
+    Shortfall, Sourced, StepReason, StructuredData, TraceOutcome, TraceStep,
 };
 
 use super::selection::{TextWindow, TextWindows};
@@ -96,6 +96,23 @@ pub struct FailureDto {
     /// How long to wait before trying again, when the server knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_seconds: Option<u64>,
+    /// The fields of the request that were refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<FieldErrorDto>,
+}
+
+/// One field of a request that was refused, and why.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldErrorDto {
+    /// Where it is in the request, with dots and indexes: `select.fields.price`, `reads[2].url`.
+    pub field: String,
+    pub reason: InvalidReason,
+    /// The option it does not go with, when `reason` is `conflict`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicts_with: Option<String>,
+    /// One sentence for a person.
+    pub message: String,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -141,6 +158,10 @@ pub struct TraceStepDto {
     /// The way tried, named like `via`.
     pub step: String,
     pub outcome: StepOutcomeDto,
+    /// Why this way did not give the answer. Absent when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<StepReasonDto>,
+    /// One sentence for a person.
     pub detail: String,
     pub elapsed_ms: u64,
     pub cost: u64,
@@ -157,6 +178,29 @@ pub enum StepOutcomeDto {
     Failed,
     /// Not tried: it costs more than the budget of the read.
     Skipped,
+}
+
+/// What was missing when a step was `insufficient`, or the code of the failure when it `failed` or was `skipped`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StepReasonDto {
+    Shortfall(ShortfallDto),
+    Failure(FailureCodeDto),
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortfallDto {
+    /// `scope` or a field that is not optional matched nothing, and the page runs scripts.
+    MissingSelection,
+    /// The page has no text yet: its scripts still have to write it.
+    MissingText,
+    /// The page has no title.
+    MissingTitle,
+    /// This way only describes the page, and more was asked for.
+    MissingParts,
 }
 
 /// One key per part asked for in `select`; parts not asked for are absent.
@@ -425,6 +469,7 @@ impl ReadDto {
                     detail: failure.detail().to_owned(),
                     retry: record.retry().unwrap_or(RetryAdvice::Never),
                     retry_after_seconds: None,
+                    errors: Vec::new(),
                 }),
                 None,
             ),
@@ -515,6 +560,7 @@ impl FailureDto {
             detail: error.to_string(),
             retry: error.retry(),
             retry_after_seconds: error.retry_after().map(|wait| wait.as_secs().max(1)),
+            errors: FieldErrorDto::of(error).into_iter().collect(),
         }
     }
 
@@ -524,6 +570,41 @@ impl FailureDto {
             detail: detail.into(),
             retry,
             retry_after_seconds: None,
+            errors: Vec::new(),
+        }
+    }
+}
+
+impl FieldErrorDto {
+    fn of(error: &DomainError) -> Option<Self> {
+        let DomainError::Validation {
+            field,
+            message,
+            reason,
+            conflicts_with,
+        } = error
+        else {
+            return None;
+        };
+        Some(Self {
+            field: field.clone(),
+            reason: *reason,
+            conflicts_with: conflicts_with.clone(),
+            message: message.clone(),
+        })
+    }
+}
+
+impl From<StepReason> for StepReasonDto {
+    fn from(reason: StepReason) -> Self {
+        match reason {
+            StepReason::Shortfall(shortfall) => Self::Shortfall(match shortfall {
+                Shortfall::Selection => ShortfallDto::MissingSelection,
+                Shortfall::Text => ShortfallDto::MissingText,
+                Shortfall::Title => ShortfallDto::MissingTitle,
+                Shortfall::Parts => ShortfallDto::MissingParts,
+            }),
+            StepReason::Failure(code) => Self::Failure(code.into()),
         }
     }
 }
@@ -571,6 +652,7 @@ impl From<&TraceStep> for TraceStepDto {
                 TraceOutcome::Failed => StepOutcomeDto::Failed,
                 TraceOutcome::Skipped => StepOutcomeDto::Skipped,
             },
+            reason: step.reason.map(StepReasonDto::from),
             detail: step.detail.clone(),
             elapsed_ms: step.elapsed_ms,
             cost: step.cost.units(),

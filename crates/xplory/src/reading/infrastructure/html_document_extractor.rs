@@ -22,6 +22,9 @@ use crate::reading::domain::{
 
 use super::field_extraction::{FieldExtraction, FieldScope, check_path};
 
+const MIN_MAIN_TEXT: usize = 20;
+const CONTENT_WITHOUT_TEXT: &str =
+    "img, picture, video, audio, object, embed, iframe, input, select, textarea";
 const SKIPPED_ELEMENTS: [&str; 8] = [
     "script", "style", "noscript", "template", "svg", "head", "iframe", "canvas",
 ];
@@ -431,8 +434,36 @@ fn signals(html: &Html) -> PageSignals {
                 element.child_elements().next().is_none()
                     && element.text().all(|text| text.trim().is_empty())
             }),
+        has_empty_main: has_empty_main(html),
         is_plain_text: false,
     }
+}
+
+fn has_empty_main(html: &Html) -> bool {
+    let main: Vec<ElementRef<'_>> = html.select(&fixed_selector("main, [role=main]")).collect();
+    let is_marked = !main.is_empty();
+    if !is_marked
+        && html
+            .select(&fixed_selector("body header, body nav, body footer"))
+            .next()
+            .is_none()
+    {
+        return false;
+    }
+    let (regions, around): (_, &[&str]) = match is_marked {
+        true => (main, &["nav", "aside"]),
+        false => (
+            html.select(&fixed_selector("body")).collect(),
+            &["header", "nav", "aside", "footer"],
+        ),
+    };
+    regions.iter().all(|region| {
+        region
+            .select(&fixed_selector(CONTENT_WITHOUT_TEXT))
+            .next()
+            .is_none()
+            && visible_text_outside(*region, around).chars().count() < MIN_MAIN_TEXT
+    })
 }
 
 fn head_values(html: &Html) -> HeadValues {
@@ -801,14 +832,17 @@ pub(super) fn markdown(content: &str) -> String {
 }
 
 pub(super) fn visible_text(root: ElementRef<'_>) -> String {
+    visible_text_outside(root, &[])
+}
+
+fn visible_text_outside(root: ElementRef<'_>, left_out: &[&str]) -> String {
+    let is_skipped = |name: &str| SKIPPED_ELEMENTS.contains(&name) || left_out.contains(&name);
     let mut raw = String::new();
     let mut skipped_depth = 0_usize;
     for edge in root.traverse() {
         match edge {
             Edge::Open(node) => match node.value() {
-                Node::Element(element) if SKIPPED_ELEMENTS.contains(&element.name()) => {
-                    skipped_depth += 1
-                }
+                Node::Element(element) if is_skipped(element.name()) => skipped_depth += 1,
                 Node::Element(element)
                     if skipped_depth == 0 && BLOCK_ELEMENTS.contains(&element.name()) =>
                 {
@@ -818,7 +852,7 @@ pub(super) fn visible_text(root: ElementRef<'_>) -> String {
                 _ => {}
             },
             Edge::Close(node) => match node.value() {
-                Node::Element(element) if SKIPPED_ELEMENTS.contains(&element.name()) => {
+                Node::Element(element) if is_skipped(element.name()) => {
                     skipped_depth = skipped_depth.saturating_sub(1);
                 }
                 Node::Element(element)
@@ -1668,6 +1702,45 @@ mod tests {
         assert!(!full.asks_for_scripting);
         assert!(!full.has_empty_container);
         assert!(full.text_length > 100);
+    }
+
+    #[tokio::test]
+    async fn an_empty_main_part_is_noticed_behind_a_long_menu() {
+        let menu = "<li><a href=/a>A category of the shop</a></li>".repeat(40);
+        let page = |body: &str| {
+            format!(
+                "<html><body><header><nav><ul>{menu}</ul></nav></header>{body}<script src=a.js></script></body></html>"
+            )
+        };
+        for (body, is_empty) in [
+            ("<main></main>", true),
+            ("<main><div class=spinner>Loading…</div></main>", true),
+            (
+                "<div role=main><nav>Home / Shop / Sale / Shoes</nav></div>",
+                true,
+            ),
+            ("<div id=listing></div>", true),
+            ("<main><p>No products match your search.</p></main>", false),
+            ("<main><img src=/map.png></main>", false),
+            (
+                "<div id=listing><p>Forty products in this list.</p></div>",
+                false,
+            ),
+        ] {
+            let signals = extract(&page(body), &[Part::Text], PageScope::default(), None)
+                .await
+                .signals;
+            assert!(signals.text_length > 200, "{body}");
+            assert_eq!(signals.has_empty_main, is_empty, "{body}");
+        }
+        let bare = extract(
+            "<html><body><p>Hi</p><script></script></body></html>",
+            &[Part::Text],
+            PageScope::default(),
+            None,
+        )
+        .await;
+        assert!(!bare.signals.has_empty_main);
     }
 
     #[tokio::test]

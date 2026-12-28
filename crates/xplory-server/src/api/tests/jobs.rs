@@ -58,22 +58,22 @@ async fn a_crawl_stops_where_it_is_told_and_keeps_going_past_a_page_that_fails()
     let key = server.key(&["read"], 60, 0).await;
     let start = format!("{}/docs/", server.site);
     let crawl = async |follow: Value, limits: Value| {
-        let body = json!({ "url": start, "follow": follow, "read": { "select": { "links": true } }, "limits": limits });
-        server.post("/v1/crawl", &key, body).await.1
+        let body = json!({ "reads": [{ "url": start, "select": { "links": true } }], "follow": follow, "limits": limits });
+        server.post("/v1/batch", &key, body).await.1
     };
     let shallow = crawl(json!({ "max_depth": 0 }), json!({})).await;
-    assert_eq!(shallow["pages"].as_array().unwrap().len(), 1);
-    assert_eq!(shallow["stopped"], "finished");
+    assert_eq!(shallow["reads"].as_array().unwrap().len(), 1);
+    assert_eq!(shallow["follow"]["stopped"], "finished");
     let excluded = crawl(
         json!({ "exclude_paths": ["/docs/install", "/nova"] }),
         json!({}),
     )
     .await;
-    assert_eq!(excluded["pages"].as_array().unwrap().len(), 2, "{excluded}");
-    let broke = crawl(json!({}), json!({ "max_cost": 1 })).await;
-    assert!(["max_cost", "finished"].contains(&broke["stopped"].as_str().unwrap()));
-    let whole = crawl(json!({}), json!({})).await;
-    let failed: Vec<&Value> = whole["pages"]
+    assert_eq!(excluded["reads"].as_array().unwrap().len(), 2, "{excluded}");
+    let broke = crawl(json!(true), json!({ "max_cost": 1 })).await;
+    assert!(["max_cost", "finished"].contains(&broke["follow"]["stopped"].as_str().unwrap()));
+    let whole = crawl(json!(true), json!({})).await;
+    let failed: Vec<&Value> = whole["reads"]
         .as_array()
         .unwrap()
         .iter()
@@ -142,7 +142,9 @@ async fn a_watch_follows_one_thing_whatever_it_is() {
         paths.push(format!("/v1/watches/{}", watch["id"].as_str().unwrap()));
     }
     for path in &paths {
-        let (_, checked) = server.post(&format!("{path}/check"), &key, json!({})).await;
+        let (_, checked) = server
+            .post(&format!("{path}/checks"), &key, json!({}))
+            .await;
         assert_eq!(checked["failures"], 0, "{checked}");
         let (_, checks) = server.get(&format!("{path}/checks"), &key).await;
         assert_eq!(checks["items"][0]["result"], "same", "{checks}");
@@ -171,7 +173,11 @@ async fn a_watch_follows_one_thing_whatever_it_is() {
     assert!(ran.get("url").is_none() && ran.get("read").is_none());
     paths.push(format!("/v1/watches/{}", ran["id"].as_str().unwrap()));
     let (_, checked) = server
-        .post(&format!("{}/check", paths.last().unwrap()), &key, json!({}))
+        .post(
+            &format!("{}/checks", paths.last().unwrap()),
+            &key,
+            json!({}),
+        )
         .await;
     assert_eq!(checked["failures"], 0, "{checked}");
     let (_, listed) = server.get("/v1/watches", &key).await;
@@ -212,7 +218,9 @@ async fn a_watch_never_answers_the_secrets_it_reads_with() {
         let (_, answered) = server.get(path, &key).await;
         assert!(!answered.to_string().contains("secret-"), "{answered}");
     }
-    let (_, checked) = server.post(&format!("{path}/check"), &key, json!({})).await;
+    let (_, checked) = server
+        .post(&format!("{path}/checks"), &key, json!({}))
+        .await;
     assert_eq!(checked["failures"], 0, "{checked}");
 }
 
@@ -223,17 +231,16 @@ async fn a_crawl_that_asks_only_for_http_facts_or_files_still_follows_links() {
     for part in ["http", "file"] {
         let (status, crawl) = server
             .post(
-                "/v1/crawl",
+                "/v1/batch",
                 &key,
                 json!({
-                    "url": format!("{}/docs/", server.site),
-                    "read": { "select": { part: true } },
+                    "reads": [{ "url": format!("{}/docs/", server.site), "select": { part: true } }],
                     "follow": { "include_paths": ["/docs/*"] }
                 }),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{crawl}");
-        let pages = crawl["pages"].as_array().unwrap();
+        let pages = crawl["reads"].as_array().unwrap();
         assert_eq!(pages.len(), 4, "{part} {crawl}");
         assert!(pages[0]["content"][part].is_object());
     }

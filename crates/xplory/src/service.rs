@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use crate::access::infrastructure::{
     Sha256TokenHasher,
 };
 use crate::browsing::application::{
-    BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings,
+    BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings, MAX_STEPS,
 };
 use crate::browsing::contract::{BrowserTrafficDto, BrowsingFacade};
 use crate::browsing::domain::{BrowserEngine, ProfileStore};
@@ -47,9 +47,11 @@ use crate::scripting::infrastructure::{
     MemoryProgramRepository, Sha256SourceVersioner,
 };
 use crate::search::application::SearchWeb;
-use crate::search::domain::WebSearcher;
+use crate::search::domain::{MAX_RESULTS, WebSearcher};
 use crate::search::infrastructure::{DisabledWebSearcher, SearxngWebSearcher};
-use crate::watching::application::{WatchingApplication, WatchingApplicationDeps};
+use crate::watching::application::{
+    MAX_WATCHES_PER_KEY, WatchingApplication, WatchingApplicationDeps,
+};
 use crate::watching::domain::{ChangeNotifier, WatchRepository};
 use crate::watching::infrastructure::{
     LocalWatchOwnerDirectory, LocalWatchedSourceReader, MemoryWatchRepository, NtfyChangeNotifier,
@@ -114,6 +116,7 @@ pub struct Xplory {
     proxy: Option<PolicyForwardProxy>,
     _named_proxies: Vec<PolicyForwardProxy>,
     proxies: Vec<String>,
+    limits: BTreeMap<&'static str, BTreeMap<&'static str, u64>>,
 }
 
 struct Stores {
@@ -177,8 +180,10 @@ impl Xplory {
 
         let policy = Arc::new(settings.policy);
         let resolver: Arc<dyn HostResolver> = Arc::new(TokioHostResolver);
+        let most_sessions = settings.browsing.max_sessions_per_key;
         let max_dns_answers = settings.fetch.max_dns_answers;
         let sites = SiteRules::new(settings.sites);
+        let max_bytes = settings.fetch.max_bytes;
         let mut fetch = settings.fetch;
         fetch.sites = sites.clone();
         let admission = Arc::new(AdmitDestination::new(
@@ -310,6 +315,8 @@ impl Xplory {
             search_limit,
         ));
 
+        let scripting_settings = settings.scripting.unwrap_or_default();
+        let longest_run = scripting_settings.max_timeout;
         let (translator, runtime) = script_engine(settings.scripting.is_some());
         let can_run = settings.scripting.is_some() && cfg!(feature = "scripting");
         let scripting = Arc::new(ScriptingApplication::new(ScriptingApplicationDeps {
@@ -325,8 +332,26 @@ impl Xplory {
             budget: access.budget.clone(),
             ids: Arc::clone(&ids),
             clock: Arc::clone(&clock),
-            settings: settings.scripting.unwrap_or_default(),
+            settings: scripting_settings,
         }));
+
+        let mut of_a_read = reading.describe_limits.of_a_read();
+        of_a_read.push(("limits.max_bytes", max_bytes));
+        let of_a_run = u64::try_from(longest_run.as_millis()).unwrap_or(u64::MAX);
+        let limits = [
+            ("batch", reading.describe_limits.of_a_batch()),
+            ("read", of_a_read),
+            ("run", vec![("timeout_ms", of_a_run)]),
+            ("search", vec![("limit", MAX_RESULTS as u64)]),
+            (
+                "session",
+                vec![("open", most_sessions as u64), ("steps", MAX_STEPS as u64)],
+            ),
+            ("watch", vec![("open", MAX_WATCHES_PER_KEY as u64)]),
+        ]
+        .into_iter()
+        .map(|(request, limits)| (request, limits.into_iter().collect()))
+        .collect();
 
         let watching = WatchingApplication::new(WatchingApplicationDeps {
             watches: stores.watches,
@@ -355,6 +380,7 @@ impl Xplory {
             proxy,
             _named_proxies: named_proxies,
             proxies: proxy_names,
+            limits,
         })
     }
 
@@ -392,6 +418,10 @@ impl Xplory {
 
     pub fn proxies(&self) -> &[String] {
         &self.proxies
+    }
+
+    pub fn limits(&self) -> &BTreeMap<&'static str, BTreeMap<&'static str, u64>> {
+        &self.limits
     }
 
     pub async fn check_watches(&self) -> Result<usize> {

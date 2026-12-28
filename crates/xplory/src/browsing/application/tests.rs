@@ -670,7 +670,7 @@ async fn profiles_are_imported_from_a_cookie_list_or_a_storage_state() {
     };
     let list =
         r#"[{"name":"a","value":"1","domain":".shop.example","httpOnly":true,"sameSite":"Lax"}]"#;
-    let state = r#"{"cookies":[{"name":"a","value":"1","domain":"x.example","path":"/p","expires":1900000000,"secure":true},{"name":"b","value":"2","domain":"x.example"}],"origins":[]}"#;
+    let state = r#"{"cookies":[{"name":"a","value":"1","domain":"x.example","path":"/p","expires":1900000000.5,"secure":true},{"name":"b","value":"2","domain":"x.example","expires":-1}],"origins":[]}"#;
     assert_eq!(import("one", list).await.unwrap(), 1);
     assert_eq!(import("two", state).await.unwrap(), 2);
     assert_eq!(
@@ -688,6 +688,16 @@ async fn profiles_are_imported_from_a_cookie_list_or_a_storage_state() {
         .await
         .unwrap()
         .unwrap();
+    let expiries = |cookies: Vec<BrowserCookie>| -> Vec<Option<i64>> {
+        cookies.into_iter().map(|cookie| cookie.expires).collect()
+    };
+    let session = fixture
+        .profiles
+        .load(&ProfileName::new("two").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(expiries(session), [Some(1_900_000_000), None]);
     assert!(stored[0].http_only);
     assert_eq!(stored[0].path, "/");
     for (name, json) in [

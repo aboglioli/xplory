@@ -32,7 +32,7 @@ write it anywhere. A key is made on the server with
 Every call has the same form: the path, the key as a bearer token and a JSON body.
 
 ```bash
-curl -sS --max-time 180 "$XPLORY_URL/v1/read" \
+curl -sS --max-time 180 "$XPLORY_URL/v1/reads" \
   -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' \
   -d '{"url": "https://example.com/", "select": {"markdown": true}}' |
   jq 'if has("ok") then {ok, via, failure, markdown: .content.markdown} else . end'
@@ -44,7 +44,7 @@ curl -sS --max-time 180 "$XPLORY_URL/v1/read" \
 - Always write the key as `$XPLORY_KEY`, never its value. Do not use `curl -v`, which prints it.
 - For a body with quotes or several lines use `-d @- <<'JSON'`, as in the script example below.
 - One call can do the work of many: `/v1/batch` for several addresses, `/v1/run` for a job with steps.
-- Send `Idempotency-Key: <any unique text>` on `/v1/batch`, `/v1/crawl` and `/v1/run` when you may repeat the call:
+- Send `Idempotency-Key: <any unique text>` on `/v1/batch` and `/v1/run` when you may repeat the call:
   the repeat gets the first answer and costs nothing.
 
 | Answer | Do |
@@ -53,22 +53,23 @@ curl -sS --max-time 180 "$XPLORY_URL/v1/read" \
 | `200` with `ok: false` | the page or script failed: follow `failure.retry` |
 | `401` | `XPLORY_KEY` is wrong, expired or revoked: ask the person to set a valid one |
 | `403` | the key lacks a capability: tell the person which one `detail` names |
-| `422` | the request is wrong: `errors` names each field |
+| `422` | the request is wrong: `errors` names each `field`, with a `reason` (`missing`, `unknown`, `invalid`, `repeated`, `conflict`) and, for a conflict, the option it `conflicts_with` |
 | `429` | over the rate or the daily budget: wait for `Retry-After` |
 | no connection | the server at `XPLORY_URL` is not running or not reachable: tell the person |
 
 Do not fall back to fetching pages yourself when xplory cannot be reached.
 
-`GET /v1/capabilities` says what this server and your key can do (`search`, `render`, `run`). The complete contract is
+`GET /v1/capabilities` says what this server and your key can do (`search`, `render`, `run`, `profiles`) and, in `limits`, the most each option
+takes. The complete contract is
 at `GET /openapi.json`, which needs no key.
 
 ## Pick the smallest tool
 
 | You want | Use |
 |---|---|
-| The content of a page you already have the address of | `POST /v1/read` |
+| The content of a page you already have the address of | `POST /v1/reads` |
 | The same for several addresses at once (up to 20) | `POST /v1/batch` with `{"defaults": { ... }, "reads": [{"url": ...}, ...]}` |
-| Every page of a site or a section of it | `POST /v1/crawl` |
+| Every page of a site or a section of it | `POST /v1/batch` with one read and `follow` |
 | Addresses for a question | `POST /v1/search` |
 | Many pages, pagination, clicks, or a result combined from several pages | `POST /v1/run` |
 | To be told when a page changes or a price drops | `POST /v1/watches`, never a loop of your own |
@@ -77,7 +78,7 @@ at `GET /openapi.json`, which needs no key.
 ## Read a page
 
 ```bash
-curl -s "$XPLORY_URL/v1/read" -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' \
+curl -s "$XPLORY_URL/v1/reads" -H "Authorization: Bearer $XPLORY_KEY" -H 'content-type: application/json' \
   -d '{"url": "https://example.com/product", "select": {"metadata": true, "markdown": true}}'
 ```
 
@@ -237,6 +238,8 @@ The answer is always HTTP 200 when the request was valid. Look at `ok`:
   `retry_after_seconds` when given), `with_browser` (repeat with `"page": {"render": true}`) or `with_changes` (the
   request must change). `robots_disallowed` appears only on a server set to respect `robots.txt`;
   `"request": {"ignore_robots": true}` skips it when your key allows that.
+- Each step of `trace` that did not answer has a `reason`: `missing_text`, `missing_title`, `missing_selection` or `missing_parts` when the page
+  came without them and the next way was tried, or a failure code.
 - `http.headers` is a list of `{name, value}`.
 - Every answer ends with `usage`: `cost` of this request, `remaining_cost_today`, `remaining_requests`.
 - Lists (`/v1/reads`, `/v1/programs`, `/v1/sessions`) answer `{items, next_cursor}`.
@@ -252,18 +255,18 @@ with the page send `"page": {"include_frames": true}`; read a frame of another s
 ## Read a site
 
 ```json
-{"url": "https://example.com/docs/",
+{"reads": [{"url": "https://example.com/docs/", "select": {"markdown": {"main_content": true}}}],
  "follow": {"max_pages": 30, "max_depth": 2, "include_paths": ["/docs/*"], "exclude_paths": ["/*/print/*"]},
- "read": {"select": {"markdown": {"main_content": true}}},
  "limits": {"max_cost": 50, "max_seconds": 120}}
 ```
 
-`POST /v1/crawl` answers `pages`, each with its `depth`, the page it was `found_on` and the shape of a read.
+`follow` in a `POST /v1/batch` with exactly one read also reads the pages it links to, each asked for the same. `reads` has one answer per page, with
+its `depth` and the page it was `found_on`. `"follow": true` reads up to 20 pages, two links away.
 For a list split in pages, `"follow": {"next": "a[rel=next]", "max_pages": 10}` follows only that link; `max_depth` does not go
 with it.
 
-`read.scope` and `read.select` never hide the links to follow. `stopped` says why it ended (`finished`, `max_pages`, `max_cost`, `max_seconds`) and `unread_links` how many
-links were left. To map a site first, ask only for `"select": {"links": true}`. Always give `include_paths` when you know them.
+`scope` and `select` never hide the links to follow. `follow` in the answer has `stopped`, why it ended (`finished`, `max_pages`, `max_cost`,
+`max_seconds`), and `unread_links`, how many links were left. To map a site first, ask only for `"select": {"links": true}`. Always give `include_paths` when you know them.
 
 ## Watch a page
 
@@ -283,7 +286,7 @@ links were left. To map a site first, ask only for `"select": {"links": true}`. 
   that found no number to compare is refused.
 - To watch what a stored program returns, send `"run": {"program": "name", "input": ...}` instead of `url` and `read`.
 - The values of headers, cookies and typed texts come back as `redacted`, and the input of a program not at all.
-- `PUT /v1/watches/{id}/state` with `{"state": "paused"}` or `active`, `POST /v1/watches/{id}/check` to check now,
+- `PATCH /v1/watches/{id}` with `{"state": "paused"}` or `active`, `POST /v1/watches/{id}/checks` to check now,
   `DELETE /v1/watches/{id}` when it is no longer needed.
 
 ## Search
@@ -312,7 +315,7 @@ JSON
   nothing is type-checked. No imports, no timers, no network, no files.
 - **API:** `xplory.read(url, options)`, `xplory.search(query, options)`, `xplory.browser.open()` for a page with
   `goto`, `click`, `fill`, `press`, `waitFor`, `evaluate`, `content`, `text`, `screenshot`, `close`,
-  `xplory.sleep(ms)` and `console.log`. `GET /v1/run/api` returns the full declarations.
+  `xplory.sleep(ms)` and `console.log`. `GET /v1/run` returns the full declarations.
 - **`page.evaluate(fn, argument)`** runs `fn` inside the page. It cannot see the script's variables; pass what
   it needs as the argument.
 - **Output:** the returned value as JSON under `value`, with `logs`. Return the fields you will use, never
@@ -348,7 +351,7 @@ One call does any number of `steps`, in order, and then takes what `scope` and `
 The whole request is checked before the first step, and two calls at the same time never mix their steps. When a step fails, `errors` names it (`steps[1]`), the rest is not
 tried and the ones before it stay done. A selector in an action is CSS, `text=Visible text` or
 `role=button[name="Text"]`. In a script the page also has `content`, `text`, `screenshot`, `$eval`, `$$eval`,
-`textContent`, `getAttribute`, `count`, `isVisible` and `title` (CSS only); `GET /v1/run/api` has the full
+`textContent`, `getAttribute`, `count`, `isVisible` and `title` (CSS only); `GET /v1/run` has the full
 list. Close the session when done; idle ones are closed
 for you. A session opened with `{"profile": "name"}` starts with that profile's stored cookies, if your key is
 allowed to use it.

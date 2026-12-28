@@ -14,7 +14,7 @@ use super::select_options::{
     TextOptions,
 };
 
-const MAX_ADDRESS_TEXTS: usize = 10;
+pub(super) const MAX_ADDRESS_TEXTS: usize = 10;
 const MAX_ADDRESS_TEXT_CHARS: usize = 200;
 const NETWORK_FIELDS: &str = "select.network.body.fields";
 

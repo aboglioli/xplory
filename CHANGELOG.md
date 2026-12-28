@@ -6,7 +6,7 @@ The first version. Nothing has been released yet.
 
 ### Reading
 
-- `POST /v1/read` reads one page the cheapest way that can answer: the site's own description (oEmbed), the start of
+- `POST /v1/reads` reads one page the cheapest way that can answer: the site's own description (oEmbed), the start of
   the page, one plain request or a browser. `page.render` forces or forbids the browser.
 - `select` names the parts to return, and `content` has the same keys: metadata with its sources, text, Markdown, HTML, links, data, assets,
   HTTP facts, named fields, matching passages, screenshot, network, accessibility tree and the file as the site sent it. Each part has its own
@@ -17,8 +17,12 @@ The first version. Nothing has been released yet.
 - `select.matches` answers one query or several named ones. `select.network` keeps the bodies of the addresses named, whole or as JSONPath values.
 - `scope` bounds the area of the page. `notes` tells what was cut, not found or could not be done. Options that contradict each other or have no
   effect are refused by name.
-- `POST /v1/batch` reads up to 20 pages with shared defaults. `POST /v1/crawl` follows links, or a "next" link, within
-  the pages, depth, paths, cost and time given.
+- `POST /v1/batch` reads up to 20 pages with shared defaults. With `follow` it reads one page and the pages it links to, or a list page by
+  page, within the pages, depth, paths, cost and time given.
+- A page with scripts whose main area is empty is read with a browser, however long its menus are.
+- Refusals and trace steps carry a stable `reason`, and a conflict names the other option in `conflicts_with`. A key written twice in one JSON
+  object is refused.
+- `GET /v1/capabilities` publishes the most each option takes and the profiles the key may use.
 - PDF documents as text, and RSS, Atom, RDF and JSON feeds as pages.
 - A cache, a history of every read and stored content. A stored answer is reused only where the site and the permissions of
   the key allow it.
@@ -39,7 +43,8 @@ The first version. Nothing has been released yet.
 - A destination policy for every request, plain or from the browser: public addresses only unless allowed.
 - Headers and cookies of a caller stay on the origin that was asked for, through redirects, pages and crawls.
 - Keys with capabilities, rate and concurrency limits and a hard daily budget; `usage` on every JSON answer.
-- `Idempotency-Key` on batches, crawls and runs.
+- `Idempotency-Key` on batches and runs.
+- Keys and profiles are managed only with the `xplory` command; `xplory profile import NAME -` reads the standard input.
 - Rules per site and named proxies.
 - An OpenAPI 3.1 description, Problem Details, Prometheus metrics, and traces and metrics over OTLP.
 - A web interface, operator commands, container files, Podman Quadlets and an agent skill.

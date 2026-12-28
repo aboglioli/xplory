@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::kernel::{DomainError, Result};
 
 const MAX_QUERY_CHARS: usize = 500;
-const MAX_QUERIES: usize = 10;
+pub const MAX_QUERIES: usize = 10;
 const MAX_NAME_CHARS: usize = 64;
 const SHORTEST_TELLING_WORD: usize = 3;
 

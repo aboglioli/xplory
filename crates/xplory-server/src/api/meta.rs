@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use axum::extract::State;
@@ -12,11 +12,11 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 use xplory::access::contract::{Caller, Capability};
 use xplory::kernel::DomainError;
-use xplory::reading::application::ReadWayDto;
+use xplory::reading::application::{AttachmentKind, ReadWayDto};
 
 use super::admission::UsageDto;
-use super::problem::{FieldError, ProblemBody};
-use super::{ApiState, Problem, admin, crawl, reads, scripts, search, sessions, watches};
+use super::problem::ProblemBody;
+use super::{ApiState, Problem, reads, scripts, search, sessions, watches};
 
 const CHOICES_THAT_REFUSE_OTHER_FIELDS: [&str; 3] = ["PageAction", "PageStep", "WatchCondition"];
 const PROBLEM: &str = "#/components/schemas/ProblemBody";
@@ -51,6 +51,11 @@ pub(crate) struct CapabilitiesDto {
     notify: Vec<String>,
     /// Proxies a read may name in `request.proxy`.
     proxies: Vec<String>,
+    /// Profiles your key may name in `page.profile`.
+    profiles: Vec<String>,
+    /// The most each option takes, by request and by the name of the option: `limits.batch.reads` is how many reads a batch
+    /// holds. An option that is not here is described in `/openapi.json`.
+    limits: BTreeMap<&'static str, BTreeMap<&'static str, u64>>,
 }
 
 #[derive(OpenApi)]
@@ -62,11 +67,9 @@ pub(crate) struct CapabilitiesDto {
     paths(
         reads::read_page,
         reads::read_pages,
-        crawl::crawl_site,
         reads::list_reads,
         reads::get_read,
-        reads::get_screenshot,
-        reads::get_file,
+        reads::get_attachment,
         search::search_web,
         scripts::run_script,
         scripts::script_api,
@@ -82,20 +85,14 @@ pub(crate) struct CapabilitiesDto {
         watches::list_watches,
         watches::get_watch,
         watches::remove_watch,
-        watches::set_watch_state,
+        watches::change_watch,
         watches::check_watch,
         watches::list_checks,
-        admin::list_keys,
-        admin::issue_key,
-        admin::revoke_key,
-        admin::list_profiles,
-        admin::import_profile,
-        admin::remove_profile,
         capabilities,
     ),
     components(schemas(
+        AttachmentKind,
         ProblemBody,
-        FieldError,
         UsageDto
     )),
     modifiers(&KeySecurity)
@@ -139,6 +136,8 @@ pub(crate) async fn capabilities(
         ways: state.xplory.reading.describe_ways.execute(),
         notify: state.xplory.watching.notices.destinations(),
         proxies: state.xplory.proxies().to_vec(),
+        profiles: caller.profiles().map(str::to_owned).collect(),
+        limits: state.xplory.limits().clone(),
     })
 }
 
