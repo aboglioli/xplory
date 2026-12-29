@@ -64,7 +64,7 @@ async fn a_read_that_cannot_work_is_refused_naming_exactly_what_was_sent() {
         ),
         (
             json!({ "select": { "links": { "limit": 5 } } }),
-            "select.links",
+            "select.links.limit",
         ),
         (json!({ "select": { "fields": true } }), "select.fields"),
         (json!({ "select": { "matches": true } }), "select.matches"),

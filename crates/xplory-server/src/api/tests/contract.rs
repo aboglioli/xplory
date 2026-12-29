@@ -308,6 +308,48 @@ fn examples(document: &str) -> Vec<(String, String)> {
     found
 }
 
+#[tokio::test]
+async fn contradictory_reads_and_malformed_fields_are_refused_by_the_server_and_its_schema() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "render"], 100, 0).await;
+    let schema =
+        &operation(&Method::POST, "/v1/reads").unwrap()["requestBody"]["content"][JSON]["schema"];
+    for mut body in [
+        json!({"page":{"render":false},"select":{"screenshot":true}}),
+        json!({"page":{"render":false,"actions":[{"do":"reload"}]}}),
+        json!({"page":{"render":true},"select":{"file":true}}),
+        json!({"select":{"file":true,"network":true}}),
+        json!({"select":{"network":{"url_contains":[" "]}}}),
+        json!({"select":{"network":{"filters":{}}}}),
+        json!({"select":{"network":{"filters":{"x":true},"url_contains":["/"]}}}),
+        json!({"select":{"network":{"filters":{"x":{"body":true}}}}}),
+        json!({"select":{"links":{}}}),
+        json!({"select":{"fields":{"a":[["b"]]}}}),
+        json!({"select":{"fields":{"a":[{"fields":{"b":"span"}}]}}}),
+        json!({"select":{"fields":{"a":{"selector":"nav","as":"links","max_chars":5}}}}),
+        json!({"select":{"fields":{"a":" "}}}),
+        json!({"select":{"fields":{"a":{"selector":"b","as":"number","max_chars":3}}}}),
+        json!({"select":{"fields":{"a":{"selector":"b","max_chars":0}}}}),
+        json!({"select":{"fields":{"a":{"selector":"$.name","max_chars":2}}}}),
+    ] {
+        body["url"] = json!(format!("{}/app", server.site));
+        assert!(
+            !violations_as_served(schema, &body).is_empty(),
+            "schema allowed {body}"
+        );
+        let response = server
+            .call(Method::POST, "/v1/reads", Some(&key), Some(body.clone()))
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+        let problem: Value = response.json().await.unwrap();
+        assert!(problem["errors"][0]["field"].is_string(), "{problem}");
+    }
+}
+
 #[test]
 fn a_body_the_service_refuses_by_its_shape_is_refused_by_its_schema_too() {
     let url = "https://example.com/";
@@ -320,6 +362,15 @@ fn a_body_the_service_refuses_by_its_shape_is_refused_by_its_schema_too() {
         read(json!({ "text": true, "links": true, "metadata": true })),
         read(json!({ "text": { "max_chars": 5 }, "html": { "offset": 5 } })),
         read(json!({ "matches": { "query": "a" } })),
+        read(
+            json!({"fields":{"menu":{"fields":{"items":{"selector":"nav","as":"links"},"images":{"selector":"main","as":"assets"}}}}}),
+        ),
+        read(
+            json!({"network":{"filters":{"all":true,"items":{"url_contains":["/api"],"body":true}}}}),
+        ),
+        read(
+            json!({"fields":{"a":{"selector":"p","max_chars":3}},"text":{"include":"p"},"links":{"exclude":"nav"}}),
+        ),
         read(json!({ "matches": { "query": { "a": "a" }, "limit": 5 } })),
         read(json!({ "network": { "url_contains": ["/a"], "body": true } })),
         read(

@@ -238,20 +238,44 @@ async fn a_browser_that_went_away_is_reached_again_by_the_next_page() {
     let home = WebAddress::new(&format!("http://site.test:{}/", stage.origin_port)).unwrap();
     let wanted = options(&home, Vec::new(), false);
     let first = engine.open(&wanted).await.unwrap();
-    relays.lock().unwrap().abort_all();
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    let interrupt = async {
+        loop {
+            if first
+                .evaluate("() => window.started === true", &Value::Null)
+                .await
+                .unwrap()
+                == true
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        relays.lock().unwrap().abort_all();
+    };
+    let running = first.evaluate(
+        "() => { window.started = true; return new Promise(() => {}); }",
+        &Value::Null,
+    );
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(running, interrupt)
+    })
+    .await
+    .expect("a command in progress fails when the connection is lost");
+    assert!(result.is_err());
     assert!(
         timeout(Duration::from_secs(5), first.content())
             .await
             .expect("a page of the lost browser fails instead of waiting")
             .is_err()
     );
-    let second = timeout(Duration::from_secs(30), engine.open(&wanted))
-        .await
-        .expect("the browser is connected again")
-        .unwrap();
-    second.goto(&home).await.unwrap();
-    second.close().await.unwrap();
+    let (second, third) = timeout(Duration::from_secs(30), async {
+        tokio::try_join!(engine.open(&wanted), engine.open(&wanted))
+    })
+    .await
+    .expect("concurrent pages reconnect")
+    .unwrap();
+    tokio::try_join!(second.goto(&home), third.goto(&home)).unwrap();
+    tokio::try_join!(second.close(), third.close()).unwrap();
 }
 
 fn options(
@@ -568,7 +592,7 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
             blocked: vec![BlockedResource::Image],
             network: Some(NetworkFilter {
                 url_contains: vec!["/data.json".to_owned()],
-                should_keep_bodies: true,
+                body_url_contains: vec!["/data.json".to_owned()],
             }),
             ..options(&home, Vec::new(), false)
         })

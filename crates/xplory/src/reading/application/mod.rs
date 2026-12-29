@@ -4,10 +4,12 @@ mod content_archive;
 mod crawl_site;
 mod describe_limits;
 mod describe_ways;
+mod encoded_size;
 mod expire_reads;
 mod field_spec;
 mod get_attachment;
 mod get_read;
+mod network_selection;
 mod read_dto;
 mod read_open_page;
 mod read_page;
@@ -34,8 +36,8 @@ pub use get_attachment::{AttachmentDto, AttachmentKind, GetAttachment, GetAttach
 pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
 pub use read_dto::{
     AssetDto, AssetKindDto, DataDto, ExchangeDto, FailureCodeDto, FailureDto, FieldErrorDto,
-    FileDto, HeaderDto, HttpDto, LinkDto, LinkKindDto, MatchesDto, MetadataDto, PartDto,
-    ReadContentDto, ReadDto, ReadNoteCode, ReadNoteDto, ScreenshotDto, ShortfallDto,
+    FileDto, HeaderDto, HttpDto, LinkDto, LinkKindDto, MatchesDto, MetadataDto, NetworkDto,
+    PartDto, ReadContentDto, ReadDto, ReadNoteCode, ReadNoteDto, ScreenshotDto, ShortfallDto,
     StepOutcomeDto, StepReasonDto, TraceStepDto,
 };
 pub use read_open_page::{OpenPageDto, ReadOpenPage, ReadOpenPageCommand};
@@ -49,8 +51,8 @@ pub use read_request::{
 };
 pub use read_settings::ReadSettings;
 pub use select_options::{
-    HtmlOptions, MatchesOptions, NetworkBodyOptions, NetworkOptions, QuerySpec, ScopeOptions,
-    ScreenshotOptions, SelectOptions, TextOptions,
+    HtmlOptions, MatchesOptions, NetworkBodyOptions, NetworkOptions, NetworkRuleOptions, QuerySpec,
+    ScopeOptions, ScreenshotOptions, SelectOptions, TextOptions,
 };
 
 pub struct ReadingApplication {

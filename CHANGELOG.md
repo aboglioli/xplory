@@ -23,8 +23,11 @@ The first version. Nothing has been released yet.
   long its menus are.
 - What a site says about a page is never the answer to a read that needs a browser, and asking for it never takes the cost the page needs.
 - A sign-in or a consent page in the place of the content is told in a note, `gated`.
-- A selector that is not well formed is refused before anything is opened or done.
-- A batch starts no more reads once its answers hold 16 MiB, and a crawl then says it stopped at `max_bytes`.
+- Chromium checks action selectors before target navigation or the first step of a session request.
+- Missing optional fields no longer count as evidence against a sign-in page. Required fields showing loading placeholders can trigger rendering.
+- Each document output can narrow its scope independently. Fields support grouping, links, assets and per-value text limits.
+- Named network filters share a recording, with separate body selection and a shared 16 MiB allowance for encoded exchanges.
+- Batches and crawls cap returned content at 16 MiB by default. Completed reads that do not fit retain their id and cost; a crawl with more links stops at `max_bytes`.
 - Refusals and trace steps carry a stable `reason`, and a conflict names the other option in `conflicts_with`. A key written twice in one JSON
   object is refused.
 - `GET /v1/capabilities` publishes the most each option takes and the profiles the key may use.

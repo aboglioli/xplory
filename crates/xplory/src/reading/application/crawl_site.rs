@@ -8,7 +8,9 @@ use xplory_address::WebAddress;
 
 use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result};
-use crate::reading::domain::{CrawlFrontier, CrawlScope, CrawlTarget, PageTrail, PathPattern};
+use crate::reading::domain::{
+    ContentAllowance, CrawlFrontier, CrawlScope, CrawlTarget, PageTrail, PathPattern,
+};
 
 use super::asked::given;
 use super::read_dto::FailureDto;
@@ -127,7 +129,7 @@ impl CrawlSite {
         let mut frontier = CrawlFrontier::new(start, scope);
         let mut key = key;
         let mut cost = 0;
-        let mut bytes = 0;
+        let mut allowance = ContentAllowance::new(self.max_bytes);
         let mut stopped = FollowStop::Finished;
         let mut reads = Vec::new();
         loop {
@@ -146,7 +148,7 @@ impl CrawlSite {
                 stopped = FollowStop::MaxSeconds;
                 break;
             }
-            if bytes >= self.max_bytes {
+            if allowance.is_exhausted() {
                 stopped = FollowStop::MaxBytes;
                 break;
             }
@@ -155,7 +157,7 @@ impl CrawlSite {
                 .iter()
                 .map(|target| self.visit(&caller, &home, target, &request, next));
             for (target, outcome) in targets.iter().zip(join_all(visits).await) {
-                let (read, landed_on, links) = match outcome {
+                let (mut read, landed_on, links) = match outcome {
                     Ok(visit) => visit,
                     Err(error) if target.depth == 0 && error.is_about("follow.next") => {
                         return Err(error);
@@ -168,7 +170,7 @@ impl CrawlSite {
                     }
                 };
                 cost += read.cost;
-                bytes += read.content_bytes();
+                read.fit(&mut allowance);
                 frontier.discover(target, &landed_on, &links);
                 reads.push(BatchReadDto {
                     key: key.take(),

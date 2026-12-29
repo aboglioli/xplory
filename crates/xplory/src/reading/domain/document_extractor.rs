@@ -65,6 +65,7 @@ pub struct PageScope {
 pub struct ExtractionRequest {
     pub parts: RequestedParts,
     pub scope: PageScope,
+    pub regions: Vec<(Part, PageScope)>,
     pub article_parts: Vec<Part>,
     pub passages: Option<PassageSearch>,
     pub fields: Option<FieldRules>,

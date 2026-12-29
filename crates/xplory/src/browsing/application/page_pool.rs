@@ -147,9 +147,7 @@ impl OpenPage {
         else {
             return Ok(());
         };
-        let Ok(cookies) = page.cookies().await else {
-            return Ok(());
-        };
+        let cookies = page.cookies().await?;
         self.profiles
             .save(&lease.name, &cookies)
             .await

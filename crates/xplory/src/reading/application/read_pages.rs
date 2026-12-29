@@ -1,18 +1,21 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, to_vec};
+use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result, RetryAdvice, unreadable_input};
 
+use crate::reading::domain::ContentAllowance;
+
 use super::asked::{AskedWith, given, given_group, group};
 use super::crawl_site::{CrawlSite, CrawlStart, FollowOptions, FollowedDto};
+use super::encoded_size::encoded_size;
 use super::read_dto::{
     FailureCodeDto, FailureDto, ReadContentDto, ReadDto, ReadNoteDto, TraceStepDto,
 };
@@ -174,7 +177,7 @@ pub struct ReadPages {
 #[derive(Default)]
 struct Gathered {
     cost: AtomicU64,
-    bytes: AtomicU64,
+    is_full: AtomicBool,
 }
 
 struct BatchRead {
@@ -236,12 +239,20 @@ impl ReadPages {
             .max_seconds
             .map(|seconds| Instant::now() + Duration::from_secs(seconds));
         let gathered = Gathered::default();
+        let mut allowance = ContentAllowance::new(self.max_bytes);
         let reads: Vec<BatchReadDto> = stream::iter(reads.into_iter().enumerate())
             .map(|(index, read)| (index, batch_read(index, read, &defaults)))
             .map(|(index, read)| {
                 self.answer(&caller, index, read, limits.max_cost, deadline, &gathered)
             })
             .buffered(READS_AT_ONCE)
+            .map(|mut read| {
+                read.fit(&mut allowance);
+                gathered
+                    .is_full
+                    .store(allowance.is_exhausted(), Ordering::Relaxed);
+                read
+            })
             .collect()
             .await;
         Ok(ReadBatchDto {
@@ -266,7 +277,7 @@ impl ReadPages {
             Err(error) => return BatchReadDto::unread(key, url, FailureDto::of(&error)),
         };
         let spent = gathered.cost.load(Ordering::Relaxed);
-        let is_too_large = gathered.bytes.load(Ordering::Relaxed) >= self.max_bytes;
+        let is_too_large = gathered.is_full.load(Ordering::Relaxed);
         let missed = if budget.is_some_and(|budget| spent >= budget) {
             Some((FailureCodeDto::BudgetExceeded, "reached its max_cost"))
         } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -286,11 +297,7 @@ impl ReadPages {
         match self.read_page.execute(command).await {
             Ok(answer) => {
                 gathered.cost.fetch_add(answer.cost, Ordering::Relaxed);
-                let read = BatchReadDto::read(key, answer);
-                gathered
-                    .bytes
-                    .fetch_add(read.content_bytes(), Ordering::Relaxed);
-                read
+                BatchReadDto::read(key, answer)
             }
             Err(error) => {
                 let error = error.within(&format!("reads[{index}]"));
@@ -314,11 +321,14 @@ impl ReadDefaults {
 }
 
 impl BatchReadDto {
-    pub(super) fn content_bytes(&self) -> u64 {
-        self.content
-            .as_ref()
-            .and_then(|content| to_vec(content).ok())
-            .map_or(0, |written| written.len() as u64)
+    pub(super) fn fit(&mut self, allowance: &mut ContentAllowance) {
+        if let Some(content) = &self.content
+            && !allowance.accepts(encoded_size(content))
+        {
+            self.content = None;
+            self.ok = false;
+            self.failure = Some(FailureDto::new(FailureCodeDto::TooLarge, "the read completed but its content exceeds the batch allowance; retrieve the stored read by id instead of repeating it".to_owned(), RetryAdvice::Never));
+        }
     }
 
     pub(super) fn read(key: Option<String>, read: ReadDto) -> Self {

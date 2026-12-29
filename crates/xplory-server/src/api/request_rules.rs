@@ -17,7 +17,7 @@ pub(super) fn describe_request_rules(document: &mut Value) {
     }
 }
 
-fn rules() -> [(&'static str, Value); 14] {
+fn rules() -> Vec<(&'static str, Value)> {
     let name = json!({ "minLength": 1, "maxLength": LONGEST_NAME, "pattern": NOT_BLANK });
     let fields = json!({
         "minProperties": 1,
@@ -31,7 +31,61 @@ fn rules() -> [(&'static str, Value); 14] {
         "pattern": NOT_BLANK
     });
     let text_options = json!({ "main_content": false, "max_chars": null, "offset": 0 });
-    [
+    let live = json!({"anyOf":[{"required":["screenshot"]},{"required":["network"]},{"required":["accessibility"]}]});
+    let driving = json!({"anyOf":[
+        {"required":["wait_for"],"properties":{"wait_for":{"type":"string"}}},
+        {"required":["actions"],"properties":{"actions":{"minItems":1}}},
+        {"required":["viewport"],"properties":{"viewport":{"type":"object"}}},
+        {"required":["profile"],"properties":{"profile":{"type":"string"}}},
+        {"required":["block"],"properties":{"block":{"minItems":1}}},
+        {"required":["include_frames"],"properties":{"include_frames":{"const":true}}}
+    ]});
+    let forbidden = json!({"required":["render"],"properties":{"render":{"const":false}}});
+    let required =
+        json!({"anyOf":[driving,{"required":["render"],"properties":{"render":{"const":true}}}]});
+    let combination = json!({"not":{"required":["page","select"],"anyOf":[
+        {"properties":{"page":forbidden,"select":live}},
+        {"properties":{"page":required,"select":{"required":["file"]}}}
+    ]}});
+    let substring = json!({"maxLength":200,"pattern":NOT_BLANK});
+    let scope = json!({"pattern":NOT_BLANK});
+    vec![
+        ("ReadPageRequest", combination.clone()),
+        ("BatchReadRequest", combination),
+        ("PageOptions", json!({"not":{"allOf":[forbidden,driving]}})),
+        (
+            "SelectOptions",
+            json!({"not":{"required":["file"],"allOf":[live]}}),
+        ),
+        ("AskedWith_ScopeOptions/oneOf/1", json!({"minProperties":1})),
+        (
+            "AskedWith_ScopeOptions/oneOf/1/properties/include",
+            scope.clone(),
+        ),
+        (
+            "AskedWith_ScopeOptions/oneOf/1/properties/exclude",
+            scope.clone(),
+        ),
+        ("ScopeOptions/properties/include", scope.clone()),
+        ("ScopeOptions/properties/exclude", scope.clone()),
+        (
+            "AskedWith_TextOptions/oneOf/1/properties/include",
+            scope.clone(),
+        ),
+        (
+            "AskedWith_TextOptions/oneOf/1/properties/exclude",
+            scope.clone(),
+        ),
+        (
+            "AskedWith_HtmlOptions/oneOf/1/properties/include",
+            scope.clone(),
+        ),
+        (
+            "AskedWith_HtmlOptions/oneOf/1/properties/exclude",
+            scope.clone(),
+        ),
+        ("MatchesOptions/properties/include", scope.clone()),
+        ("MatchesOptions/properties/exclude", scope),
         (
             "AskedWith_TextOptions/oneOf/1",
             says_more_than(&text_options),
@@ -52,7 +106,23 @@ fn rules() -> [(&'static str, Value); 14] {
         ),
         (
             "AskedWith_NetworkOptions/oneOf/1",
-            json!({ "dependentRequired": { "body": ["url_contains"] } }),
+            json!({ "dependentRequired": { "body": ["url_contains"] }, "not":{"required":["filters","url_contains"]} }),
+        ),
+        (
+            "AskedWith_NetworkOptions/oneOf/1/properties/filters",
+            json!({"minProperties":1,"maxProperties":10,"propertyNames":name}),
+        ),
+        (
+            "AskedWith_NetworkOptions/oneOf/1/properties/url_contains/items",
+            substring.clone(),
+        ),
+        (
+            "AskedWith_NetworkRuleOptions/oneOf/1/properties/url_contains/items",
+            substring,
+        ),
+        (
+            "AskedWith_NetworkRuleOptions/oneOf/1",
+            json!({"required":["url_contains"]}),
         ),
         (
             "ReadPagesRequest",
@@ -66,11 +136,12 @@ fn rules() -> [(&'static str, Value); 14] {
         ("FieldRuleSpec/properties/fields", fields),
         (
             "FieldRuleSpec/properties/selector",
-            json!({ "minLength": 1 }),
+            json!({ "minLength": 1, "pattern": NOT_BLANK }),
         ),
         (
             "FieldRuleSpec",
             json!({
+                "anyOf":[{"required":["selector"]},{"required":["fields"],"properties":{"fields":{"type":"object"}},"maxProperties":1}],
                 "not": { "anyOf": [
                     {
                         "required": ["fields", "as"],
@@ -79,12 +150,23 @@ fn rules() -> [(&'static str, Value); 14] {
                             "as": { "type": "string" }
                         }
                     },
-                    only(&json!({ "as": null, "exclude": null, "fields": null, "optional": false }), &["selector"])
+                    {"required":["max_chars"],"properties":{"max_chars":{"type":"integer"}},"anyOf":[
+                        {"required":["fields"],"properties":{"fields":{"type":"object"}}},
+                        {"required":["as"],"properties":{"as":{"enum":["number","links","assets"]}}},
+                        {"properties":{"selector":{"pattern":"^\\s*\\$"}}}
+                    ]},
+                    only(&json!({ "as": null, "exclude": null, "fields": null, "optional": false, "max_chars":null }), &["selector"])
                 ] }
             }),
         ),
-        ("FieldSpec/oneOf/0", json!({ "minLength": 1 })),
-        ("FieldSpec/oneOf/1", json!({ "minItems": 1, "maxItems": 1 })),
+        (
+            "FieldSpec/oneOf/0",
+            json!({ "minLength": 1, "pattern":NOT_BLANK }),
+        ),
+        (
+            "FieldSpec/oneOf/1",
+            json!({ "minItems": 1, "maxItems": 1, "not":{"contains":{"anyOf":[{"type":"array"},{"type":"object","not":{"required":["selector"]}}]}} }),
+        ),
         (
             "QuerySpec",
             json!({

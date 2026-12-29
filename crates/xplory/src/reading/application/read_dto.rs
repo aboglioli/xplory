@@ -233,7 +233,7 @@ pub struct ReadContentDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<ScreenshotDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network: Option<Vec<ExchangeDto>>,
+    pub network: Option<NetworkDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accessibility: Option<Vec<AccessibleNode>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,6 +423,14 @@ pub struct FileDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(ignore))]
     pub(super) base64: Option<String>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NetworkDto {
+    Single(Vec<ExchangeDto>),
+    Named(BTreeMap<String, Vec<ExchangeDto>>),
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -734,16 +742,16 @@ impl From<PageResource> for AssetDto {
     }
 }
 
-impl From<NetworkExchange> for ExchangeDto {
-    fn from(exchange: NetworkExchange) -> Self {
+impl From<&NetworkExchange> for ExchangeDto {
+    fn from(exchange: &NetworkExchange) -> Self {
         Self {
-            url: exchange.address,
-            method: exchange.method,
+            url: exchange.address.clone(),
+            method: exchange.method.clone(),
             status: exchange.status,
-            resource_kind: exchange.resource_kind,
-            content_type: exchange.content_type,
-            body: exchange.body.map(Value::String),
-            truncated: exchange.is_truncated,
+            resource_kind: exchange.resource_kind.clone(),
+            content_type: exchange.content_type.clone(),
+            body: None,
+            truncated: false,
         }
     }
 }

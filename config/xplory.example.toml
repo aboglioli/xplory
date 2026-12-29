@@ -54,7 +54,7 @@ cache_seconds = 300
 # Ask video sites that publish an oEmbed endpoint for a title and author their pages do not carry.
 ask_sites_for_metadata = true
 max_part_chars = 200000
-# No read of a batch starts once the content of the others holds this many bytes.
+# Maximum sum of encoded content values returned by one batch, including one with follow.
 max_batch_bytes = 16777216
 history_page_size = 50
 

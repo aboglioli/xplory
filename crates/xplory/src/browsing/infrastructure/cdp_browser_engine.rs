@@ -19,6 +19,7 @@ use chromiumoxide::cdp::browser_protocol::network::{
     CookieParam, EnableParams, ErrorReason, EventLoadingFinished, EventRequestWillBeSent,
     EventResponseReceived, GetResponseBodyParams, ResourceType,
 };
+use chromiumoxide::cdp::browser_protocol::page::CreateIsolatedWorldParams;
 use chromiumoxide::cdp::browser_protocol::storage::{GetCookiesParams, SetCookiesParams};
 use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams,
@@ -570,6 +571,53 @@ impl CdpBrowserPage {
 
 #[async_trait]
 impl BrowserPage for CdpBrowserPage {
+    async fn invalid_selector(&self, selectors: &[&str]) -> BrowseResult<Option<usize>> {
+        let unavailable = || {
+            BrowseFailure::new(
+                BrowseFailureKind::Unavailable,
+                "cannot validate page selectors",
+            )
+        };
+        let frame = self
+            .page
+            .mainframe()
+            .await
+            .map_err(cdp_failure)?
+            .ok_or_else(unavailable)?;
+        let world = CreateIsolatedWorldParams::builder()
+            .frame_id(frame)
+            .world_name("xplory-selector-check")
+            .build()
+            .map_err(|_| unavailable())?;
+        let context = self
+            .page
+            .execute(world)
+            .await
+            .map_err(cdp_failure)?
+            .result
+            .execution_context_id;
+        let expression = format!(
+            "(() => {{ const doc = document.implementation.createHTMLDocument(''); return {}.findIndex(s => {{ try {{ doc.querySelector(s); return false; }} catch (e) {{ if (e.name === 'SyntaxError') return true; throw e; }} }}); }})()",
+            json!(selectors)
+        );
+        let params = EvaluateParams::builder()
+            .expression(expression)
+            .context_id(context)
+            .return_by_value(true)
+            .build()
+            .map_err(|_| unavailable())?;
+        let result = self
+            .page
+            .evaluate_expression(params)
+            .await
+            .map_err(cdp_failure)?;
+        match result.value().and_then(Value::as_i64) {
+            Some(-1) => Ok(None),
+            Some(index) if (0..selectors.len() as i64).contains(&index) => Ok(Some(index as usize)),
+            _ => Err(unavailable()),
+        }
+    }
+
     async fn goto(&self, address: &WebAddress) -> BrowseResult<Landing> {
         *self
             .landing
@@ -984,7 +1032,7 @@ async fn record_exchanges(
                         body: None,
                         is_truncated: false,
                     });
-                    if !filter.should_keep_bodies || bodies >= MAX_CAPTURED_BODIES {
+                    if !filter.keeps_body(&event.response.url) || bodies >= MAX_CAPTURED_BODIES {
                         continue;
                     }
                     bodies += 1;

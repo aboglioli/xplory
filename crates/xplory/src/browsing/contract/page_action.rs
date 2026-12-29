@@ -92,6 +92,28 @@ pub enum BlockedResource {
 impl PageAction {
     pub const LONGEST_WAIT: Duration = Duration::from_secs(15);
 
+    pub(crate) fn selector(&self) -> Option<&str> {
+        match self {
+            Self::Click { selector }
+            | Self::Fill { selector, .. }
+            | Self::Type { selector, .. }
+            | Self::Check { selector }
+            | Self::Uncheck { selector }
+            | Self::Hover { selector }
+            | Self::Select { selector, .. }
+            | Self::ScrollTo { selector }
+            | Self::WaitFor { selector }
+            | Self::Upload { selector, .. } => Some(selector),
+            Self::Press { .. }
+            | Self::ScrollToBottom {}
+            | Self::WaitForUrl { .. }
+            | Self::WaitForResponse { .. }
+            | Self::GoBack {}
+            | Self::Reload {}
+            | Self::Wait { .. } => None,
+        }
+    }
+
     pub fn check(&self) -> Result<()> {
         match self {
             Self::Click { selector }
@@ -148,6 +170,15 @@ impl PageAction {
     }
 }
 
+pub(crate) fn selector_parts(selector: &str) -> impl Iterator<Item = &str> {
+    let mut segments = selector.split(FRAME_MARK).map(str::trim).peekable();
+    std::iter::from_fn(move || {
+        let part = segments.next()?;
+        (segments.peek().is_some() || !(part.starts_with(TEXT_MARK) || part.starts_with(ROLE_MARK)))
+            .then_some(part)
+    })
+}
+
 pub(crate) fn check_selector(field: &str, selector: &str) -> Result<()> {
     if selector.chars().count() > MAX_SELECTOR_CHARS {
         return Err(DomainError::validation(
@@ -175,11 +206,7 @@ pub(crate) fn check_selector(field: &str, selector: &str) -> Result<()> {
             "reads role=button or role=button[name=\"Text\"]",
         ));
     }
-    let is_css = !own.starts_with(TEXT_MARK) && !own.starts_with(ROLE_MARK);
-    let malformed = frames
-        .into_iter()
-        .chain(is_css.then_some(own))
-        .find(|part| !is_well_formed(part));
+    let malformed = selector_parts(selector).find(|part| !is_well_formed(part));
     match malformed {
         Some(part) => Err(DomainError::validation(
             field,

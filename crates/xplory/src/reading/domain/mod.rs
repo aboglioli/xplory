@@ -1,4 +1,5 @@
 mod body_store;
+mod content_allowance;
 mod crawl_frontier;
 mod destination_policy;
 mod document_extractor;
@@ -19,6 +20,7 @@ mod site_metadata_resolver;
 mod site_rules;
 
 pub use body_store::{BodyDigest, BodyStore, StaleBodies};
+pub use content_allowance::ContentAllowance;
 pub use crawl_frontier::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
 pub use destination_policy::{DestinationPolicy, PrivateAllowance};
 pub use document_extractor::{

@@ -24,6 +24,7 @@ pub trait BrowserEngine: Send + Sync {
 
 #[async_trait]
 pub trait BrowserPage: Send + Sync {
+    async fn invalid_selector(&self, selectors: &[&str]) -> BrowseResult<Option<usize>>;
     async fn goto(&self, address: &WebAddress) -> BrowseResult<Landing>;
     async fn address(&self) -> BrowseResult<Option<WebAddress>>;
     async fn content(&self) -> BrowseResult<String>;

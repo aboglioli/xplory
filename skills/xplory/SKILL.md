@@ -97,7 +97,7 @@ for what you will use.
 | `http` | headers, redirects, time | |
 | `file` | the bytes the site sent, as `{name, media_type, bytes, url}`: download `url` with your key | |
 | `screenshot` | an image, as `{media_type, bytes, url}` | `full_page`, `inline` (adds `base64`) |
-| `network` | the requests the page made | `url_contains`, `body` |
+| `network` | the requests the page made | `url_contains`, `body` or `filters` |
 | `accessibility` | the accessibility tree | |
 
 Write `true` or an object with at least one option; leave out what you do not want (`false` is refused).
@@ -122,7 +122,8 @@ The other groups say where to look and how:
 - `page.render` is the only switch you may need: leave it out and xplory uses one plain request when that is enough and a browser when
   the page needs one; `true` always uses the browser; `false` never does.
 - `scope` bounds the area of the page, with one CSS selector each (commas join several). It applies to every part taken from the
-  markup, but not to `metadata`, `data` or JSONPath fields.
+  markup, but not to `metadata`, `data` or JSONPath fields. Narrow it further per `text`, `markdown`, `html`, `matches`, `links` or `assets`:
+  `"select":{"text":{"include":"article","exclude":".promo"},"links":{"include":"nav"}}`. Local selectors cannot recover excluded nodes.
 - `limits`: `max_age_seconds: 0` skips the cache; `max_cost` stops the read before it spends more; `timeout_ms` is the time for the whole
   read.
 
@@ -150,14 +151,17 @@ Name the values you want in `select.fields`: they come back in `content.fields` 
 | `"h1"` | the text of the first match |
 | `"a@href"` | an attribute of the first match; `href`, `src`, `action` and `poster` come back as full addresses |
 | `":scope"`, `"@data-id"` | inside `fields`: the text of the element itself, one of its attributes |
-| `[".tag"]` | a list with every match; the one thing inside can be any other row of this table |
+| `[".tag"]` | a list with every match; put one selector or selector rule inside |
 | `{"selector": "...", "fields": {...}}` | an object, its fields looked for inside the match |
 | `{"selector": "...", "as": "number"}` | the first number in it (`$ 1.234,56` is `1234.56`); also `html`, `markdown` |
 | `{"selector": "...", "exclude": "small"}` | the same without what that selector matches inside the element; also beside `fields` or `as` |
 | `{"selector": "...", "optional": true}` | a text the page may not have; also beside `fields` or `as` |
 | `"$..price"` | a value from data instead of the page: see below |
+| `{"fields":{"heading":"h1"}}` | group values without changing context; not a list rule |
+| `{"selector":"nav","as":"links"}` | links within the element; use `assets` for resources |
+| `{"selector":".summary","max_chars":120}` | 1–20,000 characters per CSS text, attribute, HTML or Markdown value |
 
-The names are yours. `selector`, `fields`, `as`, `exclude` and `optional` are the only keywords. Selectors are standard CSS (`text=` and
+The names are yours. `selector`, `fields`, `as`, `exclude`, `max_chars` and `optional` are the only keywords. Selectors are standard CSS (`text=` and
 `role=` work only in `page.actions`). Fields nest up to 3 levels.
 
 **Text that starts with `$` is a JSONPath** (RFC 9535) instead of a CSS selector. It takes a value from data as it is, and goes
@@ -204,6 +208,10 @@ in any row of the table above except `html` and `markdown`. Try it first for pri
 {"url": "https://shop.example/search?q=nova",
  "select": {"network": {"url_contains": ["/api/products"], "body": {"fields": {"names": ["$.items[*].name"], "total": "$.total"}}}}}
 ```
+
+Use `"network":{"filters":{"all":true,"prices":{"url_contains":["/prices"],"body":{"fields":{"amount":"$.amount"}}}}}`
+for up to ten named lists in `content.network`. One `true` may list all summaries. Only explicitly filtered bodies are returned.
+Filters share one capture and 16 MiB of encoded exchanges; check `notes` for cuts or unavailable bodies.
 
 ### Notes and refusals
 
@@ -271,8 +279,9 @@ with it.
 `scope` and `select` never hide the links to follow. `follow` in the answer has `stopped`, why it ended (`finished`, `max_pages`, `max_cost`,
 `max_seconds`, `max_bytes`), and `unread_links`, how many links were left. To map a site first, ask only for `"select": {"links": true}`. Always give `include_paths` when you know them.
 
-A batch also has a size: once its answers hold `limits.batch["reads.content.bytes"]` of `GET /v1/capabilities`, no other read starts. Those
-that did not start answer `too_large`; send them again in another batch, or ask each read for less.
+The sum of encoded `content` values is capped at `limits.batch["reads.content.bytes"]` from `GET /v1/capabilities` in request order.
+For `too_large` with an `id`, the read ran: get `/v1/reads/{id}` instead of repeating actions. If the batch stopped before a read started,
+send that read in another batch.
 
 ## Watch a page
 

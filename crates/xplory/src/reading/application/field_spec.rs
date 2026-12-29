@@ -36,7 +36,13 @@ pub enum FieldSpec {
 pub struct FieldRuleSpec {
     /// A CSS selector, with `@attribute` when wanted, or a JSONPath that starts with `$`. `:scope` is the element
     /// the field is read in, and `$` the value.
-    pub selector: String,
+    #[serde(
+        default,
+        deserialize_with = "super::asked::given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub selector: Option<String>,
     /// Fields read inside the match; the value becomes an object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(no_recursion))]
@@ -47,6 +53,9 @@ pub struct FieldRuleSpec {
     /// Leave out what this CSS selector matches inside the element, for the value and for the `fields` in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 20000))]
+    pub max_chars: Option<usize>,
     /// The page may lack it: when nothing matches, it is `null` without a note, and no browser is opened to look for
     /// it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -61,6 +70,8 @@ pub enum FieldKind {
     Number,
     Html,
     Markdown,
+    Links,
+    Assets,
 }
 
 struct FieldSpecVisitor;
@@ -118,9 +129,11 @@ fn field_rule(path: &str, spec: &FieldSpec) -> Result<FieldRule> {
                 (Some(_), Some(_)) => {
                     return Err(refuse("takes `fields` or `as`, not both"));
                 }
-                (None, None) if !rule.optional && rule.exclude.is_none() => {
+                (None, None)
+                    if !rule.optional && rule.exclude.is_none() && rule.max_chars.is_none() =>
+                {
                     return Err(refuse(
-                        "needs `fields`, `as`, `exclude` or `optional`; for its text, write the selector alone",
+                        "needs `fields`, `as`, `exclude`, `max_chars` or `optional`; for its text, write the selector alone",
                     ));
                 }
                 (None, None) => FieldValue::Text,
@@ -128,10 +141,26 @@ fn field_rule(path: &str, spec: &FieldSpec) -> Result<FieldRule> {
                 (None, Some(FieldKind::Number)) => FieldValue::Number,
                 (None, Some(FieldKind::Html)) => FieldValue::Html,
                 (None, Some(FieldKind::Markdown)) => FieldValue::Markdown,
+                (None, Some(FieldKind::Links)) => FieldValue::Links,
+                (None, Some(FieldKind::Assets)) => FieldValue::Assets,
             };
-            FieldRule::new(&rule.selector, value)
+            let Some(selector) = &rule.selector else {
+                if let FieldValue::Object(fields) = value
+                    && rule.exclude.is_none()
+                    && rule.max_chars.is_none()
+                    && !rule.optional
+                {
+                    return Ok(FieldRule::group(fields));
+                }
+                return Err(refuse("only a group of fields can omit selector"));
+            };
+            FieldRule::new(selector, value)
                 .and_then(|read| match &rule.exclude {
                     Some(exclude) => read.without(exclude),
+                    None => Ok(read),
+                })
+                .and_then(|read| match rule.max_chars {
+                    Some(limit) => read.limited_to(limit),
                     None => Ok(read),
                 })
                 .map(|read| if rule.optional { read.optional() } else { read })

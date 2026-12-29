@@ -60,6 +60,9 @@ impl SelectorReader<'_> {
     fn compound(&mut self, depth: usize) -> Option<()> {
         let mut has_something = self.element()?;
         loop {
+            while self.rest.peek() == Some(&'/') {
+                self.comment()?;
+            }
             match self.rest.peek() {
                 Some('#' | '.') => {
                     self.rest.next();
@@ -295,6 +298,7 @@ mod tests {
             "h1",
             "my-element",
             "#a.b.c",
+            "div/**/.item",
             "a > b + c ~ d e",
             "a>b,c , d",
             "a[href]",

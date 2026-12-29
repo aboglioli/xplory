@@ -92,6 +92,22 @@ async fn every_page_option(server: &Server, key: &str) {
         projected["notes"],
         json!([{ "option": "select.network.body.fields.missing", "code": "no_match" }])
     );
+    let grouped = rendered(server, key, json!({"page":{"wait_for":".item"},"select":{"network":{"filters":{
+        "all":true,"items":{"url_contains":["/api/items"],"body":{"fields":{"total":"$.total"}}},
+        "raw":{"url_contains":["/api/items"],"body":true},"missing":{"url_contains":["/never"]}
+    }}}})).await;
+    let groups = &grouped["content"]["network"];
+    assert!(groups["all"].as_array().unwrap().len() >= 2);
+    assert!(
+        groups["all"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e.get("body").is_none())
+    );
+    assert_eq!(groups["items"][0]["body"], json!({"total":2}));
+    assert!(groups["raw"][0]["body"].is_string());
+    assert_eq!(groups["missing"], json!([]));
     let everything = rendered(server, key, json!({ "select": { "network": true } })).await;
     let everything = everything["content"]["network"].as_array().unwrap().clone();
     assert!(everything.len() >= 2);
@@ -163,6 +179,27 @@ async fn every_step(server: &Server, key: &str) {
     let (status, empty) = server.post(&path, key, json!({})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{empty}");
     let value = |selector: &str| json!({ "do": "evaluate", "script": "(s) => { const e = document.querySelector(s); return e.type === 'checkbox' ? e.checked : (e.value || e.textContent); }", "argument": selector });
+    let (status, _) = server
+        .post(
+            &path,
+            key,
+            json!({"steps":[{"do":"goto","url":url},{"do":"wait_for","selector":"#more"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    for selector in [
+        "li:nth-child(2n+)",
+        "a[id=x invalid]",
+        "li:nth-child(2n+) >> text=Go",
+    ] {
+        let (status, refusal) = server.post(&path, key, json!({"steps":[{"do":"click","selector":"#more"},{"do":"click","selector":selector}]})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
+        assert_eq!(refusal["errors"][0]["field"], "steps[1].selector");
+        let (_, page) = server
+            .post(&path, key, json!({"select":{"fields":{"label":"#more"}}}))
+            .await;
+        assert_eq!(page["content"]["fields"]["label"], "More");
+    }
     let (status, driven) = server
         .post(
             &path,

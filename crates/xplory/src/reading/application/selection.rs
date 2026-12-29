@@ -1,6 +1,5 @@
 use serde_json::{Value, json};
 
-use crate::browsing::contract::NetworkFilter;
 use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{
     DataPicker, DocumentExtractor, ExtractionRequest, FieldRules, PagePicture, PageScope,
@@ -9,14 +8,10 @@ use crate::reading::domain::{
 
 use super::asked::AskedWith;
 use super::field_spec::field_rules;
+use super::network_selection::NetworkSelection;
 use super::select_options::{
-    HtmlOptions, MatchesOptions, NetworkOptions, QuerySpec, ScopeOptions, SelectOptions,
-    TextOptions,
+    HtmlOptions, MatchesOptions, QuerySpec, ScopeOptions, SelectOptions, TextOptions,
 };
-
-pub(super) const MAX_ADDRESS_TEXTS: usize = 10;
-const MAX_ADDRESS_TEXT_CHARS: usize = 200;
-const NETWORK_FIELDS: &str = "select.network.body.fields";
 
 pub(super) struct Selection {
     pub(super) extraction: ExtractionRequest,
@@ -37,11 +32,6 @@ pub(super) struct TextWindows {
 pub(super) struct TextWindow {
     pub(super) offset: usize,
     pub(super) max_chars: usize,
-}
-
-pub(super) struct NetworkSelection {
-    pub(super) filter: NetworkFilter,
-    pub(super) fields: Option<FieldRules>,
 }
 
 pub(super) struct SelectionRules<'a> {
@@ -65,6 +55,7 @@ impl SelectionRules<'_> {
             .transpose()?;
         let scope = page_scope(scope, &parts, fields.as_ref())?;
         let extraction = ExtractionRequest {
+            regions: regions(select),
             article_parts: article_parts(select),
             passages: select.matches.as_ref().map(passage_search).transpose()?,
             parts,
@@ -73,10 +64,11 @@ impl SelectionRules<'_> {
             trail,
         };
         self.extractor.check(&extraction)?;
-        let network = select.network.as_ref().map(network).transpose()?;
-        if let Some(rules) = network.as_ref().and_then(|network| network.fields.as_ref()) {
-            self.picker.check_rules(NETWORK_FIELDS, rules)?;
-        }
+        let network = select
+            .network
+            .as_ref()
+            .map(|asked| NetworkSelection::parse(asked, self.picker))
+            .transpose()?;
         let screenshot = select.screenshot.as_ref();
         let screenshot_options = screenshot.and_then(AskedWith::options);
         Ok(Selection {
@@ -154,6 +146,7 @@ impl Selection {
             "parts": names(extraction.parts.iter()),
             "include": extraction.scope.include,
             "exclude": extraction.scope.exclude,
+            "regions": extraction.regions.iter().map(|(part, scope)| (part.as_str(), &scope.include, &scope.exclude)).collect::<Vec<_>>(),
             "articles": names(extraction.article_parts.iter().copied()),
             "passages": extraction.passages.as_ref().map(PassageSearch::canonical),
             "fields": extraction.fields.as_ref().map(FieldRules::canonical),
@@ -162,10 +155,7 @@ impl Selection {
                 PageTrail::Next(selector) => selector,
             }),
             "windows": windows.map(|window| (window.offset, window.max_chars)),
-            "network": self.network.as_ref().map(|network| json!({
-                "filter": network.filter,
-                "fields": network.fields.as_ref().map(FieldRules::canonical),
-            })),
+            "network": self.network.as_ref().map(NetworkSelection::canonical),
             "whole_picture": self.picture == Some(PagePicture::Whole),
         })
     }
@@ -211,6 +201,41 @@ fn page_scope(
     ))
 }
 
+fn regions(select: &SelectOptions) -> Vec<(Part, PageScope)> {
+    let mut regions = Vec::new();
+    let mut add = |part, include: &Option<String>, exclude: &Option<String>| {
+        if include.is_some() || exclude.is_some() {
+            regions.push((
+                part,
+                PageScope {
+                    include: include.clone(),
+                    exclude: exclude.clone(),
+                },
+            ));
+        }
+    };
+    for (part, asked) in [
+        (Part::Text, &select.text),
+        (Part::Markdown, &select.markdown),
+    ] {
+        if let Some(options) = asked.as_ref().and_then(AskedWith::options) {
+            add(part, &options.include, &options.exclude);
+        }
+    }
+    for (part, asked) in [(Part::Links, &select.links), (Part::Assets, &select.assets)] {
+        if let Some(options) = asked.as_ref().and_then(AskedWith::options) {
+            add(part, &options.include, &options.exclude);
+        }
+    }
+    if let Some(options) = select.html.as_ref().and_then(AskedWith::options) {
+        add(Part::Html, &options.include, &options.exclude);
+    }
+    if let Some(options) = &select.matches {
+        add(Part::Matches, &options.include, &options.exclude);
+    }
+    regions
+}
+
 fn article_parts(select: &SelectOptions) -> Vec<Part> {
     let in_article = |asked: &Option<AskedWith<TextOptions>>| {
         asked
@@ -251,48 +276,4 @@ fn passage_search(options: &MatchesOptions) -> Result<PassageSearch> {
     queries
         .and_then(|queries| PassageSearch::new(queries, options.limit, options.max_chars))
         .map_err(|error| error.within("select.matches"))
-}
-
-fn network(asked: &AskedWith<NetworkOptions>) -> Result<NetworkSelection> {
-    let Some(options) = asked.options() else {
-        return Ok(NetworkSelection {
-            filter: NetworkFilter::everything(),
-            fields: None,
-        });
-    };
-    if options.url_contains.len() > MAX_ADDRESS_TEXTS {
-        return Err(DomainError::validation(
-            "select.network.url_contains",
-            format!("takes at most {MAX_ADDRESS_TEXTS} texts"),
-        ));
-    }
-    if let Some(index) = options
-        .url_contains
-        .iter()
-        .position(|text| text.trim().is_empty() || text.chars().count() > MAX_ADDRESS_TEXT_CHARS)
-    {
-        return Err(DomainError::validation(
-            format!("select.network.url_contains[{index}]"),
-            format!("must hold 1 to {MAX_ADDRESS_TEXT_CHARS} characters of an address"),
-        ));
-    }
-    if options.body.is_some() && options.url_contains.is_empty() {
-        return Err(DomainError::validation(
-            "select.network.body",
-            "needs url_contains: say which addresses to keep the bodies of",
-        ));
-    }
-    let fields = options
-        .body
-        .as_ref()
-        .and_then(AskedWith::options)
-        .map(|body| field_rules(NETWORK_FIELDS, &body.fields))
-        .transpose()?;
-    Ok(NetworkSelection {
-        filter: NetworkFilter {
-            url_contains: options.url_contains.clone(),
-            should_keep_bodies: options.body.is_some(),
-        },
-        fields,
-    })
 }

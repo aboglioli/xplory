@@ -64,7 +64,9 @@ one article per entry, so the same parts and selectors work on them.
 `"follow": true` takes the usual limits, and `"follow": {"next": "a[rel=next]"}` goes through a list page by page. Each answer says its `depth`
 and the page it was `found_on`; `follow` in the answer says why it `stopped` and how many links were left unread.
 
-A batch starts no more reads once its answers hold `read.max_batch_bytes`, 16 MiB unless the operator changes it.
+`read.max_batch_bytes` caps the sum of encoded `content` values in a batch (default 16 MiB), not the entire response or process memory.
+Answers fit in request order. If one does not fit, it and later content are omitted and no more reads start. A `too_large` answer with an
+`id` already ran: retrieve it with `GET /v1/reads/{id}` rather than repeating its actions. In-flight reads still count toward cost.
 
 ## What to ask for
 
@@ -80,6 +82,10 @@ A batch starts no more reads once its answers hold `read.max_batch_bytes`, 16 Mi
 Without `select`, a read answers metadata and Markdown. A browser is used when the page or the request needs one; `page.render` forces it
 (`true`) or forbids it (`false`). What could not be done as asked is listed in `notes`; what contradicts itself is refused with the name of
 the option.
+
+`text`, `markdown`, `html`, `matches`, `links` and `assets` can each narrow the shared scope independently. For example,
+`"select": {"markdown": {"include": "article", "exclude": ".promo"}, "links": {"include": "nav"}, "html": true}`
+returns the article, navigation links and all the scoped HTML in one read.
 
 ## Taking values from a page
 
@@ -100,7 +106,9 @@ the option.
 ```
 
 A text is a CSS selector, with `@attribute` for an attribute; a list takes every match; an object has `fields`, or `as`
-for a `number`, `html` or `markdown`, and `exclude` leaves out what does not belong to the value. When a field is missing over plain HTTP and
+for a `number`, `html`, `markdown`, `links` or `assets`, and `exclude` leaves out what does not belong to the value.
+Use `{"fields": {"heading": "h1"}}` to group fields without changing where they are looked up. Set `max_chars` (1–20,000)
+on a CSS text, attribute, HTML or Markdown rule to bound each value. When a field is missing over plain HTTP and
 the page has scripts, a browser looks for it; add `"optional": true` to the object of a field that a page may not have. A text that starts
 with `$` is a JSONPath (RFC 9535) into data instead: `"$..price"` looks in the JSON-LD, OpenGraph and Twitter data of a page, or in the whole
 document when the address answers JSON.
@@ -111,6 +119,17 @@ addresses named in `url_contains`, their bodies or only the JSONPath values aske
 ```json
 {"url": "https://shop.example/search?q=nova",
  "select": {"network": {"url_contains": ["/api/products"], "body": {"fields": {"names": ["$.items[*].name"]}}}}}
+```
+
+For several views of the same traffic, use `filters` instead of a single filter. Each name maps to a list in `content.network`.
+Up to ten filters share one recording and 16 MiB of encoded exchanges. Only filters requesting bodies receive them.
+
+```json
+{"url":"https://shop.example/catalog","select":{"network":{"filters":{
+  "overview":true,
+  "products":{"url_contains":["/api/products"],"body":{"fields":{"names":["$.items[*].name"]}}},
+  "stock":{"url_contains":["/api/stock"],"body":true}
+}}}}
 ```
 
 ## The web interface

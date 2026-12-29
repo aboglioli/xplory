@@ -146,6 +146,10 @@ impl BrowserEngine for MemoryBrowserEngine {
 
 #[async_trait]
 impl BrowserPage for MemoryBrowserPage {
+    async fn invalid_selector(&self, _selectors: &[&str]) -> BrowseResult<Option<usize>> {
+        Ok(None)
+    }
+
     async fn goto(&self, address: &WebAddress) -> BrowseResult<Landing> {
         yield_now().await;
         self.note(format!("goto {address}"));

@@ -1345,10 +1345,12 @@ async fn the_requests_of_a_page_come_from_the_browser_with_the_bodies_asked_for(
         sent.network,
         Some(NetworkFilter {
             url_contains: vec!["/api/".to_owned()],
-            should_keep_bodies: true
+            body_url_contains: vec!["/api/".to_owned()]
         })
     );
-    let network = read.content.unwrap().network.unwrap();
+    let NetworkDto::Single(network) = read.content.unwrap().network.unwrap() else {
+        panic!()
+    };
     assert_eq!(network[0].body, Some(json!(r#"{"items":[1]}"#)));
 
     let summary = reading(&fixture, command(&["network"], None)).await;
@@ -1381,7 +1383,9 @@ async fn the_values_of_a_json_body_replace_it_and_a_body_that_is_not_whole_is_ne
         } } })),
     )
     .await;
-    let network = read.content.unwrap().network.unwrap();
+    let NetworkDto::Single(network) = read.content.unwrap().network.unwrap() else {
+        panic!()
+    };
     assert_eq!(
         network[0].body,
         Some(json!({ "names": ["One", "Two"], "total": null }))
@@ -1405,6 +1409,35 @@ async fn the_values_of_a_json_body_replace_it_and_a_body_that_is_not_whole_is_ne
         "select.network.body.fields.total".to_owned(),
         ReadNoteCode::NoMatch
     )));
+}
+
+#[tokio::test]
+async fn overlapping_filters_share_one_navigation_but_only_return_the_bodies_requested() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    let read = reading(
+        &fixture,
+        asking(json!({"select":{"network":{"filters":{
+            "overview":true,
+            "summary":{"url_contains":["items"]},
+            "raw":{"url_contains":["/api/"],"body":true},
+            "stock":{"url_contains":["items"],"body":{"fields":{"count":"$.items[0]"}}},
+            "empty":{"url_contains":["missing"]}
+        }}}})),
+    )
+    .await;
+    let shown = serde_json::to_value(read.content.unwrap().network.unwrap()).unwrap();
+    for key in ["overview", "summary"] {
+        assert!(shown[key][0].get("body").is_none());
+    }
+    assert!(shown["raw"][0]["body"].is_string());
+    assert_eq!(shown["stock"][0]["body"], json!({"count":1}));
+    assert_eq!(shown["empty"], json!([]));
+    let calls = fixture.renderer.requests.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let filter = calls[0].network.as_ref().unwrap();
+    assert!(filter.admits("/asset"));
+    assert!(!filter.keeps_body("/asset"));
+    assert!(filter.keeps_body("/api/items"));
 }
 
 #[tokio::test]
@@ -2180,6 +2213,24 @@ async fn an_area_that_scripts_still_have_to_fill_is_read_with_a_browser() {
         ("<div id=\"stock\"></div>", script, &markdown, 1),
         ("<div id=\"stock\">Loading...</div>", script, &markdown, 1),
         (
+            "<div id=\"stock\">Loading...</div>",
+            script,
+            &json!({"fields":{"stock":"#stock"}}),
+            1,
+        ),
+        (
+            "<div id=\"stock\">Loading...</div>",
+            script,
+            &json!({"fields":{"stock":{"selector":"#stock","as":"number"}}}),
+            1,
+        ),
+        (
+            "<div id=\"stock\">0</div>",
+            script,
+            &json!({"fields":{"stock":"#stock"}}),
+            0,
+        ),
+        (
             "<div id=\"stock\">Loading the products of this shop</div>",
             script,
             &markdown,
@@ -2249,6 +2300,53 @@ async fn a_selector_no_page_can_use_is_refused_before_anything_is_opened() {
 }
 
 #[tokio::test]
+async fn a_group_keeps_its_context_and_element_collections_keep_their_shape() {
+    const PAGE: &str = "<nav><a href='/topic'>Topic</a><script src='/main.js'></script></nav><a href='/outside'>Other</a>";
+    let fixture = fixture(Ok((200, PAGE)), false);
+    let read = reading(&fixture,asking(json!({"select":{"fields":{
+        "menu":{"fields":{"first":"nav a", "links":{"selector":"nav","as":"links"},"assets":{"selector":"nav","as":"assets"}}},
+        "item":{"selector":"nav","fields":{"group":{"fields":{"href":"a@href"}}}}
+    }}}))).await;
+    let fields = read.content.unwrap().fields.unwrap();
+    assert_eq!(fields["menu"]["links"].as_array().unwrap().len(), 1);
+    assert_eq!(fields["menu"]["links"][0]["text"], "Topic");
+    assert_eq!(
+        fields["menu"]["assets"][0]["url"],
+        "https://example.com/main.js"
+    );
+    assert_eq!(fields["item"]["group"]["href"], "https://example.com/topic");
+}
+
+#[tokio::test]
+async fn separate_regions_and_field_limits_do_not_change_their_siblings() {
+    const PAGE: &str = "<nav><a href='/a'>News</a></nav><article><b>🌏βγ</b><aside>extra</aside></article><footer>footer</footer>";
+    let fixture = fixture(Ok((200, PAGE)), true);
+    let read = reading(
+        &fixture,
+        asking(json!({"scope":{"exclude":"footer"},"select":{
+            "markdown":{"include":"article","exclude":"aside"},"text":{"include":"nav"},"html":true,
+            "links":{"include":"nav"},"matches":{"include":"article","query":"extra"},
+            "fields":{"short":{"selector":"b","max_chars":2},"full":"b"}
+        }})),
+    )
+    .await;
+    let content = serde_json::to_value(read.content.unwrap()).unwrap();
+    assert_eq!(content["fields"], json!({"short":"🌏β","full":"🌏βγ"}));
+    assert!(
+        read.notes
+            .iter()
+            .any(|n| n.option == "select.fields.short" && n.code == ReadNoteCode::Cut)
+    );
+    assert_eq!(content["text"], "News");
+    assert_eq!(content["links"].as_array().unwrap().len(), 1);
+    assert!(!content["markdown"].as_str().unwrap().contains("extra"));
+    assert!(content["html"].as_str().unwrap().contains("extra"));
+    assert!(!content["html"].as_str().unwrap().contains("footer"));
+    assert!(!content["matches"].as_array().unwrap().is_empty());
+    assert_eq!(fixture.fetcher.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn a_sign_in_page_in_the_place_of_the_content_is_told_in_a_note() {
     const SIGN_IN: &str = "<html><head><title>Shop</title></head><body><h1>Sign in</h1>\
         <form><input name=\"user\"><input type=\"password\"></form></body></html>";
@@ -2285,7 +2383,14 @@ async fn a_batch_starts_no_read_once_it_holds_as_much_as_it_may_return() {
         .await
         .unwrap();
     assert_eq!(batch.reads.len(), 9);
-    assert!(batch.reads[0].ok);
+    assert!(!batch.reads[0].ok);
+    assert!(batch.reads[0].id.is_some());
+    assert_eq!(batch.reads[0].cost, 1);
+    assert!(batch.reads.iter().all(|read| read.content.is_none()));
+    assert_eq!(
+        batch.reads[0].failure.as_ref().unwrap().code,
+        FailureCodeDto::TooLarge
+    );
     let last = batch.reads[8].failure.as_ref().unwrap();
     assert_eq!(last.code, FailureCodeDto::TooLarge);
     assert!(last.detail.contains("before this read started"), "{last:?}");
@@ -2317,6 +2422,12 @@ async fn a_crawl_stops_once_it_holds_as_much_as_it_may_return() {
         .await
         .unwrap();
     assert_eq!(crawl.reads.len(), 1);
+    assert!(crawl.reads[0].content.is_none());
+    assert!(crawl.reads[0].id.is_some());
+    assert_eq!(
+        crawl.reads[0].failure.as_ref().unwrap().code,
+        FailureCodeDto::TooLarge
+    );
     assert_eq!(
         serde_json::to_value(crawl.follow.unwrap()).unwrap(),
         json!({ "stopped": "max_bytes", "unread_links": 2 })

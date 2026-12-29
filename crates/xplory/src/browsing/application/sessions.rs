@@ -23,7 +23,7 @@ use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 use super::browsing_settings::BrowsingSettings;
 use super::kept_text::KeptText;
 use super::page_pool::{OpenPage, PagePool};
-use super::render_page::browse_error;
+use super::render_page::{browse_error, preflight};
 
 pub const MAX_STEPS: usize = 50;
 const FIND_SCRIPT: &str = r#"(needle) => {
@@ -442,6 +442,21 @@ impl RunSession {
         let Some(open) = held.as_ref() else {
             return Err(DomainError::not_found("session", &session_id));
         };
+        let selectors = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| match step {
+                SessionStep::Act { action } => action
+                    .selector()
+                    .map(|selector| (format!("steps[{index}].selector"), selector)),
+                _ => None,
+            });
+        timeout(
+            self.registry.settings.page_timeout,
+            preflight(open, selectors),
+        )
+        .await
+        .map_err(|_| DomainError::unavailable("checking the selectors timed out"))??;
         let mut answers = Vec::with_capacity(steps.len());
         for (index, step) in steps.iter().enumerate() {
             let answer = self

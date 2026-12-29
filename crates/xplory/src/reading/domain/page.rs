@@ -124,6 +124,8 @@ pub struct PageSignals {
     pub has_empty_main: bool,
     #[serde(default)]
     pub has_unfilled_scope: bool,
+    pub has_matched_field: bool,
+    pub has_unfilled_field: bool,
     #[serde(default)]
     pub has_password_field: bool,
     #[serde(default)]

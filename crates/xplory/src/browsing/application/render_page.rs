@@ -6,7 +6,9 @@ use base64::engine::general_purpose::STANDARD;
 use tokio::time::{Instant, timeout_at};
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{PageAction, PageExchangeDto, RenderPageCommand, RenderedPageDto};
+use crate::browsing::contract::{
+    PageAction, PageExchangeDto, RenderPageCommand, RenderedPageDto, selector_parts,
+};
 use crate::browsing::domain::{
     BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, DestinationGuard, PageExchange,
     PageOptions, ProfileName, ScopedHeaders,
@@ -106,11 +108,29 @@ impl RenderPage {
             )
             .await
             .map_err(browse_error)?;
-        let outcome = timeout_at(deadline, self.drive(&open, &address, &command))
-            .await
-            .unwrap_or_else(|_| Err(took_too_long()));
+        let outcome = timeout_at(deadline, async {
+            let waiting = command
+                .wait_for
+                .as_deref()
+                .map(|selector| ("page.wait_for".to_owned(), selector));
+            let actions = command
+                .actions
+                .iter()
+                .enumerate()
+                .filter_map(|(index, action)| {
+                    action
+                        .selector()
+                        .map(|selector| (format!("page.actions[{index}].selector"), selector))
+                });
+            preflight(&open, waiting.into_iter().chain(actions)).await?;
+            self.drive(&open, &address, &command)
+                .await
+                .map_err(browse_error)
+        })
+        .await
+        .unwrap_or_else(|_| Err(browse_error(took_too_long())));
         let closed = open.close().await;
-        let mut rendered = outcome.map_err(browse_error)?;
+        let mut rendered = outcome?;
         closed.map_err(browse_error)?;
         rendered.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok(rendered)
@@ -165,6 +185,31 @@ impl RenderPage {
             elapsed_ms: 0,
         })
     }
+}
+
+pub(super) async fn preflight<'a>(
+    open: &OpenPage,
+    selectors: impl Iterator<Item = (String, &'a str)>,
+) -> Result<()> {
+    let mut fields = Vec::new();
+    let mut parts = Vec::new();
+    for (field, selector) in selectors {
+        for part in selector_parts(selector) {
+            fields.push(field.clone());
+            parts.push(part);
+        }
+    }
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let page = open.page().map_err(browse_error)?;
+    if let Some(index) = page.invalid_selector(&parts).await.map_err(browse_error)? {
+        return Err(DomainError::validation(
+            &fields[index],
+            "is not a valid CSS selector",
+        ));
+    }
+    Ok(())
 }
 
 fn shown(exchange: PageExchange) -> PageExchangeDto {

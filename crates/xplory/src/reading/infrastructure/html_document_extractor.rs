@@ -98,6 +98,13 @@ impl DocumentExtractor for HtmlDocumentExtractor {
                 check_selector(option, selector)?;
             }
         }
+        for (part, scope) in &request.regions {
+            for (name, selector) in [("include", &scope.include), ("exclude", &scope.exclude)] {
+                if let Some(selector) = selector {
+                    check_selector(&format!("select.{}.{name}", part.as_str()), selector)?;
+                }
+            }
+        }
         if let Some(PageTrail::Next(selector)) = &request.trail {
             check_selector("follow.next", selector)?;
         }
@@ -160,7 +167,7 @@ fn picked(document: &str, rules: &FieldRules, option: &str) -> Picked {
         element: None,
         data: Some(&data),
     };
-    let (values, notes) = FieldExtraction::of(scope, rules, None, option);
+    let (values, notes, _) = FieldExtraction::of(scope, rules, None, option);
     Picked::Values(values, notes)
 }
 
@@ -200,16 +207,10 @@ fn extract_parts(
         .as_ref()
         .map(|trail| followed(trail, &page, &base, &document.address))
         .transpose()?;
-    let selected = selected(page, document, &request.scope)?;
-    parts.notes = selected.notes;
+    let mut selected = select_region(page, document, &request.scope)?;
+    parts.notes.append(&mut selected.notes);
     parts.signals.has_unfilled_scope =
         request.scope.include.is_some() && is_unfilled(selected.html.root_element(), &[], 1);
-    if wants(Part::Links) {
-        parts.links = Some(links(&selected.html, &base, &document.address));
-    }
-    if wants(Part::Assets) {
-        parts.assets = Some(resources(&selected.html, &base));
-    }
     if wants(Part::Fields)
         && let Some(rules) = &request.fields
     {
@@ -217,26 +218,88 @@ fn extract_parts(
             element: Some(selected.html.root_element()),
             data: data.as_ref(),
         };
-        let (fields, notes) = FieldExtraction::of(scope, rules, Some(&base), "select.fields");
+        let (fields, notes, evidence) = FieldExtraction::of(
+            scope,
+            rules,
+            Some((&base, &document.address)),
+            "select.fields",
+        );
+        parts.signals.has_matched_field = evidence.has_match;
+        parts.signals.has_unfilled_field = evidence.has_placeholder;
         parts.fields = Some(fields);
         parts.notes.extend(notes);
     }
-    if READABLE_PARTS.into_iter().any(wants) {
-        let whole = if request.scope.is_whole_page() {
-            document.content.clone()
-        } else {
-            selected.html.html()
+    let shared = |part| wants(part) && !request.regions.iter().any(|(p, _)| *p == part);
+    project(
+        &selected,
+        request,
+        shared,
+        &base,
+        &document.address,
+        &mut parts,
+    );
+    let mut seen = HashSet::new();
+    for (_, scope) in &request.regions {
+        if !seen.insert(scope) {
+            continue;
+        }
+        let local = select_region(selected.html.clone(), document, scope)?;
+        let group = |part| {
+            request
+                .regions
+                .iter()
+                .any(|(p, s)| *p == part && scope == s)
         };
+        if !local.notes.is_empty() {
+            for part in request.parts.iter().filter(|p| group(*p)) {
+                parts.notes.push(SelectionNote::new(
+                    format!("select.{}.include", part.as_str()),
+                    SelectionGap::NoMatch,
+                ));
+            }
+        }
+        parts.signals.has_unfilled_scope |=
+            scope.include.is_some() && is_unfilled(local.html.root_element(), &[], 1);
+        project(&local, request, group, &base, &document.address, &mut parts);
+    }
+    Ok(parts)
+}
+
+fn project(
+    selected: &Selected,
+    request: &ExtractionRequest,
+    wants: impl Fn(Part) -> bool + Copy,
+    base: &WebAddress,
+    address: &WebAddress,
+    parts: &mut ExtractedParts,
+) {
+    if wants(Part::Links) {
+        parts.links = Some(links(selected.html.root_element(), base, address));
+    }
+    if wants(Part::Assets) {
+        parts.assets = Some(resources(selected.html.root_element(), base));
+    }
+    if READABLE_PARTS.into_iter().any(wants) {
+        let whole = &selected.markup;
         let reads_the_article = |part: Part| wants(part) && request.article_parts.contains(&part);
         let article = READABLE_PARTS
             .into_iter()
             .any(reads_the_article)
-            .then(|| main_content(&whole, &document.address))
+            .then(|| main_content(whole, address))
             .flatten();
         if article.is_none() {
-            parts
-                .notes
-                .extend(article_notes(request, SelectionGap::NoArticle));
+            parts.notes.extend(
+                request
+                    .article_parts
+                    .iter()
+                    .filter(|part| wants(**part))
+                    .map(|part| {
+                        SelectionNote::new(
+                            format!("select.{}.main_content", part.as_str()),
+                            SelectionGap::NoArticle,
+                        )
+                    }),
+            );
         }
         let article_for = |part| article.as_deref().filter(|_| reads_the_article(part));
         let article_text = article
@@ -250,9 +313,11 @@ fn extract_parts(
                 .unwrap_or(&page_text)
         };
         if wants(Part::Markdown) {
-            parts.markdown = Some(markdown(article_for(Part::Markdown).unwrap_or(&whole)));
+            parts.markdown = Some(markdown(article_for(Part::Markdown).unwrap_or(whole)));
         }
-        if let Some(passages) = &request.passages {
+        if wants(Part::Matches)
+            && let Some(passages) = &request.passages
+        {
             let found = passages.find_in(text_for(Part::Matches));
             parts.notes.extend(unanswered(&found));
             parts.matches = Some(found);
@@ -262,9 +327,8 @@ fn extract_parts(
         }
     }
     if wants(Part::Html) {
-        parts.html = Some(selected.markup);
+        parts.html = Some(selected.markup.clone());
     }
-    Ok(parts)
 }
 
 fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> ExtractedParts {
@@ -283,14 +347,28 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
     .map(|(option, _)| SelectionNote::new(option, SelectionGap::NotMarkup))
     .chain(article_notes(request, SelectionGap::NotMarkup))
     .collect();
+    for (part, scope) in &request.regions {
+        for (name, selector) in [("include", &scope.include), ("exclude", &scope.exclude)] {
+            if selector.is_some() {
+                notes.push(SelectionNote::new(
+                    format!("select.{}.{name}", part.as_str()),
+                    SelectionGap::NotMarkup,
+                ));
+            }
+        }
+    }
     let fields = request.fields.as_ref().map(|rules| {
         let data: Option<Value> = serde_json::from_str(&document.content).ok();
         let scope = FieldScope {
             element: None,
             data: data.as_ref(),
         };
-        let (fields, gaps) =
-            FieldExtraction::of(scope, rules, Some(&document.address), "select.fields");
+        let (fields, gaps, _) = FieldExtraction::of(
+            scope,
+            rules,
+            Some((&document.address, &document.address)),
+            "select.fields",
+        );
         notes.extend(gaps);
         fields
     });
@@ -347,7 +425,7 @@ fn check_fields(path: &str, rules: &FieldRules) -> Result<()> {
                 selector: Some(selector),
                 ..
             } => check_selector(&path, selector)?,
-            FieldPlace::Element { selector: None, .. } => {}
+            FieldPlace::Current | FieldPlace::Element { selector: None, .. } => {}
             FieldPlace::Data(place) => check_path(place)
                 .map_err(|reason| DomainError::validation(&path, format!("{reason}: {place}")))?,
         }
@@ -368,7 +446,7 @@ fn followed(
     document_address: &WebAddress,
 ) -> StdResult<Vec<WebAddress>, ReadFailure> {
     Ok(match trail {
-        PageTrail::Links => links(page, base, document_address)
+        PageTrail::Links => links(page.root_element(), base, document_address)
             .into_iter()
             .map(|link| link.address)
             .collect(),
@@ -445,6 +523,8 @@ fn signals(html: &Html) -> PageSignals {
             }),
         has_empty_main: has_empty_main(html),
         has_unfilled_scope: false,
+        has_matched_field: false,
+        has_unfilled_field: false,
         has_password_field: has(PASSWORD_FIELD),
         has_consent_form: has(CONSENT_FORM),
         is_plain_text: false,
@@ -483,6 +563,13 @@ fn is_unfilled(region: ElementRef<'_>, around: &[&str], least_text: usize) -> bo
     let length = text.chars().count();
     length < least_text
         || (length <= MAX_PLACEHOLDER_TEXT && (has(BUSY_REGION) || is_placeholder(&text)))
+}
+
+pub(super) fn is_waiting(element: ElementRef<'_>, text: &str) -> bool {
+    text.chars().take(MAX_PLACEHOLDER_TEXT + 1).count() <= MAX_PLACEHOLDER_TEXT
+        && (element.attr("aria-busy") == Some("true")
+            || element.attr("role") == Some("progressbar")
+            || is_placeholder(text))
 }
 
 fn is_placeholder(text: &str) -> bool {
@@ -665,12 +752,18 @@ fn embedded_data(html: &Html) -> Value {
     })
 }
 
-fn links(html: &Html, base: &WebAddress, document_address: &WebAddress) -> Vec<PageLink> {
+pub(super) fn links(
+    root: ElementRef<'_>,
+    base: &WebAddress,
+    document_address: &WebAddress,
+) -> Vec<PageLink> {
     let mut seen = HashSet::new();
     let mut found = Vec::new();
-    for element in html
-        .root_element()
-        .select(&fixed_selector("a[href], area[href], link[rel][href]"))
+    let wanted = fixed_selector("a[href], area[href], link[rel][href]");
+    for element in Some(root)
+        .filter(|node| wanted.matches(node))
+        .into_iter()
+        .chain(root.select(&wanted))
     {
         if found.len() >= MAX_LINKS {
             break;
@@ -728,17 +821,27 @@ fn link_kind(element: &ElementRef<'_>, rel: &[String]) -> Option<LinkKind> {
     None
 }
 
-fn resources(html: &Html, base: &WebAddress) -> Vec<PageResource> {
-    let stylesheets = link_addresses(html, base, "stylesheet")
+pub(super) fn resources(root: ElementRef<'_>, base: &WebAddress) -> Vec<PageResource> {
+    let style_selector = fixed_selector("link[rel][href]");
+    let stylesheets = Some(root)
+        .filter(|node| style_selector.matches(node))
         .into_iter()
+        .chain(root.select(&style_selector))
+        .filter(|element| {
+            rel_tokens(element)
+                .iter()
+                .any(|token| token == "stylesheet")
+        })
+        .filter_map(|element| base.join(element.attr("href")?).ok())
         .map(|address| PageResource {
             address,
             kind: ResourceKind::Stylesheet,
         });
     let script_selector = fixed_selector("script[src]");
-    let scripts = html
-        .root_element()
-        .select(&script_selector)
+    let scripts = Some(root)
+        .filter(|node| script_selector.matches(node))
+        .into_iter()
+        .chain(root.select(&script_selector))
         .filter_map(|element| base.join(element.attr("src")?).ok())
         .map(|address| PageResource {
             address,
@@ -747,7 +850,7 @@ fn resources(html: &Html, base: &WebAddress) -> Vec<PageResource> {
     stylesheets.chain(scripts).collect()
 }
 
-fn selected(
+fn select_region(
     mut html: Html,
     document: &PageDocument,
     scope: &PageScope,
@@ -980,6 +1083,7 @@ mod tests {
                 &ExtractionRequest {
                     parts: RequestedParts::new(parts.iter().copied()).unwrap(),
                     scope,
+                    regions: Vec::new(),
                     article_parts: Vec::new(),
                     passages: query.map(|text| {
                         let query = PassageQueries::One(PassageQuery::new(text).unwrap());
@@ -1109,6 +1213,7 @@ mod tests {
         let request = ExtractionRequest {
             parts: RequestedParts::new(parts.iter().copied()).unwrap(),
             scope,
+            regions: Vec::new(),
             article_parts: Vec::new(),
             passages: None,
             fields,
@@ -1360,6 +1465,7 @@ mod tests {
             HtmlDocumentExtractor.check(&ExtractionRequest {
                 parts: RequestedParts::only(Part::Fields),
                 scope: PageScope::default(),
+                regions: Vec::new(),
                 article_parts: Vec::new(),
                 passages: None,
                 fields: Some(rules([("value", one(place))])),
@@ -1406,6 +1512,7 @@ mod tests {
         let request = ExtractionRequest {
             parts: RequestedParts::only(Part::Fields),
             scope: within(Some("main"), None),
+            regions: Vec::new(),
             article_parts: Vec::new(),
             passages: None,
             fields: Some(rules([
@@ -1553,6 +1660,7 @@ mod tests {
             let request = ExtractionRequest {
                 parts: RequestedParts::new([Part::Text, Part::Markdown]).unwrap(),
                 scope: PageScope::default(),
+                regions: Vec::new(),
                 article_parts: vec![Part::Text],
                 passages: None,
                 fields: None,
@@ -1613,6 +1721,7 @@ mod tests {
         let request = |include: &str, next: &str, inner: &str| ExtractionRequest {
             parts: RequestedParts::only(Part::Fields),
             scope: within(Some(include), None),
+            regions: Vec::new(),
             article_parts: Vec::new(),
             passages: None,
             fields: Some(rules([(
@@ -1797,6 +1906,7 @@ mod tests {
                 &ExtractionRequest {
                     parts: RequestedParts::new([Part::Text, Part::Data, Part::Links]).unwrap(),
                     scope: PageScope::default(),
+                    regions: Vec::new(),
                     article_parts: Vec::new(),
                     passages: None,
                     fields: None,

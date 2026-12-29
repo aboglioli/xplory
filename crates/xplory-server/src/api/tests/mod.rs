@@ -1302,6 +1302,12 @@ async fn a_watched_price_is_checked_told_once_and_forgotten_when_removed() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(refused["errors"][0]["field"], "condition");
 
+    let optional = json!({"url":format!("{}/orders",server.site),"read":{"select":{"fields":{
+        "price":{"selector":".price","optional":true},"stock":{"selector":".stock","optional":true}
+    }}},"condition":{"when":"changes"},"every_minutes":5});
+    let (status, refused) = server.post("/v1/watches", &key, optional).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(refused["detail"].as_str().unwrap().contains("sign-in"));
     let gated = json!({
         "url": format!("{}/members", server.site),
         "read": { "select": { "text": true } },

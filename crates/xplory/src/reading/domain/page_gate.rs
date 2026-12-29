@@ -33,7 +33,7 @@ pub fn stands_before_the_content(
         has_consent_form,
         ..
     } = page.signals;
-    let found_what_was_asked = page.fields.is_some() && !page.is_missing_a_selection();
+    let found_what_was_asked = page.signals.has_matched_field && !page.is_missing_a_selection();
     (has_password_field || has_consent_form) && text_length < MAX_GATE_TEXT && !found_what_was_asked
 }
 
@@ -122,10 +122,10 @@ mod tests {
         let login = address("https://shop.example/login");
         assert!(!stands_before_the_content(&login, &login, &page(120, true)));
         let asked = address("https://shop.example/status");
-        let found = ExtractedParts {
-            fields: Some(json!({ "state": "up" })),
-            ..page(120, true)
-        };
+        let mut found = page(120, true);
+        found.fields = Some(json!({ "state": null }));
+        assert!(stands_before_the_content(&asked, &asked, &found));
+        found.signals.has_matched_field = true;
         assert!(!stands_before_the_content(&asked, &asked, &found));
     }
 }

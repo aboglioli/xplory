@@ -61,7 +61,7 @@ pub struct SelectOptions {
     /// The links of the page.
     #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub links: Option<Asked>,
+    pub links: Option<AskedWith<ScopeOptions>>,
     /// The data the site embeds for machines: JSON-LD, OpenGraph, Twitter cards.
     #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
@@ -69,7 +69,7 @@ pub struct SelectOptions {
     /// The stylesheets and scripts the page references.
     #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub assets: Option<Asked>,
+    pub assets: Option<AskedWith<ScopeOptions>>,
     /// The HTTP facts of the answer: headers, redirects, time.
     #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
@@ -98,6 +98,10 @@ pub struct SelectOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<String>,
     /// Keep the article and drop menus, sidebars and footers, as the reader view of a browser does, after `scope`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub main_content: bool,
@@ -115,6 +119,10 @@ pub struct TextOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HtmlOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<String>,
     /// The most characters to return.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
@@ -128,6 +136,10 @@ pub struct HtmlOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchesOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<String>,
     pub query: QuerySpec,
     /// Look only in the article, without menus, sidebars and footers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -173,12 +185,31 @@ pub struct ScreenshotOptions {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NetworkOptions {
+    #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub filters: Option<BTreeMap<String, AskedWith<NetworkRuleOptions>>>,
     /// Only the requests to an address that contains one of these texts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "openapi", schema(min_items = 1, max_items = 10))]
     pub url_contains: Vec<String>,
     /// Return the body of each answer too: `true` for its text, or `fields` for values of its JSON. Needs `url_contains`.
     #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub body: Option<AskedWith<NetworkBodyOptions>>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkRuleOptions {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(min_items = 1, max_items = 10))]
+    pub url_contains: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub body: Option<AskedWith<NetworkBodyOptions>>,
 }

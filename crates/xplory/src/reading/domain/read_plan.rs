@@ -303,7 +303,7 @@ pub fn shortfall_of(parts: &RequestedParts, extracted: &ExtractedParts) -> Optio
         return None;
     }
     let runs_scripts = signals.script_count > 0;
-    if runs_scripts && extracted.is_missing_a_selection() {
+    if runs_scripts && (extracted.is_missing_a_selection() || signals.has_unfilled_field) {
         return Some(Shortfall::Selection);
     }
     let wants_content = extracted.trail.is_some()
@@ -327,6 +327,7 @@ pub fn shortfall_of(parts: &RequestedParts, extracted: &ExtractedParts) -> Optio
         Part::Html,
         Part::Matches,
         Part::Links,
+        Part::Assets,
     ]);
     if wants_the_region && runs_scripts && signals.has_unfilled_scope {
         return Some(Shortfall::Selection);

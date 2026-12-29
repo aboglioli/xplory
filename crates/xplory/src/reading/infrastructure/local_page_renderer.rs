@@ -112,6 +112,11 @@ fn exchanges(exchanges: Vec<PageExchangeDto>) -> Vec<NetworkExchange> {
 }
 
 fn failure(error: DomainError) -> ReadFailure {
+    if let DomainError::Validation { field, message, .. } = &error
+        && (field == "page.wait_for" || field.ends_with(".selector"))
+    {
+        return ReadFailure::new(FailureCode::InvalidSelection, format!("{field}: {message}"));
+    }
     let message = match &error {
         DomainError::Validation { message, .. } => message.clone(),
         other => other.to_string(),

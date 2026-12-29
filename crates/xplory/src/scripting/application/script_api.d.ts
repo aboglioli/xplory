@@ -52,11 +52,11 @@ interface ReadOptions {
     metadata?: true;
     markdown?: true | TextOptions;
     text?: true | TextOptions;
-    html?: true | { max_chars?: number; offset?: number };
+    html?: true | (Region & { max_chars?: number; offset?: number });
     /** The values to take, by name; `content.fields` has the same shape. */
     fields?: Record<string, Field>;
     /** The passages where the words of a query appear most: a list for one query, a list under each name for several. */
-    matches?: {
+    matches?: Region & {
       query: string | Record<string, string>;
       main_content?: boolean;
       /** At most 5, for each query. */
@@ -64,20 +64,27 @@ interface ReadOptions {
       /** At most 600, for each passage. */
       max_chars?: number;
     };
-    links?: true;
+    links?: true | Region;
     data?: true;
-    assets?: true;
+    assets?: true | Region;
     http?: true;
     file?: true;
     screenshot?: true | { full_page?: boolean; inline?: boolean };
     /** `body` needs `url_contains`: `true` for the text of each answer, `fields` for values of its JSON, by JSONPath. */
-    network?: true | { url_contains?: string[]; body?: true | { fields: Record<string, Field> } };
+    network?: NetworkFilter | { filters: Record<string, NetworkFilter> };
     accessibility?: true;
   };
   limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number; timeout_ms?: number };
 }
 
-interface TextOptions {
+type NetworkFilter = true | { url_contains: string[]; body?: true | { fields: Record<string, Field> } };
+
+interface Region {
+  include?: string;
+  exclude?: string;
+}
+
+interface TextOptions extends Region {
   /** Keep the article, without menus and sidebars. */
   main_content?: boolean;
   max_chars?: number;
@@ -92,11 +99,14 @@ interface TextOptions {
  * A place that starts with `$` is a JSONPath: `'$..price'` looks in the `data` of a page, in the whole document when the address
  * answers JSON, and inside `fields` in the value found or in the JSON written in the element.
  */
-type Field =
+type Field = FieldValue | [FieldValue] | { fields: Record<string, Field> };
+
+type FieldValue =
   | string
-  | [Field]
   | { selector: string; fields: Record<string, Field>; exclude?: string; optional?: boolean }
-  | { selector: string; as: 'number' | 'html' | 'markdown'; exclude?: string; optional?: boolean }
+  | { selector: string; as: 'number' | 'links' | 'assets'; exclude?: string; optional?: boolean }
+  | { selector: string; as: 'html' | 'markdown'; max_chars?: number; exclude?: string; optional?: boolean }
+  | { selector: string; max_chars: number; exclude?: string; optional?: boolean }
   | { selector: string; exclude: string; optional?: boolean }
   | { selector: string; optional: true };
 
@@ -167,7 +177,7 @@ interface Content {
   screenshot?: { media_type: string; bytes: number; url?: string; base64?: string };
   /** The bytes the site sent, kept on the server at `url`. */
   file?: { name: string; media_type: string; bytes: number; url: string };
-  network?: Exchange[];
+  network?: Exchange[] | Record<string, Exchange[]>;
   accessibility?: { role: string; name?: string; value?: string }[];
 }
 

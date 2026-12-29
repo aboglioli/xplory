@@ -17,12 +17,14 @@ pub struct FieldRule {
     place: FieldPlace,
     value: FieldValue,
     exclude: Option<String>,
+    max_chars: Option<usize>,
     takes_all: bool,
     is_optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FieldPlace {
+    Current,
     Element {
         selector: Option<String>,
         attribute: Option<String>,
@@ -36,6 +38,8 @@ pub enum FieldValue {
     Number,
     Html,
     Markdown,
+    Links,
+    Assets,
     Object(FieldRules),
 }
 
@@ -67,13 +71,21 @@ impl FieldRules {
     pub fn reads_elements(&self) -> bool {
         self.0
             .values()
-            .any(|rule| matches!(rule.place, FieldPlace::Element { .. }))
+            .any(|rule| match (&rule.place, &rule.value) {
+                (FieldPlace::Current, FieldValue::Object(group)) => group.reads_elements(),
+                (FieldPlace::Element { .. }, _) => true,
+                _ => false,
+            })
     }
 
     pub fn reads_data(&self) -> bool {
         self.0
             .values()
-            .any(|rule| matches!(rule.place, FieldPlace::Data(_)))
+            .any(|rule| match (&rule.place, &rule.value) {
+                (FieldPlace::Current, FieldValue::Object(group)) => group.reads_data(),
+                (FieldPlace::Data(_), _) => true,
+                _ => false,
+            })
     }
 
     pub fn canonical(&self) -> String {
@@ -99,6 +111,46 @@ impl FieldRules {
 }
 
 impl FieldRule {
+    pub const MAX_CHARS: usize = 20_000;
+
+    pub fn group(fields: FieldRules) -> Self {
+        Self {
+            place: FieldPlace::Current,
+            value: FieldValue::Object(fields),
+            exclude: None,
+            max_chars: None,
+            takes_all: false,
+            is_optional: false,
+        }
+    }
+
+    pub fn limited_to(self, limit: usize) -> Result<Self> {
+        if !(1..=Self::MAX_CHARS).contains(&limit) {
+            return Err(invalid(format!(
+                "must be between 1 and {}",
+                Self::MAX_CHARS
+            )));
+        }
+        if !matches!(self.place, FieldPlace::Element { .. })
+            || !matches!(
+                self.value,
+                FieldValue::Text | FieldValue::Html | FieldValue::Markdown
+            )
+        {
+            return Err(invalid(
+                "max_chars needs text, HTML or Markdown from an element",
+            ));
+        }
+        Ok(Self {
+            max_chars: Some(limit),
+            ..self
+        })
+    }
+
+    pub fn max_chars(&self) -> usize {
+        self.max_chars.unwrap_or(Self::MAX_CHARS)
+    }
+
     pub fn new(place: &str, value: FieldValue) -> Result<Self> {
         if place.trim_start().starts_with(DATA_ROOT) {
             return Self::in_data(place.trim(), value);
@@ -124,6 +176,7 @@ impl FieldRule {
             },
             value,
             exclude: None,
+            max_chars: None,
             takes_all: false,
             is_optional: false,
         })
@@ -134,7 +187,7 @@ impl FieldRule {
             return Err(invalid("has an oversized path"));
         }
         match &value {
-            FieldValue::Html | FieldValue::Markdown => {
+            FieldValue::Html | FieldValue::Markdown | FieldValue::Links | FieldValue::Assets => {
                 return Err(invalid(
                     "a value of the data comes back as it is; it is not html or markdown",
                 ));
@@ -150,6 +203,7 @@ impl FieldRule {
             place: FieldPlace::Data(path.to_owned()),
             value,
             exclude: None,
+            max_chars: None,
             takes_all: false,
             is_optional: false,
         })
@@ -159,7 +213,10 @@ impl FieldRule {
         if self.takes_all {
             return Err(invalid("a list cannot hold another list"));
         }
-        if matches!(self.place, FieldPlace::Element { selector: None, .. }) {
+        if matches!(
+            self.place,
+            FieldPlace::Current | FieldPlace::Element { selector: None, .. }
+        ) {
             return Err(invalid(
                 "a list needs a selector that can match more than the element itself",
             ));
@@ -225,11 +282,17 @@ impl FieldRule {
             FieldValue::Number => "number".to_owned(),
             FieldValue::Html => "html".to_owned(),
             FieldValue::Markdown => "markdown".to_owned(),
+            FieldValue::Links => "links".to_owned(),
+            FieldValue::Assets => "assets".to_owned(),
             FieldValue::Object(fields) => fields.canonical(),
         };
         format!(
-            "[{:?},{:?},{},{},{value}]",
-            self.place, self.exclude, self.takes_all, self.is_optional
+            "[{:?},{:?},{},{},{},{value}]",
+            self.place,
+            self.exclude,
+            self.takes_all,
+            self.is_optional,
+            self.max_chars()
         )
     }
 }

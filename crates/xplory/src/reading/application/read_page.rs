@@ -15,25 +15,22 @@ use crate::kernel::{Clock, DomainError, IdGenerator, OriginScope, Result};
 use crate::reading::domain::{
     BodyStore, BrowserUse, DataPicker, DocumentDecoder, DocumentExtent, DocumentExtractor,
     DocumentFetcher, DocumentKind, DocumentRequest, ExtractedParts, FailureCode, FetchedDocument,
-    FieldRules, NetworkExchange, OpenPageReader, PageDocument, PageMetadata, PageRenderer, Part,
-    Picked, ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
-    ReadRecordRepository, ReadStep, ReadWay, RenderPolicy, RenderRequest, RequestCookie,
-    RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall,
-    SiteMetadataResolver, StepReason, StoredContent, TraceOutcome, TraceStep, shortfall_of,
-    stands_before_the_content,
+    OpenPageReader, PageDocument, PageMetadata, PageRenderer, Part, ReadEffort, ReadFailure,
+    ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadStep, ReadWay,
+    RenderPolicy, RenderRequest, RequestCookie, RequestFingerprinter, RequestHash, RequestHeader,
+    Reuse, RobotsRule, SelectionGap, Shortfall, SiteMetadataResolver, StepReason, StoredContent,
+    TraceOutcome, TraceStep, shortfall_of, stands_before_the_content,
 };
 
 use super::content_archive::{ContentArchive, KeptContent};
 use super::read_dto::{
-    ExchangeDto, FileDto, HeaderDto, HttpDto, MetadataDto, ReadAnswer, ReadDto, ScreenshotDto,
+    FileDto, HeaderDto, HttpDto, MetadataDto, ReadAnswer, ReadDto, ScreenshotDto,
 };
 use super::read_request::{PageOptions, ReadPageCommand};
 use super::read_settings::ReadSettings;
 use super::selection::{Selection, SelectionRules};
 
 pub(super) const MAX_ACTIONS: usize = 50;
-const NETWORK_BODY: &str = "select.network.body";
-const NETWORK_FIELDS: &str = "select.network.body.fields";
 
 pub struct ReadPageDeps {
     pub fetcher: Arc<dyn DocumentFetcher>,
@@ -752,9 +749,13 @@ impl ReadPage {
             rendered.reuse,
         );
         answer.shortfall = None;
-        if let Some(exchanges) = rendered.network {
-            let exchanges = self
-                .shown_exchanges(read, exchanges, &mut answer.answer)
+        if let Some(network) = &read.selection.network {
+            let exchanges = network
+                .show(
+                    rendered.network.as_deref().unwrap_or_default(),
+                    &*self.deps.picker,
+                    &mut answer.answer,
+                )
                 .await;
             answer.answer.content_mut().network = Some(exchanges);
         }
@@ -767,64 +768,6 @@ impl ReadPage {
         });
         content.accessibility = rendered.accessibility;
         Ok(answer)
-    }
-
-    async fn shown_exchanges(
-        &self,
-        read: &ParsedRead,
-        exchanges: Vec<NetworkExchange>,
-        answer: &mut ReadAnswer,
-    ) -> Vec<ExchangeDto> {
-        let Some(network) = &read.selection.network else {
-            return Vec::new();
-        };
-        if network.filter.should_keep_bodies
-            && exchanges.iter().any(|exchange| exchange.body.is_none())
-        {
-            answer.note(NETWORK_BODY, SelectionGap::Unavailable);
-        }
-        let Some(rules) = &network.fields else {
-            return exchanges.into_iter().map(ExchangeDto::from).collect();
-        };
-        self.picked_exchanges(rules, exchanges, answer).await
-    }
-
-    async fn picked_exchanges(
-        &self,
-        rules: &FieldRules,
-        mut exchanges: Vec<NetworkExchange>,
-        answer: &mut ReadAnswer,
-    ) -> Vec<ExchangeDto> {
-        let mut whole_bodies = Vec::new();
-        for (index, exchange) in exchanges.iter_mut().enumerate() {
-            let Some(body) = exchange.body.take() else {
-                continue;
-            };
-            if std::mem::take(&mut exchange.is_truncated) {
-                answer.note(NETWORK_BODY, SelectionGap::Cut);
-                continue;
-            }
-            whole_bodies.push((index, body));
-        }
-        let (places, documents): (Vec<usize>, Vec<String>) = whole_bodies.into_iter().unzip();
-        let picked = self
-            .deps
-            .picker
-            .pick(documents, rules, NETWORK_FIELDS)
-            .await;
-        let mut shown: Vec<ExchangeDto> = exchanges.into_iter().map(ExchangeDto::from).collect();
-        for (place, picked) in places.into_iter().zip(picked) {
-            match picked {
-                Picked::NotData => answer.note(NETWORK_BODY, SelectionGap::NotJson),
-                Picked::Values(values, notes) => {
-                    shown[place].body = Some(values);
-                    for note in notes {
-                        answer.note(&note.option, note.gap);
-                    }
-                }
-            }
-        }
-        shown
     }
 
     async fn extract_from(

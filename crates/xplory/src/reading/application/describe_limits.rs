@@ -1,9 +1,9 @@
-use crate::reading::domain::{CrawlScope, MAX_FIELDS, MAX_QUERIES, PassageSearch};
+use crate::reading::domain::{CrawlScope, FieldRule, MAX_FIELDS, MAX_QUERIES, PassageSearch};
 
+use super::network_selection::{MAX_ADDRESS_TEXTS, MAX_FILTERS, MAX_NETWORK_BYTES};
 use super::read_page::MAX_ACTIONS;
 use super::read_pages::{MAX_READS, MAX_SECONDS};
 use super::read_settings::ReadSettings;
-use super::selection::MAX_ADDRESS_TEXTS;
 
 pub struct DescribeLimits {
     settings: ReadSettings,
@@ -25,6 +25,9 @@ impl DescribeLimits {
             ("select.matches.max_chars", PassageSearch::LONGEST_PASSAGE),
             ("select.matches.query", MAX_QUERIES),
             ("select.network.url_contains", MAX_ADDRESS_TEXTS),
+            ("select.network.filters", MAX_FILTERS),
+            ("select.network.bytes", MAX_NETWORK_BYTES),
+            ("select.fields.max_chars", FieldRule::MAX_CHARS),
             ("select.text.max_chars", part_chars),
         ])
     }

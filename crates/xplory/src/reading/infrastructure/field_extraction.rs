@@ -8,14 +8,21 @@ use serde_json_path::JsonPath;
 use xplory_address::WebAddress;
 
 use crate::kernel::written_number;
+use crate::reading::application::{AssetDto, LinkDto};
 use crate::reading::domain::{
     FieldPlace, FieldRule, FieldRules, FieldValue, SelectionGap, SelectionNote,
 };
 
-use super::html_document_extractor::{collapse, markdown, visible_text};
+use super::html_document_extractor::{
+    collapse, is_waiting, links, markdown, resources, visible_text,
+};
 
 const MAX_ITEMS: usize = 1000;
-const MAX_VALUE_CHARS: usize = 20_000;
+#[derive(Default)]
+pub(super) struct FieldEvidence {
+    pub(super) has_match: bool,
+    pub(super) has_placeholder: bool,
+}
 const MAX_TOTAL_CHARS: usize = 2_000_000;
 const MAX_DESCENTS: usize = 2;
 const MAX_VISITS: usize = 5_000_000;
@@ -23,8 +30,9 @@ const LARGEST_WHOLE_NUMBER: f64 = 9_007_199_254_740_992.0;
 const ADDRESS_ATTRIBUTES: [&str; 4] = ["href", "src", "action", "poster"];
 
 pub(super) struct FieldExtraction<'a> {
-    base: Option<&'a WebAddress>,
+    origin: Option<(&'a WebAddress, &'a WebAddress)>,
     left_chars: usize,
+    evidence: FieldEvidence,
     found: BTreeMap<String, Findings>,
 }
 
@@ -47,16 +55,18 @@ impl<'a> FieldExtraction<'a> {
     pub(super) fn of(
         scope: FieldScope<'_>,
         rules: &FieldRules,
-        base: Option<&'a WebAddress>,
+        origin: Option<(&'a WebAddress, &'a WebAddress)>,
         path: &str,
-    ) -> (Value, Vec<SelectionNote>) {
+    ) -> (Value, Vec<SelectionNote>, FieldEvidence) {
         let mut extraction = Self {
-            base,
+            origin,
+            evidence: FieldEvidence::default(),
             left_chars: MAX_TOTAL_CHARS,
             found: BTreeMap::new(),
         };
         let value = extraction.object(scope, rules, path);
-        (value, extraction.notes())
+        let evidence = std::mem::take(&mut extraction.evidence);
+        (value, extraction.notes(), evidence)
     }
 
     fn object(&mut self, scope: FieldScope<'_>, rules: &FieldRules, path: &str) -> Value {
@@ -72,6 +82,13 @@ impl<'a> FieldExtraction<'a> {
 
     fn field(&mut self, scope: FieldScope<'_>, rule: &FieldRule, path: &str) -> Value {
         match (rule.place(), scope.element) {
+            (FieldPlace::Current, _) => {
+                self.findings(path).has_value = true;
+                match rule.value() {
+                    FieldValue::Object(fields) => self.object(scope, fields, path),
+                    _ => unreachable!(),
+                }
+            }
             (FieldPlace::Data(place), _) => {
                 let Some((found, data)) = JsonPath::parse(place).ok().zip(scope.data) else {
                     return nothing(rule);
@@ -139,6 +156,7 @@ impl<'a> FieldExtraction<'a> {
 
     fn data_value(&mut self, found: &Value, rule: &FieldRule, path: &str) -> Value {
         self.findings(path).has_value = true;
+        self.evidence.has_match |= !matches!(rule.value(), FieldValue::Object(_));
         match (rule.value(), found) {
             (FieldValue::Object(rules), _) => {
                 self.left_chars = self.left_chars.saturating_sub(1);
@@ -154,7 +172,7 @@ impl<'a> FieldExtraction<'a> {
                 self.findings(path).has_unread_number = true;
                 Value::Null
             }
-            (_, Value::String(text)) => Value::String(self.bounded(text.clone(), path)),
+            (_, Value::String(text)) => Value::String(self.bounded(text.clone(), rule, path)),
             _ => {
                 let length = found.to_string().len();
                 let is_too_long = length > self.left_chars;
@@ -214,6 +232,23 @@ impl<'a> FieldExtraction<'a> {
             };
             return self.object(scope, rules, path);
         }
+        if let Some((base, address)) = self.origin {
+            match rule.value() {
+                FieldValue::Links => {
+                    return self.collection(
+                        links(element, base, address).into_iter().map(LinkDto::from),
+                        path,
+                    );
+                }
+                FieldValue::Assets => {
+                    return self.collection(
+                        resources(element, base).into_iter().map(AssetDto::from),
+                        path,
+                    );
+                }
+                _ => {}
+            }
+        }
         let written = match attribute {
             Some(name) => match element.attr(name) {
                 Some(value) => self.attribute(name, value),
@@ -226,10 +261,36 @@ impl<'a> FieldExtraction<'a> {
             },
         };
         self.findings(path).has_value = true;
+        let waiting = attribute.is_none() && is_waiting(element, &written);
+        self.evidence.has_placeholder |= waiting && !rule.is_optional();
+        self.evidence.has_match |= !waiting && !written.trim().is_empty();
         if *rule.value() != FieldValue::Number {
-            return Value::String(self.bounded(written, path));
+            return Value::String(self.bounded(written, rule, path));
         }
         self.number(&written, path)
+    }
+
+    fn collection(
+        &mut self,
+        items: impl Iterator<Item = impl serde::Serialize>,
+        path: &str,
+    ) -> Value {
+        let mut values = Vec::new();
+        self.findings(path).has_value = true;
+        for item in items {
+            let Ok(value) = serde_json::to_value(item) else {
+                break;
+            };
+            let size = value.to_string().len();
+            if values.len() >= MAX_ITEMS || size > self.left_chars {
+                self.findings(path).is_cut = true;
+                break;
+            }
+            self.left_chars -= size;
+            values.push(value);
+        }
+        self.evidence.has_match |= !values.is_empty();
+        Value::Array(values)
     }
 
     fn number(&mut self, written: &str, path: &str) -> Value {
@@ -243,15 +304,15 @@ impl<'a> FieldExtraction<'a> {
         if !ADDRESS_ATTRIBUTES.contains(&name) {
             return value.to_owned();
         }
-        self.base
-            .and_then(|base| base.join(value).ok())
+        self.origin
+            .and_then(|(base, _)| base.join(value).ok())
             .map_or_else(|| value.to_owned(), |address| address.as_str().to_owned())
     }
 
-    fn bounded(&mut self, text: String, path: &str) -> String {
+    fn bounded(&mut self, text: String, rule: &FieldRule, path: &str) -> String {
         let length = text.chars().count();
-        let allowed = MAX_VALUE_CHARS.min(self.left_chars);
-        self.left_chars = self.left_chars.saturating_sub(length.max(1));
+        let allowed = rule.max_chars().min(self.left_chars);
+        self.left_chars = self.left_chars.saturating_sub(length.min(allowed).max(1));
         if length <= allowed {
             return text;
         }
