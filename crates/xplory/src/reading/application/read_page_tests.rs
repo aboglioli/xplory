@@ -162,6 +162,7 @@ struct Scene {
     rendering_takes: Duration,
     site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
     budget: Option<u64>,
+    settings: ReadSettings,
 }
 
 impl Default for Scene {
@@ -178,6 +179,7 @@ impl Default for Scene {
             rendering_takes: Duration::ZERO,
             site_resolvers: Vec::new(),
             budget: None,
+            settings: ReadSettings::default(),
         }
     }
 }
@@ -296,7 +298,7 @@ impl Scene {
                 ids: Arc::new(UuidV7IdGenerator),
                 clock: Arc::<MemoryClock>::clone(&clock),
                 budget: Budget::new(Arc::<MemoryBudgetKeeper>::clone(&budget)),
-                settings: ReadSettings::default(),
+                settings: self.settings,
             },
             Duration::from_secs(30 * 24 * 3600),
         );
@@ -1044,6 +1046,115 @@ async fn what_the_site_says_survives_a_page_that_refuses_to_load() {
     let content = read.content.unwrap();
     assert_eq!(content.metadata.unwrap().title.unwrap(), "A video");
     assert!(content.markdown.is_none());
+    assert_eq!(
+        serde_json::to_value(&read.notes).unwrap(),
+        json!([{ "option": "select.markdown", "code": "unavailable" }])
+    );
+    let again = reading(&fixture, command(&["metadata", "markdown"], None)).await;
+    assert!(!again.cached, "half an answer is not kept for later");
+}
+
+#[tokio::test]
+async fn what_the_site_says_is_never_the_answer_to_a_read_that_needs_a_browser() {
+    let scene = |can_render, rendered_status| {
+        fixture_with(
+            Ok((200, ARTICLE)),
+            can_render,
+            rendered_status,
+            vec![described("A video")],
+        )
+    };
+    for (body, max_cost, can_render, rendered_status, code) in [
+        (
+            json!({ "page": { "render": true }, "select": { "metadata": true } }),
+            1,
+            true,
+            200,
+            FailureCodeDto::BudgetExceeded,
+        ),
+        (
+            json!({ "select": { "metadata": true, "screenshot": true } }),
+            4,
+            true,
+            200,
+            FailureCodeDto::BudgetExceeded,
+        ),
+        (
+            json!({ "page": { "render": true }, "select": { "metadata": true } }),
+            100,
+            false,
+            200,
+            FailureCodeDto::RenderUnavailable,
+        ),
+        (
+            json!({ "select": { "metadata": true, "screenshot": true } }),
+            100,
+            false,
+            200,
+            FailureCodeDto::RenderUnavailable,
+        ),
+        (
+            json!({ "page": { "wait_for": "h1" }, "select": { "metadata": true } }),
+            100,
+            false,
+            200,
+            FailureCodeDto::RenderUnavailable,
+        ),
+        (
+            json!({ "page": { "render": true }, "select": { "metadata": true } }),
+            100,
+            true,
+            500,
+            FailureCodeDto::HttpError,
+        ),
+    ] {
+        let fixture = scene(can_render, rendered_status);
+        let mut command = asking(body.clone());
+        command.request.limits.max_cost = Some(max_cost);
+        for _ in 0..2 {
+            let read = reading(&fixture, command.clone()).await;
+            assert!(!read.ok && !read.cached, "{body} {max_cost}: {read:?}");
+            assert_eq!(read.failure.unwrap().code, code, "{body} {max_cost}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn asking_the_site_never_takes_the_budget_the_page_needs() {
+    for (body, max_cost, via, cost) in [
+        (
+            json!({ "page": { "render": true }, "select": { "metadata": true, "screenshot": true } }),
+            5,
+            "browser:scripted",
+            5,
+        ),
+        (
+            json!({ "page": { "render": true }, "select": { "metadata": true, "screenshot": true } }),
+            6,
+            "browser:scripted",
+            6,
+        ),
+        (
+            json!({ "select": { "metadata": true, "markdown": true } }),
+            1,
+            "fetch",
+            1,
+        ),
+        (
+            json!({ "select": { "metadata": true } }),
+            1,
+            "site:describing",
+            1,
+        ),
+    ] {
+        let fixture = fixture_with(Ok((200, ARTICLE)), true, 200, vec![described("A video")]);
+        let mut command = asking(body.clone());
+        command.request.limits.max_cost = Some(max_cost);
+        let read = reading(&fixture, command).await;
+        assert!(read.ok, "{body} {max_cost}: {read:?}");
+        assert_eq!(read.via.as_deref(), Some(via), "{body} {max_cost}");
+        assert_eq!(read.cost, cost, "{body} {max_cost}");
+    }
 }
 
 #[tokio::test]
@@ -2053,4 +2164,161 @@ async fn a_body_a_later_read_uses_again_outlives_the_first_read() {
         .await
         .unwrap();
     assert!(kept.content.is_some());
+}
+
+#[tokio::test]
+async fn an_area_that_scripts_still_have_to_fill_is_read_with_a_browser() {
+    let prose = "<p>A sentence that says something about the shop and its history.</p>".repeat(8);
+    let page = |area: &str, script: &str| -> &'static str {
+        format!("<html><head><title>Shop</title></head><body>{prose}{area}{script}</body></html>")
+            .leak()
+    };
+    let script = "<script src=\"/app.js\"></script>";
+    let markdown = json!({ "markdown": true });
+    let optional = json!({ "fields": { "price": { "selector": ".price", "optional": true } } });
+    for (area, script, select, opened) in [
+        ("<div id=\"stock\"></div>", script, &markdown, 1),
+        ("<div id=\"stock\">Loading...</div>", script, &markdown, 1),
+        (
+            "<div id=\"stock\">Loading the products of this shop</div>",
+            script,
+            &markdown,
+            1,
+        ),
+        (
+            "<div id=\"stock\" aria-busy=\"true\">One moment</div>",
+            script,
+            &markdown,
+            1,
+        ),
+        (
+            "<div id=\"stock\">Buscando productos…</div>",
+            script,
+            &markdown,
+            1,
+        ),
+        ("<div id=\"stock\">$ 19</div>", script, &markdown, 0),
+        (
+            "<div id=\"stock\"><img src=\"a.png\"></div>",
+            script,
+            &markdown,
+            0,
+        ),
+        ("<div id=\"stock\"></div>", script, &optional, 0),
+        ("<div id=\"stock\"></div>", "", &markdown, 0),
+        ("<div id=\"stock\">Loading...</div>", "", &markdown, 0),
+    ] {
+        let fixture = fixture(Ok((200, page(area, script))), true);
+        let read = reading(
+            &fixture,
+            asking(json!({ "scope": { "include": "#stock" }, "select": select })),
+        )
+        .await;
+        let requests = fixture.renderer.requests.lock().unwrap().len();
+        assert_eq!(requests, opened, "{area} {script} {select}: {read:?}");
+    }
+    let whole = page("<main>Loading the products of this shop...</main>", script);
+    let fixture = fixture(Ok((200, whole)), true);
+    reading(&fixture, asking(json!({ "select": markdown }))).await;
+    assert_eq!(fixture.renderer.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_selector_no_page_can_use_is_refused_before_anything_is_opened() {
+    let fixture = fixture(Ok((200, ARTICLE)), true);
+    for (page, field) in [
+        (json!({ "wait_for": "[" }), "page.wait_for"),
+        (
+            json!({ "actions": [
+                { "do": "click", "selector": "#buy" },
+                { "do": "click", "selector": "div:foo((" }
+            ] }),
+            "page.actions[1].selector",
+        ),
+    ] {
+        let error = fixture
+            .application
+            .read_page
+            .execute(asking(json!({ "page": page })))
+            .await
+            .unwrap_err();
+        assert!(error.is_about(field), "{error}");
+    }
+    assert!(fixture.renderer.requests.lock().unwrap().is_empty());
+    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_page_in_the_place_of_the_content_is_told_in_a_note() {
+    const SIGN_IN: &str = "<html><head><title>Shop</title></head><body><h1>Sign in</h1>\
+        <form><input name=\"user\"><input type=\"password\"></form></body></html>";
+    let fixture = fixture(Ok((200, SIGN_IN)), false);
+    let read = reading(&fixture, asking(json!({ "select": { "text": true } }))).await;
+    assert!(read.ok);
+    assert_eq!(
+        serde_json::to_value(&read.notes).unwrap(),
+        json!([{ "option": "page", "code": "gated" }])
+    );
+    let mut wanted = asking(json!({ "select": { "text": true } }));
+    wanted.request.url = "https://example.com/login".to_owned();
+    assert!(reading(&fixture, wanted).await.notes.is_empty());
+}
+
+#[tokio::test]
+async fn a_batch_starts_no_read_once_it_holds_as_much_as_it_may_return() {
+    let fixture = Scene {
+        settings: ReadSettings {
+            max_batch_bytes: 100,
+            ..ReadSettings::default()
+        },
+        ..Scene::default()
+    }
+    .staged();
+    let read = json!({ "url": "https://example.com/a", "select": { "text": true } });
+    let batch = fixture
+        .application
+        .read_pages
+        .execute(
+            caller(&[Capability::Read]),
+            serde_json::from_value(json!({ "reads": vec![read; 9] })).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(batch.reads.len(), 9);
+    assert!(batch.reads[0].ok);
+    let last = batch.reads[8].failure.as_ref().unwrap();
+    assert_eq!(last.code, FailureCodeDto::TooLarge);
+    assert!(last.detail.contains("before this read started"), "{last:?}");
+}
+
+#[tokio::test]
+async fn a_crawl_stops_once_it_holds_as_much_as_it_may_return() {
+    let fixture = Scene {
+        whole: Ok((
+            200,
+            "<html><body><p>Links</p><a href=\"/a\">A</a><a href=\"/b\">B</a></body></html>",
+        )),
+        can_render: false,
+        settings: ReadSettings {
+            max_batch_bytes: 1,
+            ..ReadSettings::default()
+        },
+        ..Scene::default()
+    }
+    .staged();
+    let request = json!({ "reads": [{ "url": "https://example.com/start" }], "follow": true });
+    let crawl = fixture
+        .application
+        .read_pages
+        .execute(
+            caller(&[Capability::Read]),
+            serde_json::from_value(request).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(crawl.reads.len(), 1);
+    assert_eq!(
+        serde_json::to_value(crawl.follow.unwrap()).unwrap(),
+        json!({ "stopped": "max_bytes", "unread_links": 2 })
+    );
 }

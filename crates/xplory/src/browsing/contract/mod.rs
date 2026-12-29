@@ -1,6 +1,7 @@
 mod facade;
 mod network_filter;
 mod page_action;
+mod selector_syntax;
 
 pub use facade::{
     AccessibleNode, BrowserTrafficDto, BrowsingFacade, PageExchangeDto, RenderPageCommand,

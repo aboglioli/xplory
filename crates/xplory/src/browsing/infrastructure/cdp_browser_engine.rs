@@ -47,6 +47,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_EXCHANGES: usize = 2000;
 const MAX_CAPTURED_BODIES: usize = 20;
 const MAX_CAPTURED_CHARS: usize = 200_000;
+const MAX_BODY_BUFFER_BYTES: i64 = 4 * 1024 * 1024;
+const MAX_BODIES_BUFFER_BYTES: i64 = 32 * 1024 * 1024;
 const MAX_ACCESSIBILITY_NODES: usize = 3000;
 const MAX_WAIT_ACTION: Duration = PageAction::LONGEST_WAIT;
 const MAX_WAIT_FOR_BODIES: Duration = Duration::from_secs(2);
@@ -63,7 +65,7 @@ const SETTLE_SCRIPT: &str = r#"() => new Promise((resolve) => {
   observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
 })"#;
 const WITH_FRAMES: &str = r#"const __within = (selector) => {
-  const parts = selector.split(' >> ');
+  const parts = selector.split(' >> ').map((part) => part.trim());
   const own = parts.pop();
   let root = document;
   for (const part of parts) {
@@ -385,9 +387,14 @@ impl CdpBrowserEngine {
                 .await
                 .map_err(cdp_failure)?;
         }
-        page.execute(EnableParams::default())
-            .await
-            .map_err(cdp_failure)?;
+        page.execute(
+            EnableParams::builder()
+                .max_total_buffer_size(MAX_BODIES_BUFFER_BYTES)
+                .max_resource_buffer_size(MAX_BODY_BUFFER_BYTES)
+                .build(),
+        )
+        .await
+        .map_err(cdp_failure)?;
         let header_writer = if options.headers.is_empty() && options.blocked.is_empty() {
             None
         } else {

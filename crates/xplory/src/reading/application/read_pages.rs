@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::stream;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, to_vec};
 use tokio::time::Instant;
 
 use crate::access::contract::Caller;
@@ -168,6 +168,13 @@ pub struct BatchReadDto {
 pub struct ReadPages {
     read_page: Arc<ReadPage>,
     crawl_site: CrawlSite,
+    max_bytes: u64,
+}
+
+#[derive(Default)]
+struct Gathered {
+    cost: AtomicU64,
+    bytes: AtomicU64,
 }
 
 struct BatchRead {
@@ -177,10 +184,11 @@ struct BatchRead {
 }
 
 impl ReadPages {
-    pub fn new(read_page: Arc<ReadPage>) -> Self {
+    pub fn new(read_page: Arc<ReadPage>, max_bytes: u64) -> Self {
         Self {
-            crawl_site: CrawlSite::new(Arc::clone(&read_page)),
+            crawl_site: CrawlSite::new(Arc::clone(&read_page), max_bytes),
             read_page,
+            max_bytes,
         }
     }
 
@@ -227,17 +235,17 @@ impl ReadPages {
         let deadline = limits
             .max_seconds
             .map(|seconds| Instant::now() + Duration::from_secs(seconds));
-        let spent = AtomicU64::new(0);
+        let gathered = Gathered::default();
         let reads: Vec<BatchReadDto> = stream::iter(reads.into_iter().enumerate())
             .map(|(index, read)| (index, batch_read(index, read, &defaults)))
             .map(|(index, read)| {
-                self.answer(&caller, index, read, limits.max_cost, deadline, &spent)
+                self.answer(&caller, index, read, limits.max_cost, deadline, &gathered)
             })
             .buffered(READS_AT_ONCE)
             .collect()
             .await;
         Ok(ReadBatchDto {
-            cost: spent.load(Ordering::Relaxed),
+            cost: gathered.cost.load(Ordering::Relaxed),
             reads,
             follow: None,
         })
@@ -250,30 +258,39 @@ impl ReadPages {
         read: BatchRead,
         budget: Option<u64>,
         deadline: Option<Instant>,
-        spent: &AtomicU64,
+        gathered: &Gathered,
     ) -> BatchReadDto {
         let BatchRead { key, url, request } = read;
         let request = match request {
             Ok(request) => request,
             Err(error) => return BatchReadDto::unread(key, url, FailureDto::of(&error)),
         };
-        let missed = if budget.is_some_and(|budget| spent.load(Ordering::Relaxed) >= budget) {
-            Some((FailureCodeDto::BudgetExceeded, "max_cost"))
+        let spent = gathered.cost.load(Ordering::Relaxed);
+        let is_too_large = gathered.bytes.load(Ordering::Relaxed) >= self.max_bytes;
+        let missed = if budget.is_some_and(|budget| spent >= budget) {
+            Some((FailureCodeDto::BudgetExceeded, "reached its max_cost"))
+        } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            Some((FailureCodeDto::Timeout, "reached its max_seconds"))
         } else {
-            deadline
-                .is_some_and(|deadline| Instant::now() >= deadline)
-                .then_some((FailureCodeDto::Timeout, "max_seconds"))
+            is_too_large.then_some((
+                FailureCodeDto::TooLarge,
+                "holds as much content as this server returns",
+            ))
         };
-        if let Some((code, limit)) = missed {
-            let detail = format!("the batch reached its {limit} before this read started");
+        if let Some((code, reason)) = missed {
+            let detail = format!("the batch {reason} before this read started");
             let failure = FailureDto::new(code, detail, RetryAdvice::WithChanges);
             return BatchReadDto::unread(key, url, failure);
         }
         let command = request.into_command(caller.clone());
         match self.read_page.execute(command).await {
             Ok(answer) => {
-                spent.fetch_add(answer.cost, Ordering::Relaxed);
-                BatchReadDto::read(key, answer)
+                gathered.cost.fetch_add(answer.cost, Ordering::Relaxed);
+                let read = BatchReadDto::read(key, answer);
+                gathered
+                    .bytes
+                    .fetch_add(read.content_bytes(), Ordering::Relaxed);
+                read
             }
             Err(error) => {
                 let error = error.within(&format!("reads[{index}]"));
@@ -297,6 +314,13 @@ impl ReadDefaults {
 }
 
 impl BatchReadDto {
+    pub(super) fn content_bytes(&self) -> u64 {
+        self.content
+            .as_ref()
+            .and_then(|content| to_vec(content).ok())
+            .map_or(0, |written| written.len() as u64)
+    }
+
     pub(super) fn read(key: Option<String>, read: ReadDto) -> Self {
         Self {
             key,

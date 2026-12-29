@@ -27,6 +27,11 @@ const APPLICATION: &str = r#"<!doctype html><html><head><title>App</title></head
   document.getElementById('root').innerHTML = '<ul>' + data.items.map((item) => `<li class="item">${item.name}</li>`).join('') + '</ul><button id="more" onclick="this.textContent=\'Done\'">More</button><input id="name"><select id="size"><option value="s">S</option><option value="m">M</option></select><input type="checkbox" id="gift">';
 });</script></body></html>"#;
 
+const HEAVY: &str = r#"<!doctype html><html><head><title>Heavy</title></head><body>
+<script>fetch('/api/items').then((r) => r.text()).then(() => fetch('/api/heavy')).then((r) => r.text()).then((text) => {
+  document.body.innerHTML = '<p class="done">' + text.length + '</p>';
+});</script></body></html>"#;
+
 const FEED: &str = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>News</title><link>https://news.example/</link>
 <item><title>First entry</title><link>https://news.example/1</link><description>About the first</description></item>
 <item><title>Second entry</title><link>https://news.example/2</link><description>About the second</description></item></channel></rss>"#;
@@ -50,6 +55,10 @@ pub(super) fn pages() -> Router {
             get(|| async { ([("content-type", "text/plain")], "Plain notes about Nova") }),
         )
         .route("/echo", get(echo))
+        .route("/members", get(|| async { Redirect::temporary("/login") }))
+        .route("/login", get(|| async { Html("<title>Welcome</title><p>Who are you?</p>") }))
+        .route("/heavy", get(|| async { Html(HEAVY) }))
+        .route("/api/heavy", get(|| async { Json(json!({ "filler": "a".repeat(6 * 1024 * 1024) })) }))
         .route("/moved", get(|| async { Redirect::temporary("/nova") }))
         .route(
             "/slow",

@@ -70,6 +70,8 @@ pub enum FollowStop {
     MaxPages,
     MaxCost,
     MaxSeconds,
+    /// The answer is as large as this server returns.
+    MaxBytes,
 }
 
 pub(super) struct CrawlStart {
@@ -79,11 +81,15 @@ pub(super) struct CrawlStart {
 
 pub(super) struct CrawlSite {
     read_page: Arc<ReadPage>,
+    max_bytes: u64,
 }
 
 impl CrawlSite {
-    pub(super) fn new(read_page: Arc<ReadPage>) -> Self {
-        Self { read_page }
+    pub(super) fn new(read_page: Arc<ReadPage>, max_bytes: u64) -> Self {
+        Self {
+            read_page,
+            max_bytes,
+        }
     }
 
     pub(super) async fn execute(
@@ -121,6 +127,7 @@ impl CrawlSite {
         let mut frontier = CrawlFrontier::new(start, scope);
         let mut key = key;
         let mut cost = 0;
+        let mut bytes = 0;
         let mut stopped = FollowStop::Finished;
         let mut reads = Vec::new();
         loop {
@@ -137,6 +144,10 @@ impl CrawlSite {
             }
             if Instant::now() >= deadline {
                 stopped = FollowStop::MaxSeconds;
+                break;
+            }
+            if bytes >= self.max_bytes {
+                stopped = FollowStop::MaxBytes;
                 break;
             }
             let targets = frontier.take(PAGES_AT_ONCE);
@@ -157,6 +168,7 @@ impl CrawlSite {
                     }
                 };
                 cost += read.cost;
+                bytes += read.content_bytes();
                 frontier.discover(target, &landed_on, &links);
                 reads.push(BatchReadDto {
                     key: key.take(),

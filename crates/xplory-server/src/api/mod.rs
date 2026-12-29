@@ -3,6 +3,7 @@ mod idempotency;
 mod meta;
 mod problem;
 mod reads;
+mod request_rules;
 mod request_span;
 mod scripts;
 mod search;

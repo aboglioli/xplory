@@ -3,9 +3,6 @@ use serde_json::Value;
 
 use crate::watching::domain::{CheckVerdict, Watch, WatchCheck, WatchCondition, WatchedSource};
 
-const REDACTED: &str = "redacted";
-const PLAIN_ACTION_FIELDS: [&str; 5] = ["do", "selector", "contains", "key", "milliseconds"];
-
 /// Whether a watch is being checked.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,8 +105,8 @@ impl From<&Watch> for WatchDto {
                 WatchState::Active
             },
             paused_because: watch.paused_because().map(str::to_owned),
-            read: match &plan.source {
-                WatchedSource::Page { request, .. } => Some(without_secrets(request)),
+            read: match plan.source.without_secrets() {
+                WatchedSource::Page { request, .. } => Some(shown(request)),
                 WatchedSource::Program { .. } => None,
             },
             run: match &plan.source {
@@ -154,28 +151,11 @@ impl From<&WatchCheck> for WatchCheckDto {
     }
 }
 
-fn without_secrets(request: &Value) -> Value {
-    let mut request = request.clone();
+fn shown(request: Value) -> Value {
+    let mut request = request;
     if let Some(fields) = request.as_object_mut() {
         fields.remove("url");
         fields.retain(|_, group| group.as_object().is_none_or(|options| !options.is_empty()));
-    }
-    let redact = |value: &mut Value| *value = Value::from(REDACTED);
-    for group in ["/request/headers", "/request/cookies"] {
-        if let Some(values) = request.pointer_mut(group).and_then(Value::as_object_mut) {
-            values.values_mut().for_each(redact);
-        }
-    }
-    if let Some(actions) = request
-        .pointer_mut("/page/actions")
-        .and_then(Value::as_array_mut)
-    {
-        actions
-            .iter_mut()
-            .filter_map(Value::as_object_mut)
-            .flat_map(|action| action.iter_mut())
-            .filter(|(name, _)| !PLAIN_ACTION_FIELDS.contains(&name.as_str()))
-            .for_each(|(_, value)| redact(value));
     }
     request
 }

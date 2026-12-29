@@ -211,7 +211,10 @@ in any row of the table above except `html` and `markdown`. Try it first for pri
 value is `null` or `[]`), `not_a_number`, `no_article` (you got the whole page), `cut` (too many or too long; for a text it also has
 `total_chars`, `offset`, `returned_chars` and `next_offset`, which is absent at the end), `page_cut` (the page was larger than a
 browser read keeps), `not_markup` (a PDF, a text or a JSON has no elements for a CSS selector), `not_json` and `unavailable` (the body
-of a request was not JSON, or the browser no longer had it).
+of a request was not JSON, or the browser no longer had it; on a part, the page did not load and you only got what the site says about it).
+
+`{"option": "page", "code": "gated"}` means that a sign-in or a consent page seems to have answered instead of the content. The read is
+still `ok`: look at it before you trust it, and ask the person whose account it is when it needs one.
 
 When a field was missing on a page with scripts, xplory has already tried the browser if your key has `render`. Mark a field the page may
 not have as `optional`: it costs no browser read and leaves no note.
@@ -266,7 +269,10 @@ For a list split in pages, `"follow": {"next": "a[rel=next]", "max_pages": 10}` 
 with it.
 
 `scope` and `select` never hide the links to follow. `follow` in the answer has `stopped`, why it ended (`finished`, `max_pages`, `max_cost`,
-`max_seconds`), and `unread_links`, how many links were left. To map a site first, ask only for `"select": {"links": true}`. Always give `include_paths` when you know them.
+`max_seconds`, `max_bytes`), and `unread_links`, how many links were left. To map a site first, ask only for `"select": {"links": true}`. Always give `include_paths` when you know them.
+
+A batch also has a size: once its answers hold `limits.batch["reads.content.bytes"]` of `GET /v1/capabilities`, no other read starts. Those
+that did not start answer `too_large`; send them again in another batch, or ask each read for less.
 
 ## Watch a page
 
@@ -284,6 +290,8 @@ with it.
 - `read.select` must ask for exactly one of `text`, `markdown`, `html`, `metadata`, `links`, `fields` or `matches`; without it, `text`. For a
   number, name one field: the price, not the whole page. Look at `last_number` in the answer: it is what the first check saw. A watch
   that found no number to compare is refused.
+- A check that finds a sign-in or a consent page is a failed check, never a change.
+- Only the latest notice waits to be delivered: when the page changes again before it was sent, the newer one takes its place.
 - To watch what a stored program returns, send `"run": {"program": "name", "input": ...}` instead of `url` and `read`.
 - The values of headers, cookies and typed texts come back as `redacted`, and the input of a program not at all.
 - `PATCH /v1/watches/{id}` with `{"state": "paused"}` or `active`, `POST /v1/watches/{id}/checks` to check now,
@@ -350,7 +358,7 @@ One call does any number of `steps`, in order, and then takes what `scope` and `
 
 The whole request is checked before the first step, and two calls at the same time never mix their steps. When a step fails, `errors` names it (`steps[1]`), the rest is not
 tried and the ones before it stay done. A selector in an action is CSS, `text=Visible text` or
-`role=button[name="Text"]`. In a script the page also has `content`, `text`, `screenshot`, `$eval`, `$$eval`,
+`role=button[name="Text"]`; one that is not well formed is refused before anything is done. In a script the page also has `content`, `text`, `screenshot`, `$eval`, `$$eval`,
 `textContent`, `getAttribute`, `count`, `isVisible` and `title` (CSS only); `GET /v1/run` has the full
 list. Close the session when done; idle ones are closed
 for you. A session opened with `{"profile": "name"}` starts with that profile's stored cookies, if your key is

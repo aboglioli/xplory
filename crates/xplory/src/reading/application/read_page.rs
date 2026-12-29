@@ -20,6 +20,7 @@ use crate::reading::domain::{
     ReadRecordRepository, ReadStep, ReadWay, RenderPolicy, RenderRequest, RequestCookie,
     RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall,
     SiteMetadataResolver, StepReason, StoredContent, TraceOutcome, TraceStep, shortfall_of,
+    stands_before_the_content,
 };
 
 use super::content_archive::{ContentArchive, KeptContent};
@@ -466,7 +467,15 @@ impl ReadPage {
 
     async fn ask_the_site(&self, read: &ParsedRead, progress: &mut Progress) {
         let cost = self.deps.settings.cost_of(ReadStep::Site);
-        if !progress.hold.can_spend(cost) {
+        let is_enough =
+            read.render != RenderPolicy::Required && read.needs.is_met_by_a_description();
+        let cost_of_the_page = read
+            .plan
+            .steps()
+            .first()
+            .filter(|_| !is_enough)
+            .map_or(Cost::FREE, |step| self.deps.settings.cost_of(*step));
+        if !progress.hold.can_spend(cost + cost_of_the_page) {
             return;
         }
         progress.hold.spend(cost);
@@ -486,12 +495,11 @@ impl ReadPage {
                     return;
                 }
             };
-            let shortfall =
-                if read.render == RenderPolicy::Required || !read.needs.is_met_by_a_description() {
-                    Some(Shortfall::Parts)
-                } else {
-                    metadata.title.is_none().then_some(Shortfall::Title)
-                };
+            let shortfall = if is_enough {
+                metadata.title.is_none().then_some(Shortfall::Title)
+            } else {
+                Some(Shortfall::Parts)
+            };
             progress.trace.push(TraceStep::read(
                 &way,
                 shortfall,
@@ -500,14 +508,28 @@ impl ReadPage {
                 cost,
             ));
             progress.site_metadata = Some(metadata.clone());
+            if !read.needs.may_settle_for_a_description(read.render) {
+                return;
+            }
+            let mut answer = ReadAnswer::default();
+            for part in read.needs.beyond_a_description() {
+                answer.note(
+                    &format!("select.{}", part.as_str()),
+                    SelectionGap::Unavailable,
+                );
+            }
             progress.answer = Some((
                 way,
                 StepAnswer {
                     final_address: read.address.clone(),
                     status: 200,
                     metadata: Some(metadata),
-                    answer: ReadAnswer::default(),
-                    reuse: Reuse::Anyone,
+                    answer,
+                    reuse: if is_enough {
+                        Reuse::Anyone
+                    } else {
+                        Reuse::Nobody
+                    },
                     shortfall,
                 },
             ));
@@ -845,9 +867,13 @@ impl ReadPage {
         reuse: Reuse,
     ) -> StepAnswer {
         let shortfall = shortfall_of(read.selection.parts(), &extracted);
+        let is_gated = stands_before_the_content(&read.address, &final_address, &extracted);
         let mut extracted = extracted;
         let metadata = extracted.metadata.take();
         let mut answer = ReadAnswer::of(extracted, &read.selection.windows);
+        if is_gated {
+            answer.note("page", SelectionGap::Gated);
+        }
         answer.content_mut().http = response.filter(|_| read.wants(Part::Http));
         StepAnswer {
             final_address,

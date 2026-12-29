@@ -162,7 +162,7 @@ impl Watch {
                 watch_id: id,
                 owner,
                 name: plan.name.clone(),
-                source: json_of(&plan.source)?,
+                source: json_of(&plan.source.without_secrets())?,
                 condition: json_of(&plan.condition)?,
                 every_minutes: plan.every.minutes(),
                 notify: plan.notify.iter().map(ToString::to_string).collect(),
@@ -508,6 +508,78 @@ mod tests {
             .record_notice_sent(newer.due.check_id, &clock)
             .unwrap();
         assert!(watch.notice().is_none());
+    }
+
+    #[test]
+    fn a_newer_notice_replaces_one_that_was_never_sent() {
+        let clock = clock();
+        let mut watch = watch(WatchCondition::Changes, &clock);
+        for text in ["a", "b", "c"] {
+            see(&mut watch, text, &clock);
+        }
+        let notice = watch.notice().unwrap();
+        assert_eq!(notice.text(), "Now: c\nBefore: b");
+        watch
+            .record_notice_sent(notice.due.check_id, &clock)
+            .unwrap();
+        assert!(watch.notice().is_none());
+    }
+
+    #[test]
+    fn a_failure_never_replaces_a_change_that_was_not_told_yet() {
+        let clock = clock();
+        let mut watch = watch(WatchCondition::Changes, &clock);
+        see(&mut watch, "a", &clock);
+        see(&mut watch, "b", &clock);
+        for _ in 0..FAILURES_BEFORE_A_NOTICE {
+            watch
+                .record_failure("status 503".to_owned(), None, &UuidV7IdGenerator, &clock)
+                .unwrap();
+        }
+        assert_eq!(watch.notice().unwrap().text(), "Now: b\nBefore: a");
+    }
+
+    #[test]
+    fn the_event_of_a_new_watch_holds_no_secret() {
+        let created = |source: WatchedSource| {
+            let mut watch = Watch::create(
+                KeyId::new(Uuid::from_u128(1)),
+                WatchPlan {
+                    name: "Orders".to_owned(),
+                    source: source.clone(),
+                    condition: WatchCondition::Changes,
+                    every: CheckInterval::new(60).unwrap(),
+                    notify: Vec::new(),
+                },
+                &UuidV7IdGenerator,
+                &clock(),
+            )
+            .unwrap();
+            assert_eq!(watch.plan().source, source);
+            let changes = watch.take_changes().unwrap();
+            changes.events()[0].payload().to_json::<Value>().unwrap()
+        };
+        let page = created(WatchedSource::Page {
+            address: "https://shop.example/orders".to_owned(),
+            request: json!({
+                "url": "https://shop.example/orders",
+                "request": {
+                    "headers": { "authorization": "Bearer hush-1" },
+                    "cookies": { "sid": "hush-2" }
+                },
+                "page": { "actions": [
+                    { "do": "type", "selector": "#q", "text": "hush-3" },
+                    { "do": "fill", "selector": "#p", "value": "hush-4" }
+                ] }
+            }),
+        });
+        assert!(!page.to_string().contains("hush"), "{page}");
+        assert!(page.to_string().contains("authorization"), "{page}");
+        let program = created(WatchedSource::Program {
+            name: "orders".to_owned(),
+            input: json!({ "token": "hush-5" }),
+        });
+        assert!(!program.to_string().contains("hush"), "{program}");
     }
 
     #[test]

@@ -7,6 +7,9 @@ use crate::kernel::Result;
 
 use super::watch_condition::Observation;
 
+const REDACTED: &str = "redacted";
+const PLAIN_ACTION_FIELDS: [&str; 5] = ["do", "selector", "contains", "key", "milliseconds"];
+
 #[async_trait]
 pub trait WatchedSourceReader: Send + Sync {
     async fn observe(&self, caller: &Caller, source: &WatchedSource) -> Result<SourceObservation>;
@@ -52,4 +55,38 @@ impl WatchedSource {
             Self::Program { name, .. } => name,
         }
     }
+
+    pub fn without_secrets(&self) -> Self {
+        match self {
+            Self::Page { address, request } => Self::Page {
+                address: address.clone(),
+                request: redacted_request(request.clone()),
+            },
+            Self::Program { name, .. } => Self::Program {
+                name: name.clone(),
+                input: Value::from(REDACTED),
+            },
+        }
+    }
+}
+
+fn redacted_request(mut request: Value) -> Value {
+    let redact = |value: &mut Value| *value = Value::from(REDACTED);
+    for group in ["/request/headers", "/request/cookies"] {
+        if let Some(values) = request.pointer_mut(group).and_then(Value::as_object_mut) {
+            values.values_mut().for_each(redact);
+        }
+    }
+    if let Some(actions) = request
+        .pointer_mut("/page/actions")
+        .and_then(Value::as_array_mut)
+    {
+        actions
+            .iter_mut()
+            .filter_map(Value::as_object_mut)
+            .flat_map(|action| action.iter_mut())
+            .filter(|(name, _)| !PLAIN_ACTION_FIELDS.contains(&name.as_str()))
+            .for_each(|(_, value)| redact(value));
+    }
+    request
 }

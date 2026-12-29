@@ -94,6 +94,7 @@ is the one place that chooses implementations and builds every context from sett
   is not described fails the test that saw it (`crates/xplory-server/src/api/tests/contract.rs`).
 - A watch keeps its due notice in its own row and delivers it after the save, so a notice is sent at least once.
   Sending settles only the check it told about: a newer notice that became due meanwhile stays due.
+  There is one due notice at a time: a newer change replaces one that was never sent, and a failure never does.
   Two servers on one database may both read a watched page; the version check keeps one of the two results.
 - `select.fields` has one form per shape: text, list of one, object. Do not add a second way to write the same thing.
 - A place that starts with `$` is a JSONPath and its root is the thing it is read in: the `data` part of a page, a JSON document,
@@ -102,10 +103,19 @@ is the one place that chooses implementations and builds every context from sett
 - An error names the exact option that was sent (`page.wait_for`, `reads[0].url`, `steps[1].url`), never its group. Its `reason` is one of
   `InvalidReason`, and a conflict names the other option in `conflicts_with`. A key written twice in one object is refused (`api/unique_keys.rs`).
 - A trace step says why it did not answer in `reason`: a `Shortfall` or a `FailureCode`. The words are part of the contract; `detail` is not.
-- An empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content.
+- An empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content. So does an empty
+  area named in `scope` (`has_unfilled_scope`). A short text that says it is loading counts as empty; a page without scripts never does.
+- What the site says about an address settles a read only when no browser was needed (`ReadNeeds::may_settle_for_a_description`). It is then
+  noted part by part and never kept for later reads, and the site is not asked when that would leave too little to read the page.
+- `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
+  watch takes it as a failed check.
+- Selectors of a live page are checked by their shape (`selector_syntax.rs`), not against a list of known names: the browser may know a
+  pseudo-class this code does not. Add no name there.
+- What a request schema cannot say by its types is in `api/request_rules.rs`, and a test fails when a rule loses its place in the description.
 - Keys and profiles have no endpoint. They are managed with the `xplory` command, so a leaked key cannot make another one.
 - A session has one call: the whole request is checked, then its steps run, then the page is read, all under one lease of the session, so
   two calls never mix.
+- `WatchedSource::without_secrets` is what leaves a watch, in its answers and in its events.
 - A watch compares exactly one thing: one part of `read.select`, or what the program in `run` returns. It never answers the values of headers,
   cookies and typed texts, nor the input of the program.
 - No option of a request is ignored in silence: one that cannot apply is a `422`, and a selection that found nothing is a

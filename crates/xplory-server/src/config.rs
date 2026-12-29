@@ -98,6 +98,7 @@ pub(crate) struct ReadConfig {
     pub(crate) cache_seconds: u64,
     pub(crate) ask_sites_for_metadata: bool,
     pub(crate) max_part_chars: usize,
+    pub(crate) max_batch_bytes: u64,
     pub(crate) history_page_size: usize,
 }
 
@@ -297,6 +298,7 @@ impl Config {
         let mut read = defaults.read;
         read.default_max_age = Duration::from_secs(self.read.cache_seconds);
         read.max_part_chars = self.read.max_part_chars;
+        read.max_batch_bytes = self.read.max_batch_bytes.max(1);
         read.history_page_size = self.read.history_page_size.max(1);
         read.partial_cost = Cost::new(self.costs.partial);
         read.fetch_cost = Cost::new(self.costs.fetch);
@@ -463,6 +465,7 @@ impl Default for ReadConfig {
             cache_seconds: 300,
             ask_sites_for_metadata: true,
             max_part_chars: 200_000,
+            max_batch_bytes: 16 * 1024 * 1024,
             history_page_size: 50,
         }
     }

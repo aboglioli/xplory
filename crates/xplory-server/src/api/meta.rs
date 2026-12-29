@@ -16,6 +16,7 @@ use xplory::reading::application::{AttachmentKind, ReadWayDto};
 
 use super::admission::UsageDto;
 use super::problem::ProblemBody;
+use super::request_rules::describe_request_rules;
 use super::{ApiState, Problem, reads, scripts, search, sessions, watches};
 
 const CHOICES_THAT_REFUSE_OTHER_FIELDS: [&str; 3] = ["PageAction", "PageStep", "WatchCondition"];
@@ -262,6 +263,7 @@ pub(super) static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
             choice["additionalProperties"] = json!(false);
         }
     }
+    describe_request_rules(&mut document);
     for answer in answers {
         let properties = document
             .pointer_mut(&format!("/components/schemas/{answer}/properties"))

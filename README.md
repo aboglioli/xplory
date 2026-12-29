@@ -64,6 +64,8 @@ one article per entry, so the same parts and selectors work on them.
 `"follow": true` takes the usual limits, and `"follow": {"next": "a[rel=next]"}` goes through a list page by page. Each answer says its `depth`
 and the page it was `found_on`; `follow` in the answer says why it `stopped` and how many links were left unread.
 
+A batch starts no more reads once its answers hold `read.max_batch_bytes`, 16 MiB unless the operator changes it.
+
 ## What to ask for
 
 `select` names the parts to return and `content` comes back with the same keys. Each one is `true`, or an object with its own options:
@@ -124,7 +126,9 @@ A watch reads one address, or runs one stored program (`run` instead of `url`), 
 when the watch is created, and a watch that could never fire is refused then. A notice goes to the destinations
 named in `notify`, which the operator declares under `[[notices.ntfy]]` or `[[notices.webhook]]`. A webhook body
 is signed: `Xplory-Signature: sha256=<HMAC-SHA256 of the body with the shared secret>`. A notice that cannot be
-delivered is tried again, so a receiver should ignore an `id` it has already seen. Five failed checks in a row
+delivered is tried again, so a receiver should ignore an `id` it has already seen.
+Only the latest one waits: a change found before the last notice was delivered takes its place, and `GET /v1/watches/{id}/checks` keeps them all.
+A sign-in or a consent page is a failed check, not a change. Five failed checks in a row
 send one notice too. Checks spend the budget and use the permissions of the key that made the watch, which needs the `saved` capability.
 
 ```bash

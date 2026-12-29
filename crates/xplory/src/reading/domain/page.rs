@@ -122,6 +122,12 @@ pub struct PageSignals {
     pub has_empty_container: bool,
     #[serde(default)]
     pub has_empty_main: bool,
+    #[serde(default)]
+    pub has_unfilled_scope: bool,
+    #[serde(default)]
+    pub has_password_field: bool,
+    #[serde(default)]
+    pub has_consent_form: bool,
     pub is_plain_text: bool,
 }
 
@@ -157,6 +163,7 @@ pub enum SelectionGap {
     NotMarkup,
     NotJson,
     Unavailable,
+    Gated,
 }
 
 impl SelectionNote {

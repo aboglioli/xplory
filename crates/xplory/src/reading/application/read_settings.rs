@@ -7,6 +7,7 @@ use crate::reading::domain::{ReadStep, SiteRules};
 pub struct ReadSettings {
     pub default_max_age: Duration,
     pub max_part_chars: usize,
+    pub max_batch_bytes: u64,
     pub render_timeout: Duration,
     pub partial_cost: Cost,
     pub fetch_cost: Cost,
@@ -31,6 +32,7 @@ impl Default for ReadSettings {
         Self {
             default_max_age: Duration::from_secs(300),
             max_part_chars: 200_000,
+            max_batch_bytes: 16 * 1024 * 1024,
             render_timeout: Duration::from_secs(30),
             partial_cost: Cost::new(1),
             fetch_cost: Cost::new(1),

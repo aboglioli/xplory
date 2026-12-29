@@ -129,6 +129,16 @@ impl ReadNeeds {
         self.are_met_by(ReadStep::Site)
     }
 
+    pub fn may_settle_for_a_description(&self, render: RenderPolicy) -> bool {
+        render != RenderPolicy::Required && self.browser_option().is_none()
+    }
+
+    pub fn beyond_a_description(&self) -> impl Iterator<Item = Part> + '_ {
+        self.parts
+            .iter()
+            .filter(|part| !ReadStep::Site.answers(*part))
+    }
+
     fn are_met_by(&self, step: ReadStep) -> bool {
         (self.page_option.is_none() || step.drives_a_page())
             && (self.body_option.is_none() || step.reads_the_body())
@@ -310,6 +320,16 @@ pub fn shortfall_of(parts: &RequestedParts, extracted: &ExtractedParts) -> Optio
             || signals.has_empty_main);
     if wants_content && (signals.asks_for_scripting || is_unfilled) {
         return Some(Shortfall::Text);
+    }
+    let wants_the_region = parts.contains_any(&[
+        Part::Text,
+        Part::Markdown,
+        Part::Html,
+        Part::Matches,
+        Part::Links,
+    ]);
+    if wants_the_region && runs_scripts && signals.has_unfilled_scope {
+        return Some(Shortfall::Selection);
     }
     let has_no_title = extracted
         .metadata
@@ -598,6 +618,19 @@ mod tests {
                     }
                     RenderPolicy::Never => Some(vec![ReadStep::Fetch]),
                 };
+                let without = expected.clone().map(|steps| match steps.as_slice() {
+                    [ReadStep::Browser] => steps,
+                    _ => steps
+                        .into_iter()
+                        .filter(|step| *step != ReadStep::Browser)
+                        .collect(),
+                });
+                let planned = ReadPlan::new(render, &wanting(&chosen), BrowserUse::Unavailable);
+                assert_eq!(
+                    planned.ok().map(|plan| plan.steps().to_vec()),
+                    without,
+                    "without a browser: {chosen:?} {render:?}"
+                );
                 let planned = ReadPlan::new(render, &wanting(&chosen), BrowserUse::Available);
                 match (planned, expected) {
                     (Ok(plan), Some(steps)) => {
@@ -618,6 +651,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_description_is_settled_for_only_when_no_browser_was_needed() {
+        let ordinary = wanting(&[Part::Metadata, Part::Markdown]);
+        assert!(ordinary.may_settle_for_a_description(RenderPolicy::Automatic));
+        assert!(ordinary.may_settle_for_a_description(RenderPolicy::Never));
+        assert!(!ordinary.may_settle_for_a_description(RenderPolicy::Required));
+        assert_eq!(
+            ordinary.beyond_a_description().collect::<Vec<_>>(),
+            [Part::Markdown]
+        );
+        let live = wanting(&[Part::Metadata, Part::Screenshot]);
+        assert!(!live.may_settle_for_a_description(RenderPolicy::Automatic));
+        let waiting = ReadNeeds::new(parts(&[Part::Metadata]), Some("page.wait_for"), None);
+        assert!(!waiting.may_settle_for_a_description(RenderPolicy::Automatic));
     }
 
     #[test]

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::{DomainError, Result};
 
+use super::selector_syntax::is_well_formed;
+
 const MAX_SELECTOR_CHARS: usize = 2000;
 const MAX_FILE_NAME_CHARS: usize = 255;
 const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
@@ -153,15 +155,11 @@ pub(crate) fn check_selector(field: &str, selector: &str) -> Result<()> {
             format!("must hold at most {MAX_SELECTOR_CHARS} characters"),
         ));
     }
-    let mut parts = selector.split(FRAME_MARK).map(str::trim);
-    if parts.any(str::is_empty) {
+    let mut frames: Vec<&str> = selector.split(FRAME_MARK).map(str::trim).collect();
+    if frames.iter().any(|part| part.is_empty()) {
         return Err(DomainError::validation(field, "cannot be blank"));
     }
-    let own = selector
-        .rsplit(FRAME_MARK)
-        .next()
-        .unwrap_or_default()
-        .trim();
+    let own = frames.pop().unwrap_or_default();
     if own
         .strip_prefix(TEXT_MARK)
         .is_some_and(|text| text.trim().is_empty())
@@ -177,7 +175,18 @@ pub(crate) fn check_selector(field: &str, selector: &str) -> Result<()> {
             "reads role=button or role=button[name=\"Text\"]",
         ));
     }
-    Ok(())
+    let is_css = !own.starts_with(TEXT_MARK) && !own.starts_with(ROLE_MARK);
+    let malformed = frames
+        .into_iter()
+        .chain(is_css.then_some(own))
+        .find(|part| !is_well_formed(part));
+    match malformed {
+        Some(part) => Err(DomainError::validation(
+            field,
+            format!("is not a valid CSS selector: {part}"),
+        )),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn check_filled(field: &str, text: &str) -> Result<()> {
@@ -279,6 +288,15 @@ mod tests {
                 "selector",
             ),
             (json!({ "do": "click", "selector": "text=" }), "selector"),
+            (json!({ "do": "click", "selector": "[" }), "selector"),
+            (
+                json!({ "do": "wait_for", "selector": "div:foo((" }),
+                "selector",
+            ),
+            (
+                json!({ "do": "hover", "selector": "iframe[ >> text=Pay" }),
+                "selector",
+            ),
             (
                 json!({ "do": "type", "selector": "#q", "text": "" }),
                 "text",
@@ -320,6 +338,8 @@ mod tests {
             "role=button",
             "role=button[name=\"Pay [now]\"]",
             "iframe#pay >> role=link[name=\"\"]",
+            "iframe#pay >> div:has(> .a):nth-child(2 of .b)",
+            "text=a [ b",
         ] {
             let action = PageAction::Fill {
                 selector: selector.to_owned(),

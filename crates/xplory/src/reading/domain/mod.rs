@@ -7,6 +7,7 @@ mod field_rules;
 mod host_resolver;
 mod open_page_reader;
 mod page;
+mod page_gate;
 mod page_renderer;
 mod passage_search;
 mod read_failure;
@@ -35,6 +36,7 @@ pub use page::{
     ExtractedParts, LinkKind, MetadataSource, PageLink, PageMetadata, PageResource, PageSignals,
     ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
 };
+pub use page_gate::stands_before_the_content;
 pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPage};
 pub use passage_search::{FoundPassages, MAX_QUERIES, PassageQueries, PassageQuery, PassageSearch};
 pub use read_failure::{FailureCode, ReadFailure};

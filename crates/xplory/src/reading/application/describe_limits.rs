@@ -36,6 +36,7 @@ impl DescribeLimits {
             ("reads", MAX_READS),
         ]);
         limits.push(("limits.max_seconds", MAX_SECONDS));
+        limits.push(("reads.content.bytes", self.settings.max_batch_bytes));
         limits
     }
 }

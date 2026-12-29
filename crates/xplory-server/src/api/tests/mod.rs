@@ -668,6 +668,7 @@ async fn the_capabilities_say_what_there_is_and_missing_parts_say_they_are_unava
     let limits = &capabilities["limits"];
     assert_eq!(limits["batch"]["reads"], 20);
     assert_eq!(limits["batch"]["follow.max_pages"], 200);
+    assert_eq!(limits["batch"]["reads.content.bytes"], 16 * 1024 * 1024);
     assert_eq!(limits["read"]["page.actions"], 50);
     assert_eq!(limits["session"]["steps"], 50);
     assert_eq!(limits["search"]["limit"], 50);
@@ -1300,6 +1301,19 @@ async fn a_watched_price_is_checked_told_once_and_forgotten_when_removed() {
     let (status, refused) = server.post("/v1/watches", &key, wordless).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(refused["errors"][0]["field"], "condition");
+
+    let gated = json!({
+        "url": format!("{}/members", server.site),
+        "read": { "select": { "text": true } },
+        "condition": { "when": "changes" },
+        "every_minutes": 5,
+    });
+    let (status, refused) = server.post("/v1/watches", &key, gated).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        refused["detail"].as_str().unwrap().contains("sign-in"),
+        "{refused}"
+    );
 
     let paused = server
         .call(

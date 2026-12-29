@@ -82,6 +82,7 @@ impl ReadingApplication {
             deps.site_resolvers.iter().map(Arc::clone).collect(),
             deps.settings.clone(),
         );
+        let max_batch_bytes = deps.settings.max_batch_bytes;
         let describe_limits = DescribeLimits::new(deps.settings.clone());
         let read_page = Arc::new(ReadPage::new(deps));
         Self {
@@ -100,7 +101,7 @@ impl ReadingApplication {
             describe_ways,
             describe_limits,
             read_open_page,
-            read_pages: ReadPages::new(Arc::clone(&read_page)),
+            read_pages: ReadPages::new(Arc::clone(&read_page), max_batch_bytes),
             read_page,
         }
     }

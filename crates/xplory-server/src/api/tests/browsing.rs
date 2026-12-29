@@ -108,6 +108,28 @@ async fn every_page_option(server: &Server, key: &str) {
     .await;
     assert_eq!(nothing["content"], json!({ "network": [] }));
 
+    let heavy = rendered(
+        server,
+        key,
+        json!({
+            "url": format!("{}/heavy", server.site),
+            "page": { "wait_for": ".done" },
+            "select": { "network": { "url_contains": ["/api/"], "body": true } },
+        }),
+    )
+    .await;
+    let kept = heavy["content"]["network"].as_array().unwrap();
+    assert_eq!(kept.len(), 2, "{heavy}");
+    assert!(kept[0]["body"].is_string(), "{}", kept[0]);
+    assert!(
+        kept[1].get("body").is_none(),
+        "the browser kept a body larger than its buffer"
+    );
+    assert_eq!(
+        heavy["notes"],
+        json!([{ "option": "select.network.body", "code": "unavailable" }])
+    );
+
     let (_, document) = server
         .post(
             "/v1/reads",

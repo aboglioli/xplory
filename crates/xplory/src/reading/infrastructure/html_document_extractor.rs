@@ -23,6 +23,12 @@ use crate::reading::domain::{
 use super::field_extraction::{FieldExtraction, FieldScope, check_path};
 
 const MIN_MAIN_TEXT: usize = 20;
+const MAX_PLACEHOLDER_TEXT: usize = 80;
+const PLACEHOLDER_STARTS: [&str; 3] = ["loading", "please wait", "cargando"];
+const PLACEHOLDER_ENDS: [&str; 2] = ["...", "…"];
+const PASSWORD_FIELD: &str = "input[type=password i]";
+const CONSENT_FORM: &str = "form[action*=consent i]";
+const BUSY_REGION: &str = "[aria-busy=true], [role=progressbar]";
 const CONTENT_WITHOUT_TEXT: &str =
     "img, picture, video, audio, object, embed, iframe, input, select, textarea";
 const SKIPPED_ELEMENTS: [&str; 8] = [
@@ -196,6 +202,8 @@ fn extract_parts(
         .transpose()?;
     let selected = selected(page, document, &request.scope)?;
     parts.notes = selected.notes;
+    parts.signals.has_unfilled_scope =
+        request.scope.include.is_some() && is_unfilled(selected.html.root_element(), &[], 1);
     if wants(Part::Links) {
         parts.links = Some(links(&selected.html, &base, &document.address));
     }
@@ -417,6 +425,7 @@ fn signals(html: &Html) -> PageSignals {
         ]
         .iter()
         .any(|phrase| lowered.contains(phrase));
+    let has = |wanted: &'static str| html.select(&fixed_selector(wanted)).next().is_some();
     PageSignals {
         text_length: text.chars().count(),
         script_count: html
@@ -435,6 +444,9 @@ fn signals(html: &Html) -> PageSignals {
                     && element.text().all(|text| text.trim().is_empty())
             }),
         has_empty_main: has_empty_main(html),
+        has_unfilled_scope: false,
+        has_password_field: has(PASSWORD_FIELD),
+        has_consent_form: has(CONSENT_FORM),
         is_plain_text: false,
     }
 }
@@ -457,13 +469,28 @@ fn has_empty_main(html: &Html) -> bool {
             &["header", "nav", "aside", "footer"],
         ),
     };
-    regions.iter().all(|region| {
-        region
-            .select(&fixed_selector(CONTENT_WITHOUT_TEXT))
-            .next()
-            .is_none()
-            && visible_text_outside(*region, around).chars().count() < MIN_MAIN_TEXT
-    })
+    regions
+        .iter()
+        .all(|region| is_unfilled(*region, around, MIN_MAIN_TEXT))
+}
+
+fn is_unfilled(region: ElementRef<'_>, around: &[&str], least_text: usize) -> bool {
+    let has = |wanted: &'static str| region.select(&fixed_selector(wanted)).next().is_some();
+    if has(CONTENT_WITHOUT_TEXT) {
+        return false;
+    }
+    let text = visible_text_outside(region, around);
+    let length = text.chars().count();
+    length < least_text
+        || (length <= MAX_PLACEHOLDER_TEXT && (has(BUSY_REGION) || is_placeholder(&text)))
+}
+
+fn is_placeholder(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    PLACEHOLDER_STARTS
+        .iter()
+        .any(|start| text.starts_with(start))
+        || PLACEHOLDER_ENDS.iter().any(|end| text.ends_with(end))
 }
 
 fn head_values(html: &Html) -> HeadValues {

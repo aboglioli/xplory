@@ -287,8 +287,11 @@ pub enum ReadNoteCode {
     NotMarkup,
     /// The body of a request is not one whole JSON document, so nothing was taken from it.
     NotJson,
-    /// The browser did not keep the body of a request, or it is not text.
+    /// It could not be had: the browser did not keep the body of a request or it is not text, or the page did not load and
+    /// only the site's own description of it came back.
     Unavailable,
+    /// The page looks like a sign-in or a consent page that stands before the content you asked for.
+    Gated,
 }
 
 /// What the page or its site says about itself. What is not known is absent.
@@ -788,6 +791,7 @@ impl From<SelectionNote> for ReadNoteDto {
                 SelectionGap::NotMarkup => ReadNoteCode::NotMarkup,
                 SelectionGap::NotJson => ReadNoteCode::NotJson,
                 SelectionGap::Unavailable => ReadNoteCode::Unavailable,
+                SelectionGap::Gated => ReadNoteCode::Gated,
             },
             total_chars: None,
             offset: None,

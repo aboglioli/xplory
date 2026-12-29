@@ -50,6 +50,15 @@ async fn a_read_that_cannot_work_is_refused_naming_exactly_what_was_sent() {
         (json!({ "select": { "text": null } }), "select.text"),
         (json!({ "select": { "text": {} } }), "select.text"),
         (
+            json!({ "select": { "text": { "offset": 0 } } }),
+            "select.text",
+        ),
+        (
+            json!({ "select": { "screenshot": { "inline": false } } }),
+            "select.screenshot",
+        ),
+        (json!({ "page": { "wait_for": "[" } }), "page.wait_for"),
+        (
             json!({ "select": { "text": { "main_content": false } } }),
             "select.text",
         ),
@@ -620,6 +629,12 @@ async fn every_other_request_is_refused_naming_its_field_too() {
             Method::POST,
             "/v1/sessions/x",
             json!({ "steps": [{ "do": "reload" }, { "do": "click", "selector": "" }] }),
+            "steps[1].selector",
+        ),
+        (
+            Method::POST,
+            "/v1/sessions/x",
+            json!({ "steps": [{ "do": "reload" }, { "do": "wait_for", "selector": "div:foo((" }] }),
             "steps[1].selector",
         ),
         (
