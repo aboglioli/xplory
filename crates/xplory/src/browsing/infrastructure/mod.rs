@@ -6,6 +6,8 @@ mod local_destination_guard;
 mod memory_browser_engine;
 mod memory_profile_store;
 mod policy_forward_proxy;
+#[cfg(all(feature = "browser", any(test, feature = "testing")))]
+mod test_chromium;
 mod upstream_proxy;
 
 #[cfg(all(test, feature = "browser"))]
@@ -19,4 +21,6 @@ pub use local_destination_guard::LocalDestinationGuard;
 pub use memory_browser_engine::{MemoryBrowserEngine, MemoryPageScript};
 pub use memory_profile_store::MemoryProfileStore;
 pub use policy_forward_proxy::PolicyForwardProxy;
+#[cfg(all(feature = "browser", any(test, feature = "testing")))]
+pub use test_chromium::TestChromium;
 pub use upstream_proxy::UpstreamProxy;

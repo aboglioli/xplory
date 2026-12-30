@@ -10,10 +10,10 @@ use crate::kernel::{DomainError, ErrorCode, InvalidReason, RetryAdvice};
 use crate::reading::domain::{
     ExtractedParts, FailureCode, FoundPassages, LinkKind, NetworkExchange, PageLink, PageMetadata,
     PageResource, Part, ReadOutcome, ReadRecord, ResourceKind, SelectionGap, SelectionNote,
-    Shortfall, Sourced, StepReason, StructuredData, TraceOutcome, TraceStep,
+    Shortfall, Sourced, StepReason, StructuredData, TextWindow, TraceOutcome, TraceStep,
 };
 
-use super::selection::{TextWindow, TextWindows};
+use super::selection::TextWindows;
 
 /// One part of a page, named like its key in `select` and in `content`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -261,6 +261,8 @@ pub struct ReadNoteDto {
     /// The length of the whole part, in characters, when a text was cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_chars: Option<usize>,
     /// Where the returned piece starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<usize>,
@@ -458,8 +460,29 @@ pub struct ExchangeDto {
     pub truncated: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotPart {
+    Text,
+    Markdown,
+    Html,
+}
+
+impl SnapshotPart {
+    fn option(self) -> &'static str {
+        match self {
+            Self::Text => "select.text",
+            Self::Markdown => "select.markdown",
+            Self::Html => "select.html",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct ReadAnswer {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    snapshots: BTreeMap<SnapshotPart, String>,
     pub(super) content: Option<ReadContentDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) notes: Vec<ReadNoteDto>,
@@ -473,6 +496,7 @@ impl ReadDto {
             content,
             notes,
             trail,
+            ..
         } = answer.unwrap_or_default();
         let (via, failure, cached_from) = match record.outcome() {
             ReadOutcome::Resolved { way, .. } => (Some(way.to_string()), None, None),
@@ -812,6 +836,7 @@ impl From<SelectionNote> for ReadNoteDto {
                 SelectionGap::Gated => ReadNoteCode::Gated,
             },
             total_chars: None,
+            retained_chars: None,
             offset: None,
             returned_chars: None,
             next_offset: None,
@@ -823,17 +848,23 @@ impl ReadAnswer {
     pub(super) fn of(extracted: ExtractedParts, windows: &TextWindows) -> Self {
         let mut notes: Vec<ReadNoteDto> =
             extracted.notes.into_iter().map(ReadNoteDto::from).collect();
-        let mut shown = |option: &str, whole: Option<String>, window: TextWindow| {
+        let mut snapshots = BTreeMap::new();
+        let mut shown = |part: SnapshotPart, whole: Option<String>, window: TextWindow| {
             whole.map(|text| {
-                let (piece, note) = window.cut(option, text);
+                let retained = windows.snapshot_chars.map(|limit| {
+                    snapshots.insert(part, text.chars().take(limit.get()).collect());
+                    limit.get()
+                });
+                let (piece, note) = part.slice(window, text, retained);
                 notes.extend(note);
                 piece
             })
         };
-        let text = shown("select.text", extracted.text, windows.text);
-        let markdown = shown("select.markdown", extracted.markdown, windows.markdown);
-        let html = shown("select.html", extracted.html, windows.html);
+        let text = shown(SnapshotPart::Text, extracted.text, windows.text);
+        let markdown = shown(SnapshotPart::Markdown, extracted.markdown, windows.markdown);
+        let html = shown(SnapshotPart::Html, extracted.html, windows.html);
         Self {
+            snapshots,
             content: Some(ReadContentDto {
                 metadata: extracted.metadata.map(MetadataDto::from),
                 text,
@@ -860,6 +891,27 @@ impl ReadAnswer {
         }
     }
 
+    pub(super) fn snapshot(mut self, part: SnapshotPart, window: TextWindow) -> Option<Self> {
+        let text = self.snapshots.remove(&part)?;
+        let (piece, note) = part.slice(window, text, None);
+        let mut content = ReadContentDto::default();
+        match part {
+            SnapshotPart::Text => content.text = Some(piece),
+            SnapshotPart::Markdown => content.markdown = Some(piece),
+            SnapshotPart::Html => content.html = Some(piece),
+        }
+        self.notes.retain(|note| {
+            !note.option.starts_with("select.")
+                || (note.option.starts_with(part.option()) && note.offset.is_none())
+        });
+        self.notes.extend(note);
+        Some(Self {
+            content: Some(content),
+            notes: self.notes,
+            ..Self::default()
+        })
+    }
+
     pub(super) fn note(&mut self, option: &str, gap: SelectionGap) {
         let note = ReadNoteDto::from(SelectionNote::new(option, gap));
         if !self.notes.contains(&note) {
@@ -872,24 +924,23 @@ impl ReadAnswer {
     }
 }
 
-impl TextWindow {
-    fn cut(&self, option: &str, text: String) -> (String, Option<ReadNoteDto>) {
-        let total_chars = text.chars().count();
-        if self.offset == 0 && total_chars <= self.max_chars {
-            return (text, None);
-        }
-        let offset = self.offset.min(total_chars);
-        let returned_chars = self.max_chars.min(total_chars - offset);
-        let end = offset + returned_chars;
-        let piece = text.chars().skip(offset).take(returned_chars).collect();
-        let note = ReadNoteDto {
-            option: option.to_owned(),
+impl SnapshotPart {
+    fn slice(
+        self,
+        window: TextWindow,
+        text: String,
+        retained: Option<usize>,
+    ) -> (String, Option<ReadNoteDto>) {
+        let (piece, cut) = window.cut(text);
+        let note = cut.map(|cut| ReadNoteDto {
+            option: self.option().to_owned(),
             code: ReadNoteCode::Cut,
-            total_chars: Some(total_chars),
-            offset: Some(offset),
-            returned_chars: Some(returned_chars),
-            next_offset: (end < total_chars).then_some(end),
-        };
-        (piece, Some(note))
+            total_chars: Some(cut.total),
+            retained_chars: retained.map(|limit| limit.min(cut.total)),
+            offset: Some(cut.offset),
+            returned_chars: Some(cut.returned),
+            next_offset: cut.next,
+        });
+        (piece, note)
     }
 }

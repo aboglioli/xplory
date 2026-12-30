@@ -43,9 +43,13 @@ fn rules() -> Vec<(&'static str, Value)> {
     let forbidden = json!({"required":["render"],"properties":{"render":{"const":false}}});
     let required =
         json!({"anyOf":[driving,{"required":["render"],"properties":{"render":{"const":true}}}]});
-    let combination = json!({"not":{"required":["page","select"],"anyOf":[
-        {"properties":{"page":forbidden,"select":live}},
-        {"properties":{"page":required,"select":{"required":["file"]}}}
+    let combination = json!({"not":{"anyOf":[
+        {"required":["page","select"],"properties":{"page":forbidden,"select":live}},
+        {"required":["page","select"],"properties":{"page":required,"select":{"required":["file"]}}},
+        {"required":["limits","select"],"properties":{
+            "limits":{"required":["snapshot_chars"]},
+            "select":{"not":{"anyOf":[{"required":["text"]},{"required":["markdown"]},{"required":["html"]}]}}
+        }}
     ]}});
     let substring = json!({"maxLength":200,"pattern":NOT_BLANK});
     let scope = json!({"pattern":NOT_BLANK});

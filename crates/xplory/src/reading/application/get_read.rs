@@ -1,13 +1,17 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use serde::Deserialize;
+
 use crate::access::contract::{Caller, Capability};
 use crate::kernel::{Clock, DomainError, Listed, Result};
 use crate::reading::contract::ReadId;
-use crate::reading::domain::{BodyStore, ReadOutcome, ReadRecordQuery, ReadRecordRepository};
+use crate::reading::domain::{
+    BodyStore, ReadOutcome, ReadRecordQuery, ReadRecordRepository, TextWindow,
+};
 
 use super::content_archive::ContentArchive;
-use super::read_dto::ReadDto;
+use super::read_dto::{ReadDto, SnapshotPart};
 
 const MAX_PAGE_SIZE: usize = 200;
 
@@ -15,6 +19,38 @@ const MAX_PAGE_SIZE: usize = 200;
 pub struct GetReadQuery {
     pub caller: Caller,
     pub read_id: String,
+    pub snapshot: SnapshotQuery,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotQuery {
+    #[cfg_attr(feature = "openapi", param(inline))]
+    pub part: Option<SnapshotPart>,
+    pub offset: Option<usize>,
+    #[cfg_attr(feature = "openapi", param(minimum = 1))]
+    pub max_chars: Option<usize>,
+}
+
+impl SnapshotQuery {
+    fn window(self) -> Result<Option<(SnapshotPart, TextWindow)>> {
+        let Some(part) = self.part else {
+            if self.offset.is_some() || self.max_chars.is_some() {
+                return Err(DomainError::validation(
+                    "part",
+                    "is required to page through a snapshot",
+                ));
+            }
+            return Ok(None);
+        };
+        let window = TextWindow::new(
+            "max_chars",
+            self.offset.unwrap_or_default(),
+            self.max_chars.unwrap_or(usize::MAX),
+        )?;
+        Ok(Some((part, window)))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -59,9 +95,23 @@ impl GetRead {
                 record.is_readable_by(query.caller.key_id(), query.caller.can(Capability::Admin))
             })
             .ok_or_else(|| DomainError::not_found("read", id))?;
+        let window = query.snapshot.window()?;
         let answer = match record.content() {
             Some(stored) => Some(self.archive.open(stored).await?),
             None => None,
+        };
+        let answer = match window {
+            Some((part, window)) => Some(
+                answer
+                    .and_then(|answer| answer.snapshot(part, window))
+                    .ok_or_else(|| {
+                        DomainError::validation(
+                            "part",
+                            "this read did not retain a snapshot of that part",
+                        )
+                    })?,
+            ),
+            None => answer,
         };
         let read = ReadDto::new(&record, answer);
         let ReadOutcome::ServedFromCache { source, .. } = record.outcome() else {

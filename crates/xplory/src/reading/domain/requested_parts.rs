@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,23 @@ impl RequestedParts {
         Self(BTreeSet::from([Part::Metadata, Part::Markdown]))
     }
 
+    pub fn snapshot_limit(&self, chars: usize, maximum: usize) -> Result<NonZeroUsize> {
+        if !self.contains_any(&[Part::Text, Part::Markdown, Part::Html]) {
+            return Err(DomainError::validation(
+                "limits.snapshot_chars",
+                "requires text, markdown or html",
+            ));
+        }
+        NonZeroUsize::new(chars)
+            .filter(|limit| limit.get() <= maximum)
+            .ok_or_else(|| {
+                DomainError::validation(
+                    "limits.snapshot_chars",
+                    format!("must be between 1 and {maximum}"),
+                )
+            })
+    }
+
     pub fn contains(&self, part: Part) -> bool {
         self.0.contains(&part)
     }
@@ -135,6 +153,20 @@ mod tests {
             assert_eq!(part.as_str().parse::<Part>().unwrap(), part);
         }
         assert!("everything".parse::<Part>().is_err());
+    }
+
+    #[test]
+    fn only_selected_textual_parts_can_keep_a_bounded_snapshot() {
+        let ordinary = RequestedParts::default_parts();
+        assert_eq!(ordinary.snapshot_limit(20, 20).unwrap().get(), 20);
+        assert!(ordinary.snapshot_limit(0, 20).is_err());
+        assert!(ordinary.snapshot_limit(21, 20).is_err());
+        assert!(
+            RequestedParts::new([Part::Fields])
+                .unwrap()
+                .snapshot_limit(1, 20)
+                .is_err()
+        );
     }
 
     #[test]

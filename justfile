@@ -19,6 +19,9 @@ test:
 t pattern:
     cargo test --locked --workspace --all-features -- "{{pattern}}" --nocapture
 
+endurance:
+    cargo test --locked --workspace --all-features --bin xplory -- concurrent_readers_can_page_through_the_same_snapshot --ignored --nocapture
+
 pull-test-images:
     podman pull docker.io/library/postgres:18.7-alpine docker.io/chromedp/headless-shell:162.0.8222.0
 
@@ -26,6 +29,9 @@ check: fmt-check lint test
 
 audit:
     cargo audit
+
+licences:
+    cargo tree --locked -p xplory-server --edges normal,build --prefix none --format '{p} {l}' | awk '!seen[$1,$2]++' | sort
 
 serve:
     cargo run --locked -p xplory-server -- serve

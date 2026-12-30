@@ -42,6 +42,10 @@ impl RenderPage {
         self.pool.is_available()
     }
 
+    pub fn free_slots(&self) -> usize {
+        self.pool.free_slots()
+    }
+
     pub fn engine(&self) -> Option<String> {
         self.pool.engine_name()
     }

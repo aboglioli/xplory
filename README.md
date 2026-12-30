@@ -92,6 +92,27 @@ result and a `no_match` note, never the rest of the page.
 A `placeholder` note means a field, text or Markdown still looks like a loading message. The read keeps the value, but a watch
 rejects it as a baseline and preserves its last good observation if a later check is still loading.
 
+### Read on without fetching again
+
+For a stable view, opt in on the first `POST /v1/reads`:
+
+```json
+{"url":"https://example.com/article","select":{"markdown":{"include":"article","max_chars":1000}},"limits":{"snapshot_chars":50000}}
+```
+
+The first answer returns 1,000 characters at most. `GET /v1/reads/{id}?part=markdown&offset=1000&max_chars=1000` returns just the next
+slice of that same article. Follow the `cut` note's `next_offset` while it is below `retained_chars` on the first answer, then until it
+is absent on subsequent slices. Offsets count Unicode characters. Omitting `offset` starts at zero; omitting `max_chars` reads to the end
+of the retained part. `cost` describes the original read; the GET has `usage.cost: 0`. A GET without parameters still returns the original answer.
+
+`snapshot_chars` retains a prefix **per selected** `text`, `markdown` and `html`, after scoping but before reply offsets. It must be
+between 1 and the limit in `/v1/capabilities` (`read.max_part_chars`, normally 200,000). It may store more private text than the first reply.
+The snapshot has the read's access rules and retention period. It is not a raw page or a new extraction source. Without opt-in, no extra text
+is kept. A missing snapshot never causes navigation: an unavailable part gives 422; an unknown, expired or inaccessible read gives 404.
+
+An insufficient answer returned because a later source was skipped or failed stays in history but cannot prevent a better attempt on retry.
+Complete answers still work across budgets. Use `limits.max_age_seconds: 0` to force a fresh acquisition.
+
 ## Taking values from a page
 
 `select.fields` names the values to take, written in the shape they come back in:
@@ -256,10 +277,17 @@ Each step of `trace` that did not answer has a `reason` too: a failure code of t
 ```bash
 just          # list recipes
 just check    # format check, lints and tests
+just endurance # 4,000 local snapshot GETs from four concurrent readers
+just licences  # declared licences of server dependencies, including build dependencies
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`. Tests start PostgreSQL and Chromium in containers on
 rootless Podman. `AGENTS.md` holds the rules every change keeps.
+
+`just endurance` reports percentiles and, on Linux, resident and peak memory of the test process (client, fixture and server together).
+It is a regression workload, not a production memory bound. `/metrics` includes retention counts, removal errors, idle session outcomes
+and, when browsing is configured, free page slots. The `images` workflow builds and smoke-tests both local images, checks the Quadlet
+units and scans for fixable high and critical vulnerabilities. Run it manually on a release candidate. It never publishes or deploys.
 
 ## Security
 

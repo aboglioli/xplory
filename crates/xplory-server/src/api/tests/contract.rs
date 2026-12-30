@@ -315,6 +315,9 @@ async fn contradictory_reads_and_malformed_fields_are_refused_by_the_server_and_
     let schema =
         &operation(&Method::POST, "/v1/reads").unwrap()["requestBody"]["content"][JSON]["schema"];
     for mut body in [
+        json!({"limits":{"snapshot_chars":0}}),
+        json!({"limits":{"snapshot_chars":null}}),
+        json!({"limits":{"snapshot_chars":20},"select":{"links":true}}),
         json!({"page":{"render":false},"select":{"screenshot":true}}),
         json!({"page":{"render":false,"actions":[{"do":"reload"}]}}),
         json!({"page":{"render":true},"select":{"file":true}}),

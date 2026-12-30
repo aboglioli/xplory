@@ -444,6 +444,34 @@ async fn a_budget_too_small_for_the_browser_keeps_the_http_answer() {
 }
 
 #[tokio::test]
+async fn a_skipped_browser_never_turns_a_thin_answer_into_a_cache_hit() {
+    let fixture = fixture(Ok((200, SHELL)), true);
+    let mut limited = command(&["markdown"], None);
+    limited.request.limits.max_cost = Some(3);
+    let first = reading(&fixture, limited.clone()).await;
+    assert_eq!(first.via.as_deref(), Some("fetch"));
+    let retry = reading(&fixture, command(&["markdown"], None)).await;
+    assert!(!retry.cached);
+    assert_eq!(retry.via.as_deref(), Some("browser:scripted"));
+    let last = reading(&fixture, limited).await;
+    assert!(last.cached);
+    assert_eq!(last.cached_from.as_deref(), Some(retry.id.as_str()));
+    assert_eq!(last.cost, 0);
+    assert_eq!(fixture.renderer.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_browser_attempt_can_be_tried_again() {
+    let fixture = fixture_with(Ok((200, SHELL)), true, 503, vec![]);
+    for _ in 0..2 {
+        let read = reading(&fixture, command(&["markdown"], None)).await;
+        assert!(!read.cached);
+        assert_eq!(read.via.as_deref(), Some("fetch"));
+    }
+    assert_eq!(fixture.renderer.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn an_http_error_falls_through_to_the_browser() {
     let fixture = fixture(Ok((403, "<html>denied</html>")), true);
     let read = fixture
@@ -734,6 +762,7 @@ async fn history_shows_a_key_only_its_own_reads() {
         .execute(GetReadQuery {
             caller: caller(&[Capability::Read]),
             read_id: read.id.clone(),
+            snapshot: SnapshotQuery::default(),
         })
         .await
         .unwrap();
@@ -750,6 +779,7 @@ async fn history_shows_a_key_only_its_own_reads() {
         .execute(GetReadQuery {
             caller: stranger.clone(),
             read_id: read.id.clone(),
+            snapshot: SnapshotQuery::default(),
         })
         .await
         .unwrap_err();
@@ -804,6 +834,9 @@ async fn expired_reads_lose_their_record_and_their_stored_content() {
     fixture.clock.advance(TimeDelta::days(31));
     assert_eq!(fixture.application.expire_reads.execute().await.unwrap(), 1);
     assert!(fixture.bodies.is_empty());
+    assert_eq!(fixture.application.expire_reads.expired_reads(), 1);
+    assert_eq!(fixture.application.expire_reads.removed_bodies(), 1);
+    assert_eq!(fixture.application.expire_reads.failures(), 0);
     let listed = fixture
         .application
         .list_reads
@@ -2078,6 +2111,7 @@ async fn a_damaged_answer_is_an_error_and_never_looks_like_an_absent_one() {
         .execute(GetReadQuery {
             caller: caller(&[Capability::Read]),
             read_id: read.id,
+            snapshot: SnapshotQuery::default(),
         })
         .await;
     assert_eq!(opened.unwrap_err().code(), ErrorCode::Unavailable);
@@ -2102,6 +2136,9 @@ async fn the_time_limit_covers_every_step_together() {
     assert!(read.ok);
     assert_eq!(read.via.as_deref(), Some("fetch"));
     assert_eq!(steps(&read)[1], pair("browser:scripted", "failed"));
+    let retry = reading(&fixture, command(&["text"], None)).await;
+    assert!(!retry.cached);
+    assert_eq!(retry.via.as_deref(), Some("browser:scripted"));
 }
 
 #[tokio::test]
@@ -2259,6 +2296,7 @@ async fn a_body_a_later_read_uses_again_outlives_the_first_read() {
         .execute(GetReadQuery {
             caller: caller(&[Capability::Read]),
             read_id: later.id,
+            snapshot: SnapshotQuery::default(),
         })
         .await
         .unwrap();
