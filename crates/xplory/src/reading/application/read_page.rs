@@ -238,8 +238,9 @@ impl ReadPage {
             metadata,
             mut answer,
             reuse,
-            ..
+            shortfall,
         } = taken;
+        let reuse = read.plan.reuse_of(step.step(), shortfall, reuse);
         let content = answer.content_mut();
         content.metadata = metadata.map(MetadataDto::from);
         let inlined = content

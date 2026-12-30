@@ -393,6 +393,13 @@ impl ReadPlan {
         self.steps.iter().copied().find(ReadStep::asks_the_page)
     }
 
+    pub fn reuse_of(&self, step: ReadStep, shortfall: Option<Shortfall>, allowed: Reuse) -> Reuse {
+        if shortfall.is_some() && self.steps.last() != Some(&step) {
+            return Reuse::Nobody;
+        }
+        allowed
+    }
+
     pub fn shortfall(&self, step: ReadStep, extracted: &ExtractedParts) -> Option<Shortfall> {
         if step.drives_a_page() {
             return None;
@@ -464,6 +471,23 @@ mod tests {
             .unwrap()
             .steps()
             .to_vec()
+    }
+
+    #[test]
+    fn an_unmet_need_prevents_reuse_only_when_the_plan_can_do_better() {
+        let needs = wanting(&[Part::Text]);
+        let automatic =
+            ReadPlan::new(RenderPolicy::Automatic, &needs, BrowserUse::Available).unwrap();
+        let direct = ReadPlan::new(RenderPolicy::Never, &needs, BrowserUse::Available).unwrap();
+        for allowed in [Reuse::Anyone, Reuse::SameCaller, Reuse::Nobody] {
+            let short = Some(Shortfall::Text);
+            assert_eq!(
+                automatic.reuse_of(ReadStep::Fetch, short, allowed),
+                Reuse::Nobody
+            );
+            assert_eq!(automatic.reuse_of(ReadStep::Fetch, None, allowed), allowed);
+            assert_eq!(direct.reuse_of(ReadStep::Fetch, short, allowed), allowed);
+        }
     }
 
     #[test]
