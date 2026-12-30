@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +20,9 @@ pub struct ExpireReads {
     clock: Arc<dyn Clock>,
     retention: Duration,
     swept_at: Mutex<Option<DateTime<Utc>>>,
+    expired: AtomicU64,
+    removed: AtomicU64,
+    failures: AtomicU64,
 }
 
 impl ExpireReads {
@@ -34,14 +38,36 @@ impl ExpireReads {
             clock,
             retention,
             swept_at: Mutex::new(None),
+            expired: AtomicU64::default(),
+            removed: AtomicU64::default(),
+            failures: AtomicU64::default(),
         }
     }
 
+    pub fn expired_reads(&self) -> u64 {
+        self.expired.load(Ordering::Relaxed)
+    }
+
+    pub fn removed_bodies(&self) -> u64 {
+        self.removed.load(Ordering::Relaxed)
+    }
+
+    pub fn failures(&self) -> u64 {
+        self.failures.load(Ordering::Relaxed)
+    }
+
     pub async fn execute(&self) -> Result<usize> {
+        self.expire().await.inspect_err(|_| {
+            self.failures.fetch_add(1, Ordering::Relaxed);
+        })
+    }
+
+    async fn expire(&self) -> Result<usize> {
         let before = self.clock.before_now(self.retention);
         let mut expired = 0;
         for _ in 0..MAX_BATCHES {
             let removed = self.records.expire(before, ROWS_PER_BATCH).await?;
+            self.expired.fetch_add(removed as u64, Ordering::Relaxed);
             expired += removed;
             if removed < ROWS_PER_BATCH {
                 break;
@@ -82,8 +108,15 @@ impl ExpireReads {
     }
 
     async fn remove(&self, digest: &BodyDigest, before: DateTime<Utc>) {
-        if let Err(error) = self.bodies.remove_stale(digest, before).await {
-            warn!(%error, "an expired body stays until the next sweep");
+        match self.bodies.remove_stale(digest, before).await {
+            Ok(true) => {
+                self.removed.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.failures.fetch_add(1, Ordering::Relaxed);
+                warn!(%error, "an expired body stays until the next sweep");
+            }
         }
     }
 }

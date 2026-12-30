@@ -156,52 +156,93 @@ pub(crate) async fn readyz(State(state): State<ApiState>) -> StatusCode {
 pub(crate) async fn metrics(State(state): State<ApiState>) -> Response {
     (
         [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
-        state.metrics.render() + &browser_traffic(&state),
+        state.metrics.render() + &maintenance(&state) + &browser_traffic(&state),
     )
         .into_response()
+}
+
+fn maintenance(state: &ApiState) -> String {
+    let reads = &state.xplory.reading.expire_reads;
+    let sessions = &state.xplory.browsing.close_idle_sessions;
+    counters([
+        (
+            "xplory_reads_expired_total",
+            "Read records removed by retention.",
+            reads.expired_reads(),
+        ),
+        (
+            "xplory_bodies_removed_total",
+            "Unreferenced bodies removed by retention.",
+            reads.removed_bodies(),
+        ),
+        (
+            "xplory_retention_errors_total",
+            "Failed retention operations.",
+            reads.failures(),
+        ),
+        (
+            "xplory_idle_sessions_closed_total",
+            "Idle sessions closed.",
+            sessions.closed(),
+        ),
+        (
+            "xplory_idle_sessions_failed_total",
+            "Idle sessions that failed to close.",
+            sessions.failed(),
+        ),
+    ])
 }
 
 fn browser_traffic(state: &ApiState) -> String {
     let Some(traffic) = state.xplory.browser_traffic() else {
         return String::new();
     };
-    [
-        (
-            "xplory_browser_connections_forwarded_total",
-            "Browser connections the proxy forwarded.",
-            traffic.forwarded,
-        ),
-        (
-            "xplory_browser_connections_refused_total",
-            "Browser connections the destination policy refused.",
-            traffic.refused,
-        ),
-        (
-            "xplory_browser_connections_unreachable_total",
-            "Browser connections whose destination did not answer.",
-            traffic.unreachable,
-        ),
-        (
-            "xplory_browser_connections_malformed_total",
-            "Connections to the proxy that were not proxy requests.",
-            traffic.malformed,
-        ),
-        (
-            "xplory_browser_bytes_sent_total",
-            "Bytes the browser sent through the proxy.",
-            traffic.bytes_sent,
-        ),
-        (
-            "xplory_browser_bytes_received_total",
-            "Bytes the browser received through the proxy.",
-            traffic.bytes_received,
-        ),
-    ]
-    .into_iter()
-    .map(|(name, help, value)| {
-        format!("# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}\n")
-    })
-    .collect()
+    let free = state.xplory.browsing.render_page.free_slots();
+    let slots = format!(
+        "# HELP xplory_browser_slots_free Browser page permits available.\n# TYPE xplory_browser_slots_free gauge\nxplory_browser_slots_free {free}\n"
+    );
+    slots
+        + &counters([
+            (
+                "xplory_browser_connections_forwarded_total",
+                "Browser connections the proxy forwarded.",
+                traffic.forwarded,
+            ),
+            (
+                "xplory_browser_connections_refused_total",
+                "Browser connections the destination policy refused.",
+                traffic.refused,
+            ),
+            (
+                "xplory_browser_connections_unreachable_total",
+                "Browser connections whose destination did not answer.",
+                traffic.unreachable,
+            ),
+            (
+                "xplory_browser_connections_malformed_total",
+                "Connections to the proxy that were not proxy requests.",
+                traffic.malformed,
+            ),
+            (
+                "xplory_browser_bytes_sent_total",
+                "Bytes the browser sent through the proxy.",
+                traffic.bytes_sent,
+            ),
+            (
+                "xplory_browser_bytes_received_total",
+                "Bytes the browser received through the proxy.",
+                traffic.bytes_received,
+            ),
+        ])
+}
+
+fn counters<const N: usize>(values: [(&str, &str, u64); N]) -> String {
+    values
+        .into_iter()
+        .map(|(name, help, value)| {
+            format!("# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}\n")
+        })
+        .collect()
 }
 
 pub(super) static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {

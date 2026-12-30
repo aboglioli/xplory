@@ -832,6 +832,9 @@ async fn expired_reads_lose_their_record_and_their_stored_content() {
     fixture.clock.advance(TimeDelta::days(31));
     assert_eq!(fixture.application.expire_reads.execute().await.unwrap(), 1);
     assert!(fixture.bodies.is_empty());
+    assert_eq!(fixture.application.expire_reads.expired_reads(), 1);
+    assert_eq!(fixture.application.expire_reads.removed_bodies(), 1);
+    assert_eq!(fixture.application.expire_reads.failures(), 0);
     let listed = fixture
         .application
         .list_reads

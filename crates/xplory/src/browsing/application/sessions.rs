@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine;
@@ -102,6 +103,8 @@ pub struct ListSessions {
 
 pub struct CloseIdleSessions {
     registry: Arc<SessionRegistry>,
+    closed: AtomicU64,
+    failed: AtomicU64,
 }
 
 impl SessionRegistry {
@@ -568,7 +571,19 @@ impl ListSessions {
 
 impl CloseIdleSessions {
     pub fn new(registry: Arc<SessionRegistry>) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            closed: AtomicU64::default(),
+            failed: AtomicU64::default(),
+        }
+    }
+
+    pub fn closed(&self) -> u64 {
+        self.closed.load(Ordering::Relaxed)
+    }
+
+    pub fn failed(&self) -> u64 {
+        self.failed.load(Ordering::Relaxed)
     }
 
     pub async fn execute(&self) -> Result<usize> {
@@ -581,9 +596,14 @@ impl CloseIdleSessions {
             if session.last_used_at() > limit {
                 continue;
             }
-            registry.forget(&session.id);
+            if registry.forget(&session.id).is_none() {
+                continue;
+            }
             if session.close().await.is_ok() {
+                self.closed.fetch_add(1, Ordering::Relaxed);
                 closed += 1;
+            } else {
+                self.failed.fetch_add(1, Ordering::Relaxed);
             }
         }
         Ok(closed)

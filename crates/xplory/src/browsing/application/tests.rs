@@ -633,6 +633,7 @@ async fn idle_sessions_are_closed() {
         .await
         .unwrap();
     fixture.clock.advance(TimeDelta::minutes(15));
+    let free = fixture.application.render_page.free_slots();
     assert_eq!(
         fixture
             .application
@@ -650,6 +651,9 @@ async fn idle_sessions_are_closed() {
         .unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].id, recent.id);
+    assert_eq!(fixture.application.render_page.free_slots(), free + 1);
+    assert_eq!(fixture.application.close_idle_sessions.closed(), 1);
+    assert_eq!(fixture.application.close_idle_sessions.failed(), 0);
     assert_ne!(left[0].id, old.id);
     assert_eq!(fixture.engine.open_pages(), 1);
 }

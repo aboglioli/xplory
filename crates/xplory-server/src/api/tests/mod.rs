@@ -750,6 +750,18 @@ async fn the_description_and_the_metrics_are_served_and_a_trusting_server_needs_
         .await
         .unwrap();
     assert!(metrics.contains("xplory_requests_total 2"), "{metrics}");
+    for counter in [
+        "reads_expired",
+        "bodies_removed",
+        "retention_errors",
+        "idle_sessions_closed",
+        "idle_sessions_failed",
+    ] {
+        assert!(
+            metrics.contains(&format!("xplory_{counter}_total 0\n")),
+            "{metrics}"
+        );
+    }
     assert!(
         metrics.contains("xplory_requests_refused_total 1"),
         "{metrics}"

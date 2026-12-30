@@ -51,6 +51,10 @@ impl PagePool {
         }
     }
 
+    pub(super) fn free_slots(&self) -> usize {
+        self.slots.available_permits()
+    }
+
     pub fn is_available(&self) -> bool {
         self.engine.is_available()
     }
