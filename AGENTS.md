@@ -195,6 +195,7 @@ just fmt      # format
 just lint     # clippy, warnings denied
 just test     # every test
 just check    # all of the above, as CI runs them
+just audit    # known vulnerabilities in the dependencies; needs cargo-audit, and CI runs it on its own
 ```
 
 ## Git
