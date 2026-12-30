@@ -70,7 +70,7 @@ impl WatchRepository for PostgresWatchRepository {
     }
 
     async fn due(&self, now: DateTime<Utc>, limit: usize) -> Result<Vec<Watch>> {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM watching.watches \
              WHERE removed_at IS NULL AND paused_because IS NULL AND next_check_at <= $1 \
              ORDER BY next_check_at, id LIMIT $2"
@@ -79,24 +79,20 @@ impl WatchRepository for PostgresWatchRepository {
         .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
-        .map_err(database_error)?
-        .iter()
-        .map(watch_from_row)
-        .collect()
+        .map_err(database_error)?;
+        Ok(rows.iter().filter_map(readable_watch).collect())
     }
 
     async fn with_a_due_notice(&self, limit: usize) -> Result<Vec<Watch>> {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM watching.watches \
              WHERE removed_at IS NULL AND due_notice IS NOT NULL ORDER BY next_check_at, id LIMIT $1"
         )))
         .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
-        .map_err(database_error)?
-        .iter()
-        .map(watch_from_row)
-        .collect()
+        .map_err(database_error)?;
+        Ok(rows.iter().filter_map(readable_watch).collect())
     }
 
     async fn checks(
@@ -227,6 +223,15 @@ fn column<T: DeserializeOwned>(row: &PgRow, name: &str) -> Result<Option<T>> {
         .map_err(database_error)?
         .map(|value| from_value(value).map_err(|_| unreadable(name)))
         .transpose()
+}
+
+fn readable_watch(row: &PgRow) -> Option<Watch> {
+    watch_from_row(row)
+        .inspect_err(|error| {
+            let id = row.try_get::<Uuid, _>("id").ok();
+            tracing::error!(watch = ?id, %error, "a stored watch cannot be restored and is not checked");
+        })
+        .ok()
 }
 
 fn watch_from_row(row: &PgRow) -> Result<Watch> {

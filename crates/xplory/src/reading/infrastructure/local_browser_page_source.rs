@@ -10,34 +10,44 @@ use xplory_address::WebAddress;
 use crate::browsing::contract::{BrowsingFacade, PageExchangeDto, RenderPageCommand};
 use crate::kernel::DomainError;
 use crate::reading::domain::{
-    FailureCode, NetworkExchange, PagePicture, PageRenderer, ReadFailure, RenderRequest,
-    RenderedPage,
+    AcquiredPage, DocumentKind, FailureCode, NetworkExchange, PageDocument, PagePicture,
+    PageRequest, PageSource, ReadFailure, ReadStep, RobotsRule,
 };
 
 use super::answer_reuse::reuse_of;
 
-pub struct LocalPageRenderer {
+pub struct LocalBrowserPageSource {
     browsing: Arc<dyn BrowsingFacade>,
+    default_timeout: Duration,
 }
 
-impl LocalPageRenderer {
-    pub fn new(browsing: Arc<dyn BrowsingFacade>) -> Self {
-        Self { browsing }
+impl LocalBrowserPageSource {
+    pub fn new(browsing: Arc<dyn BrowsingFacade>, default_timeout: Duration) -> Self {
+        Self {
+            browsing,
+            default_timeout,
+        }
     }
 }
 
 #[async_trait]
-impl PageRenderer for LocalPageRenderer {
-    fn can_render(&self) -> bool {
-        self.browsing.can_render()
+impl PageSource for LocalBrowserPageSource {
+    fn takes(&self, step: ReadStep) -> bool {
+        step.drives_a_page() && self.browsing.can_render()
     }
 
     fn name(&self) -> Option<String> {
         self.browsing.engine()
     }
 
-    async fn render(&self, request: &RenderRequest) -> Result<RenderedPage, ReadFailure> {
+    async fn acquire(
+        &self,
+        _step: ReadStep,
+        request: &PageRequest,
+    ) -> Result<AcquiredPage, ReadFailure> {
         let pairs = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let live = &request.live;
+        let timeout = request.timeout.unwrap_or(self.default_timeout);
         let rendered = self
             .browsing
             .render_page(RenderPageCommand {
@@ -53,19 +63,19 @@ impl PageRenderer for LocalPageRenderer {
                     .iter()
                     .map(|cookie| pairs(cookie.name(), cookie.value()))
                     .collect(),
-                timeout_ms: u64::try_from(request.timeout.as_millis()).unwrap_or(u64::MAX),
-                wait_for: request.wait_for.clone(),
-                actions: request.actions.clone(),
-                viewport: request.viewport,
-                profile: request.profile.clone(),
+                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                wait_for: live.wait_for.clone(),
+                actions: live.actions.clone(),
+                viewport: live.viewport,
+                profile: live.profile.clone(),
                 proxy: request.proxy.clone(),
-                blocked: request.blocked.clone(),
-                network: request.network.clone(),
-                should_include_frames: request.should_include_frames,
-                should_obey_robots: request.should_obey_robots,
-                should_capture_screenshot: request.picture.is_some(),
-                should_capture_full_page: request.picture == Some(PagePicture::Whole),
-                should_capture_accessibility: request.should_capture_accessibility,
+                blocked: live.blocked.clone(),
+                network: live.network.clone(),
+                should_include_frames: live.should_include_frames,
+                should_obey_robots: request.robots == RobotsRule::Obey,
+                should_capture_screenshot: live.picture.is_some(),
+                should_capture_full_page: live.picture == Some(PagePicture::Whole),
+                should_capture_accessibility: live.should_capture_accessibility,
             })
             .await
             .map_err(failure)?;
@@ -75,15 +85,23 @@ impl PageRenderer for LocalPageRenderer {
                 format!("the browser returned {what}"),
             )
         };
-        Ok(RenderedPage {
-            final_address: WebAddress::new(&rendered.final_url)
-                .map_err(|_| malformed("an address that cannot be read"))?,
+        let final_address = WebAddress::new(&rendered.final_url)
+            .map_err(|_| malformed("an address that cannot be read"))?;
+        Ok(AcquiredPage {
+            document: Some(PageDocument {
+                address: final_address.clone(),
+                content: rendered.content,
+                kind: DocumentKind::Markup,
+            }),
+            final_address,
             status: rendered.status,
             reuse: reuse_of(&rendered.headers),
             headers: rendered.headers,
             redirects: rendered.redirects,
-            content: rendered.content,
+            elapsed: Duration::from_millis(rendered.elapsed_ms),
+            is_document_cut: rendered.is_truncated,
             is_truncated: rendered.is_truncated,
+            sent: None,
             screenshot: rendered
                 .screenshot_base64
                 .map(|image| STANDARD.decode(image).map(Bytes::from))
@@ -91,7 +109,6 @@ impl PageRenderer for LocalPageRenderer {
                 .map_err(|_| malformed("a screenshot that cannot be decoded"))?,
             network: rendered.network.map(exchanges),
             accessibility: rendered.accessibility,
-            elapsed: Duration::from_millis(rendered.elapsed_ms),
         })
     }
 }
@@ -148,7 +165,7 @@ mod tests {
     use crate::browsing::application::{
         BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings,
     };
-    use crate::browsing::contract::{NetworkFilter, PageAction, Viewport};
+    use crate::browsing::contract::{NetworkFilter, PageAction};
     use crate::browsing::domain::{
         BrowseFailure, BrowseFailureKind, BrowseResult, DestinationGuard,
     };
@@ -157,6 +174,8 @@ mod tests {
     };
     use crate::kernel::{MemoryClock, OriginScope, UuidV7IdGenerator};
     use crate::reading::domain::RequestHeader;
+
+    use crate::reading::domain::{DocumentNeed, LivePage};
 
     use super::*;
 
@@ -187,9 +206,9 @@ mod tests {
         }
     }
 
-    fn renderer(engine: Arc<dyn crate::browsing::domain::BrowserEngine>) -> LocalPageRenderer {
-        LocalPageRenderer::new(Arc::new(BrowsingApplication::new(
-            BrowsingApplicationDeps {
+    fn source(engine: Arc<dyn crate::browsing::domain::BrowserEngine>) -> LocalBrowserPageSource {
+        LocalBrowserPageSource::new(
+            Arc::new(BrowsingApplication::new(BrowsingApplicationDeps {
                 engine,
                 profiles: Arc::new(MemoryProfileStore::new()),
                 guard: Arc::new(HostGuard),
@@ -197,28 +216,27 @@ mod tests {
                 clock: Arc::new(MemoryClock::at("2026-12-21T10:00:00Z".parse().unwrap())),
                 budget: Budget::new(Arc::new(MemoryBudgetKeeper::unlimited())),
                 settings: BrowsingSettings::default(),
-            },
-        )))
+            })),
+            Duration::from_secs(5),
+        )
     }
 
-    fn request(url: &str) -> RenderRequest {
-        RenderRequest {
+    fn request(url: &str) -> PageRequest {
+        PageRequest {
             address: WebAddress::new(url).unwrap(),
             scope: OriginScope::new(WebAddress::new(url).unwrap()),
             headers: vec![RequestHeader::new("accept-language", "es").unwrap()],
             cookies: Vec::new(),
-            timeout: Duration::from_secs(5),
-            wait_for: None,
-            actions: Vec::new(),
-            viewport: Viewport::DESKTOP,
-            profile: None,
-            blocked: Vec::new(),
-            network: Some(NetworkFilter::everything()),
-            picture: Some(PagePicture::Visible),
-            should_include_frames: false,
+            timeout: None,
+            max_bytes: None,
+            robots: RobotsRule::Obey,
             proxy: None,
-            should_obey_robots: true,
-            should_capture_accessibility: false,
+            document: DocumentNeed::Required,
+            live: LivePage {
+                network: Some(NetworkFilter::everything()),
+                picture: Some(PagePicture::Visible),
+                ..LivePage::default()
+            },
         }
     }
 
@@ -239,60 +257,73 @@ mod tests {
 
     #[tokio::test]
     async fn a_rendered_page_comes_back_in_reading_terms() {
-        let renderer = renderer(engine());
-        assert!(renderer.can_render());
-        let page = renderer
-            .render(&request("https://shop.example/"))
+        let browser = source(engine());
+        assert!(browser.takes(ReadStep::Browser));
+        assert!(!browser.takes(ReadStep::Fetch));
+        let page = browser
+            .acquire(ReadStep::Browser, &request("https://shop.example/"))
             .await
             .unwrap();
         assert_eq!(page.final_address.as_str(), "https://shop.example/");
         assert_eq!(page.status, 200);
-        assert_eq!(page.content, "<html>rendered</html>");
+        assert_eq!(page.document.unwrap().content, "<html>rendered</html>");
         assert_eq!(page.screenshot.unwrap(), Bytes::from_static(b"png"));
         assert_eq!(page.network.unwrap()[0].address, "https://shop.example/");
     }
 
     #[tokio::test]
     async fn browser_failures_keep_their_meaning() {
-        let renderer = renderer(engine());
-        let code = |outcome: Result<RenderedPage, ReadFailure>| outcome.unwrap_err().code();
+        let browser = source(engine());
+        let code = |outcome: Result<AcquiredPage, ReadFailure>| outcome.unwrap_err().code();
         assert_eq!(
-            code(renderer.render(&request("https://private.example/")).await),
+            code(
+                browser
+                    .acquire(ReadStep::Browser, &request("https://private.example/"))
+                    .await
+            ),
             FailureCode::BlockedAddress
         );
         assert_eq!(
-            code(renderer.render(&request("https://robots.example/")).await),
+            code(
+                browser
+                    .acquire(ReadStep::Browser, &request("https://robots.example/"))
+                    .await
+            ),
             FailureCode::RobotsDisallowed
         );
         assert_eq!(
-            code(renderer.render(&request("https://unknown.example/")).await),
+            code(
+                browser
+                    .acquire(ReadStep::Browser, &request("https://unknown.example/"))
+                    .await
+            ),
             FailureCode::Unreachable
         );
         let mut ignoring = request("https://robots.example/");
-        ignoring.should_obey_robots = false;
-        assert!(renderer.render(&ignoring).await.is_ok());
+        ignoring.robots = RobotsRule::Ignore;
+        assert!(browser.acquire(ReadStep::Browser, &ignoring).await.is_ok());
         let mut acting = request("https://shop.example/");
-        acting.actions = vec![PageAction::Click {
+        acting.live.actions = vec![PageAction::Click {
             selector: "#missing".to_owned(),
         }];
         assert_eq!(
-            code(renderer.render(&acting).await),
+            code(browser.acquire(ReadStep::Browser, &acting).await),
             FailureCode::InvalidSelection
         );
         let mut with_profile = request("https://shop.example/");
-        with_profile.profile = Some("nobody".to_owned());
+        with_profile.live.profile = Some("nobody".to_owned());
         assert_eq!(
-            code(renderer.render(&with_profile).await),
+            code(browser.acquire(ReadStep::Browser, &with_profile).await),
             FailureCode::RenderUnavailable
         );
     }
 
     #[tokio::test]
     async fn without_a_browser_nothing_can_render() {
-        let renderer = renderer(Arc::new(DisabledBrowserEngine));
-        assert!(!renderer.can_render());
-        let failure = renderer
-            .render(&request("https://shop.example/"))
+        let browser = source(Arc::new(DisabledBrowserEngine));
+        assert!(!browser.takes(ReadStep::Browser));
+        let failure = browser
+            .acquire(ReadStep::Browser, &request("https://shop.example/"))
             .await
             .unwrap_err();
         assert_eq!(failure.code(), FailureCode::RenderUnavailable);

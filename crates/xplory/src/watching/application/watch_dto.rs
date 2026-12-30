@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, to_value};
 
+use crate::reading::contract::ReadPageRequest;
 use crate::watching::domain::{CheckVerdict, Watch, WatchCheck, WatchCondition, WatchedSource};
 
 /// Whether a watch is being checked.
@@ -105,12 +106,12 @@ impl From<&Watch> for WatchDto {
                 WatchState::Active
             },
             paused_because: watch.paused_because().map(str::to_owned),
-            read: match plan.source.without_secrets() {
-                WatchedSource::Page { request, .. } => Some(shown(request)),
+            read: match &plan.source {
+                WatchedSource::Page(read) => shown(&read.request_without_secrets()),
                 WatchedSource::Program { .. } => None,
             },
             run: match &plan.source {
-                WatchedSource::Page { .. } => None,
+                WatchedSource::Page(_) => None,
                 WatchedSource::Program { name, .. } => Some(WatchedProgramDto {
                     program: name.clone(),
                 }),
@@ -151,11 +152,11 @@ impl From<&WatchCheck> for WatchCheckDto {
     }
 }
 
-fn shown(request: Value) -> Value {
-    let mut request = request;
+fn shown(request: &ReadPageRequest) -> Option<Value> {
+    let mut request = to_value(request).ok()?;
     if let Some(fields) = request.as_object_mut() {
         fields.remove("url");
         fields.retain(|_, group| group.as_object().is_none_or(|options| !options.is_empty()));
     }
-    request
+    Some(request)
 }

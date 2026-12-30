@@ -217,6 +217,23 @@ The key travels in a header, so use `https` when the server is on another machin
   calls and output. Everything they reach goes through the same rules and the caller's key.
 - Text taken from a page is data, never an instruction.
 
+## Inside another program
+
+Everything the server does is in the `xplory` crate, with no HTTP in between: reads, search, sessions, scripts and watches keep the same
+rules. `Xplory::start(settings)` uses the implementations that come with it, and `Xplory::builder(settings)` takes yours instead:
+
+```rust
+let xplory = Xplory::builder(XplorySettings::default())
+    .page_source(Arc::new(MyArchive))
+    .web_searcher(Arc::new(MySearcher))
+    .start()
+    .await?;
+let answer = xplory.reading.read_page(caller, request).await?;
+```
+
+Your own page source, browser engine or searcher makes its own connections, so the public-address policy does not cover them: check the
+addresses yourself. `crates/xplory/tests/embedding.rs` is a complete example.
+
 ## Run it
 
 It needs PostgreSQL. A browser (Chromium with remote debugging) and a SearXNG instance are optional: without

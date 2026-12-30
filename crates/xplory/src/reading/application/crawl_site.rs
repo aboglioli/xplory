@@ -8,15 +8,14 @@ use xplory_address::WebAddress;
 
 use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result};
+use crate::reading::contract::{FailureDto, ReadPageRequest, given};
 use crate::reading::domain::{
     ContentAllowance, CrawlFrontier, CrawlScope, CrawlTarget, PageTrail, PathPattern,
 };
 
-use super::asked::given;
-use super::read_dto::FailureDto;
 use super::read_page::ReadPage;
+use super::read_page_command::ReadPageCommand;
 use super::read_pages::{BatchLimits, BatchReadDto, ReadBatchDto};
-use super::read_request::{ReadPageCommand, ReadPageRequest};
 
 const PAGES_AT_ONCE: usize = 4;
 const DEFAULT_PAGES: usize = 20;

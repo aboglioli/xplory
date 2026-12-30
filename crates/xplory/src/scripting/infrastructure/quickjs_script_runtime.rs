@@ -371,6 +371,9 @@ mod tests {
                 "session.step" => Ok(
                     json!({ "url": "https://a.example/", "status": 200, "value": 7, "content": "<p>" }),
                 ),
+                "session.read" => Ok(
+                    json!({ "url": "https://a.example/", "content": { "fields": { "price": 10 } } }),
+                ),
                 "session.close" => Ok(Value::Null),
                 _ => Err(format!("unknown function {function}")),
             }
@@ -447,6 +450,26 @@ mod tests {
         assert!(calls[1..].iter().any(
             |call| call.1 == json!({ "url": "https://a.example/", "select": { "text": true } })
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_open_page_is_read_with_the_options_of_any_read() {
+        let (outcome, host) = run_with(
+            "async (xplory) => {\n  const page = await xplory.browser.open();\n  const read = await page.read({ scope: { include: 'main' }, select: { fields: { price: '.price' } } });\n  await page.read({ session: 'another' });\n  return read.content.fields.price;\n}",
+            Value::Null,
+            limits(),
+        )
+        .await;
+        assert_eq!(outcome.unwrap().value, json!(10));
+        let calls = host.calls.lock().unwrap();
+        assert_eq!(
+            calls[1],
+            (
+                "session.read".to_owned(),
+                json!({ "session": "s1", "scope": { "include": "main" }, "select": { "fields": { "price": ".price" } } })
+            )
+        );
+        assert_eq!(calls[2].1, json!({ "session": "s1" }));
     }
 
     #[tokio::test(flavor = "multi_thread")]

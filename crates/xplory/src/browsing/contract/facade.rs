@@ -18,7 +18,8 @@ pub trait BrowsingFacade: Send + Sync {
         caller: Caller,
         profile: Option<String>,
         viewport: Option<Viewport>,
-    ) -> Result<SessionDto>;
+    ) -> Result<OpenedSessionDto>;
+    async fn run_session_step(&self, command: SessionStepCommand) -> Result<SessionStepDto>;
     async fn run_session(&self, command: RunSessionCommand) -> Result<SessionRunDto>;
     async fn close_session(&self, caller: Caller, session_id: String) -> Result<()>;
 }
@@ -96,6 +97,12 @@ pub struct SessionDto {
     pub url: Option<String>,
     pub opened_at: String,
     pub last_used_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedSessionDto {
+    pub session: SessionDto,
+    pub cost: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

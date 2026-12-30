@@ -1,14 +1,14 @@
 mod answer_reuse;
-mod disabled_page_renderer;
 mod disk_body_store;
 mod encoding_document_decoder;
 mod feed_document_decoder;
+mod fetch_page_source;
 mod fetch_settings;
 mod field_extraction;
 mod host_pacer;
 mod html_document_extractor;
+mod local_browser_page_source;
 mod local_open_page_reader;
-mod local_page_renderer;
 mod memory_body_store;
 mod memory_host_resolver;
 mod memory_open_page_reader;
@@ -26,14 +26,14 @@ mod tokio_host_resolver;
 #[cfg(all(test, feature = "postgres"))]
 mod conformance;
 
-pub use disabled_page_renderer::DisabledPageRenderer;
 pub use disk_body_store::DiskBodyStore;
 pub use encoding_document_decoder::EncodingDocumentDecoder;
 pub use feed_document_decoder::FeedDocumentDecoder;
+pub use fetch_page_source::FetchPageSource;
 pub use fetch_settings::FetchSettings;
 pub use html_document_extractor::HtmlDocumentExtractor;
+pub use local_browser_page_source::LocalBrowserPageSource;
 pub use local_open_page_reader::LocalOpenPageReader;
-pub use local_page_renderer::LocalPageRenderer;
 pub use memory_body_store::MemoryBodyStore;
 pub use memory_host_resolver::MemoryHostResolver;
 pub use memory_open_page_reader::MemoryOpenPageReader;

@@ -4,15 +4,16 @@ use serde_json::{Value, json};
 
 use crate::browsing::contract::NetworkFilter;
 use crate::kernel::{DomainError, Result};
+use crate::reading::contract::{
+    AskedWith, ExchangeDto, NetworkBodyOptions, NetworkDto, NetworkOptions,
+};
 use crate::reading::domain::{
     ContentAllowance, DataPicker, FieldRules, NetworkExchange, Picked, SelectionGap,
 };
 
-use super::asked::AskedWith;
 use super::encoded_size::encoded_size;
-use super::field_spec::field_rules;
-use super::read_dto::{ExchangeDto, NetworkDto, ReadAnswer};
-use super::select_options::{NetworkBodyOptions, NetworkOptions};
+use super::field_rules_parser::field_rules;
+use super::read_dto::ReadAnswer;
 
 pub(super) const MAX_ADDRESS_TEXTS: usize = 10;
 pub(super) const MAX_FILTERS: usize = 10;

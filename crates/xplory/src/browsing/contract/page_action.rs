@@ -11,6 +11,7 @@ use super::selector_syntax::is_well_formed;
 const MAX_SELECTOR_CHARS: usize = 2000;
 const MAX_FILE_NAME_CHARS: usize = 255;
 const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const REDACTED: &str = "redacted";
 const FRAME_MARK: &str = " >> ";
 const ROLE_MARK: &str = "role=";
 const TEXT_MARK: &str = "text=";
@@ -111,6 +112,48 @@ impl PageAction {
             | Self::GoBack {}
             | Self::Reload {}
             | Self::Wait { .. } => None,
+        }
+    }
+
+    pub fn without_secrets(&self) -> Self {
+        let redacted = || REDACTED.to_owned();
+        match self {
+            Self::Fill { selector, value: _ } => Self::Fill {
+                selector: selector.clone(),
+                value: redacted(),
+            },
+            Self::Type { selector, text: _ } => Self::Type {
+                selector: selector.clone(),
+                text: redacted(),
+            },
+            Self::Select { selector, value: _ } => Self::Select {
+                selector: selector.clone(),
+                value: redacted(),
+            },
+            Self::Upload {
+                selector,
+                file_name: _,
+                base64: _,
+                media_type,
+            } => Self::Upload {
+                selector: selector.clone(),
+                file_name: redacted(),
+                base64: redacted(),
+                media_type: media_type.as_ref().map(|_| redacted()),
+            },
+            Self::Click { selector: _ }
+            | Self::Check { selector: _ }
+            | Self::Uncheck { selector: _ }
+            | Self::Press { key: _ }
+            | Self::Hover { selector: _ }
+            | Self::ScrollToBottom {}
+            | Self::ScrollTo { selector: _ }
+            | Self::WaitFor { selector: _ }
+            | Self::WaitForUrl { contains: _ }
+            | Self::WaitForResponse { contains: _ }
+            | Self::GoBack {}
+            | Self::Reload {}
+            | Self::Wait { milliseconds: _ } => self.clone(),
         }
     }
 
@@ -279,6 +322,12 @@ impl BlockedResource {
 pub struct Viewport {
     pub width: u32,
     pub height: u32,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self::DESKTOP
+    }
 }
 
 impl Viewport {

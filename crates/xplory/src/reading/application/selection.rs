@@ -5,19 +5,18 @@ use serde_json::{Value, json};
 use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, Result};
+use crate::reading::contract::{
+    AskedWith, HtmlOptions, MatchesOptions, QuerySpec, ScopeOptions, SelectOptions, TextOptions,
+};
 use crate::reading::domain::{
     DataPicker, DocumentExtractor, ExtractedParts, ExtractionRequest, FieldRules, PageDocument,
     PagePicture, PageScope, PageTrail, Part, PassageQueries, PassageQuery, PassageSearch,
     ReadFailure, RequestedParts, SelectionGap, TextWindow, stands_before_the_content,
 };
 
-use super::asked::AskedWith;
-use super::field_spec::field_rules;
+use super::field_rules_parser::field_rules;
 use super::network_selection::NetworkSelection;
 use super::read_dto::ReadAnswer;
-use super::select_options::{
-    HtmlOptions, MatchesOptions, QuerySpec, ScopeOptions, SelectOptions, TextOptions,
-};
 
 pub(super) struct Selection {
     pub(super) extraction: ExtractionRequest,
@@ -194,7 +193,7 @@ fn requested_parts(select: &SelectOptions) -> Result<RequestedParts> {
     if select.is_empty() {
         return Ok(RequestedParts::default_parts());
     }
-    RequestedParts::new(select.asked_parts())
+    RequestedParts::new(select.parts().into_iter().map(Part::from))
 }
 
 fn page_scope(

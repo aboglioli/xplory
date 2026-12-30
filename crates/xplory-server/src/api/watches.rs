@@ -3,30 +3,20 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use serde_json::{Value, to_value};
+use serde_json::Value;
 use utoipa::{IntoParams, ToSchema};
 use xplory::access::contract::Caller;
 use xplory::kernel::{DomainError, Listed};
-use xplory::reading::application::{
-    Asked, AskedWith, LimitOptions, PageOptions, PartDto, ReadPageRequest, RequestOptions,
-    ScopeOptions, SelectOptions, given_group, group,
+use xplory::reading::contract::{
+    LimitOptions, PageOptions, ReadPageRequest, RequestOptions, ScopeOptions, SelectOptions,
+    given_group, group,
 };
 use xplory::watching::application::{CreateWatchCommand, WatchCheckDto, WatchDto, WatchState};
 use xplory::watching::contract::WatchId;
-use xplory::watching::domain::{WatchCondition, WatchedSource};
+use xplory::watching::domain::{WatchCondition, WatchedRead, WatchedSource};
 
 use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};
 use super::{ApiResult, ApiState, charged};
-
-const COMPARED: [PartDto; 7] = [
-    PartDto::Text,
-    PartDto::Markdown,
-    PartDto::Html,
-    PartDto::Metadata,
-    PartDto::Links,
-    PartDto::Fields,
-    PartDto::Matches,
-];
 
 /// What to check on a schedule, and what makes a check worth telling you. It either reads an address (`url`, with `read`
 /// to say how) or runs a stored program (`run`).
@@ -41,7 +31,7 @@ pub(crate) struct CreateWatchRequest {
     name: Option<String>,
     #[serde(default, deserialize_with = "given_group")]
     #[schema(nullable = false)]
-    read: Option<WatchedRead>,
+    read: Option<WatchedReadRequest>,
     #[serde(default, deserialize_with = "given_group")]
     #[schema(nullable = false)]
     run: Option<WatchedRun>,
@@ -61,7 +51,8 @@ pub(crate) struct CreateWatchRequest {
 /// follow a number, such as a price, take one field.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct WatchedRead {
+#[schema(as = WatchedRead)]
+pub(crate) struct WatchedReadRequest {
     #[serde(deserialize_with = "group")]
     request: RequestOptions,
     #[serde(deserialize_with = "group")]
@@ -112,7 +103,9 @@ pub(crate) struct ListChecksParams {
 impl CreateWatchRequest {
     pub(crate) fn into_command(self, caller: Caller) -> Result<CreateWatchCommand, DomainError> {
         let source = match (self.url, self.read, self.run) {
-            (Some(url), read, None) => read.unwrap_or_default().into_source(url)?,
+            (Some(url), read, None) => {
+                WatchedSource::page(WatchedRead::new(read.unwrap_or_default().at(url))?)
+            }
             (None, None, Some(run)) => WatchedSource::Program {
                 name: run.program,
                 input: run.input,
@@ -142,41 +135,16 @@ impl CreateWatchRequest {
     }
 }
 
-impl WatchedRead {
-    fn into_source(self, url: String) -> Result<WatchedSource, DomainError> {
-        if self.limits.max_age_seconds.is_some() {
-            return Err(DomainError::validation(
-                "read.limits.max_age_seconds",
-                "does not apply to a watch: every check asks the site again",
-            ));
-        }
-        let read = ReadPageRequest {
-            url: url.clone(),
+impl WatchedReadRequest {
+    fn at(self, url: String) -> ReadPageRequest {
+        ReadPageRequest {
+            url,
             request: self.request,
             page: self.page,
             scope: self.scope,
-            select: compared(self.select)?,
+            select: self.select,
             limits: self.limits,
-        };
-        Ok(WatchedSource::Page {
-            address: url,
-            request: to_value(read)
-                .map_err(|error| DomainError::validation("read", error.to_string()))?,
-        })
-    }
-}
-
-fn compared(select: SelectOptions) -> Result<SelectOptions, DomainError> {
-    match select.parts().as_slice() {
-        [] => Ok(SelectOptions {
-            text: Some(AskedWith::Plainly(Asked)),
-            ..SelectOptions::default()
-        }),
-        [part] if COMPARED.contains(part) => Ok(select),
-        _ => Err(DomainError::validation(
-            "read.select",
-            "a watch compares exactly one of text, markdown, html, metadata, links, fields or matches",
-        )),
+        }
     }
 }
 

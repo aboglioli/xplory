@@ -70,8 +70,9 @@ impl CheckWatches {
     }
 
     async fn check(&self, watch: &mut Watch, caller: &Caller) -> Result<u64> {
-        let seen = match self.sources.observe(caller, &watch.plan().source).await {
-            Ok(seen) => seen,
+        let source = &watch.plan().source;
+        let seen = match self.sources.ask(caller, source).await {
+            Ok(answer) => source.observation_in(answer),
             Err(error) => {
                 let is_refused =
                     matches!(error.code(), ErrorCode::Validation | ErrorCode::Forbidden);

@@ -4,10 +4,10 @@ mod page_action;
 mod selector_syntax;
 
 pub use facade::{
-    AccessibleNode, BrowserTrafficDto, BrowsingFacade, PageExchangeDto, RenderPageCommand,
-    RenderedPageDto, RunSessionCommand, SessionDto, SessionRunDto, SessionStep, SessionStepCommand,
-    SessionStepDto, SessionView, SessionViewDto,
+    AccessibleNode, BrowserTrafficDto, BrowsingFacade, OpenedSessionDto, PageExchangeDto,
+    RenderPageCommand, RenderedPageDto, RunSessionCommand, SessionDto, SessionRunDto, SessionStep,
+    SessionStepCommand, SessionStepDto, SessionView, SessionViewDto,
 };
 pub use network_filter::NetworkFilter;
 pub use page_action::{BlockedResource, PageAction, Viewport};
-pub(crate) use page_action::{check_filled, check_selector, selector_parts};
+pub(crate) use page_action::{REDACTED, check_filled, check_selector, selector_parts};

@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::reading::domain::Part;
-
 use super::asked::{Asked, AskedWith, given, given_group};
 use super::field_spec::FieldSpec;
 use super::read_dto::PartDto;
@@ -228,29 +226,26 @@ fn is_zero(number: &usize) -> bool {
 
 impl SelectOptions {
     pub fn parts(&self) -> Vec<PartDto> {
-        self.asked_parts().map(PartDto::from).collect()
-    }
-
-    pub(super) fn asked_parts(&self) -> impl Iterator<Item = Part> {
         [
-            (Part::Metadata, self.metadata.is_some()),
-            (Part::Text, self.text.is_some()),
-            (Part::Markdown, self.markdown.is_some()),
-            (Part::Html, self.html.is_some()),
-            (Part::Links, self.links.is_some()),
-            (Part::Data, self.data.is_some()),
-            (Part::Assets, self.assets.is_some()),
-            (Part::Http, self.http.is_some()),
-            (Part::Matches, self.matches.is_some()),
-            (Part::Fields, self.fields.is_some()),
-            (Part::Screenshot, self.screenshot.is_some()),
-            (Part::Network, self.network.is_some()),
-            (Part::Accessibility, self.accessibility.is_some()),
-            (Part::File, self.file.is_some()),
+            (PartDto::Metadata, self.metadata.is_some()),
+            (PartDto::Text, self.text.is_some()),
+            (PartDto::Markdown, self.markdown.is_some()),
+            (PartDto::Html, self.html.is_some()),
+            (PartDto::Links, self.links.is_some()),
+            (PartDto::Data, self.data.is_some()),
+            (PartDto::Assets, self.assets.is_some()),
+            (PartDto::Http, self.http.is_some()),
+            (PartDto::Matches, self.matches.is_some()),
+            (PartDto::Fields, self.fields.is_some()),
+            (PartDto::Screenshot, self.screenshot.is_some()),
+            (PartDto::Network, self.network.is_some()),
+            (PartDto::Accessibility, self.accessibility.is_some()),
+            (PartDto::File, self.file.is_some()),
         ]
         .into_iter()
         .filter(|(_, is_asked)| *is_asked)
         .map(|(part, _)| part)
+        .collect()
     }
 
     pub fn is_empty(&self) -> bool {

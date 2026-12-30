@@ -1,34 +1,18 @@
 use std::sync::Arc;
 
-use crate::access::contract::{Caller, Capability};
-use crate::browsing::contract::{SessionStep, SessionStepDto};
+use crate::access::contract::Capability;
 use crate::kernel::{DomainError, Result};
+use crate::reading::contract::{
+    OpenPageDto, ReadOpenPageCommand, ScopeOptions, ScreenshotDto, SelectOptions,
+};
 use crate::reading::domain::{
     DataPicker, DocumentExtractor, DocumentKind, OpenPageReader, OpenPageSnapshot, PageDocument,
     PageVisit, Part,
 };
 
-use super::read_dto::{ReadAnswer, ReadContentDto, ReadNoteDto, ScreenshotDto};
+use super::read_dto::ReadAnswer;
 use super::read_settings::ReadSettings;
-use super::select_options::{ScopeOptions, SelectOptions};
 use super::selection::{Selection, SelectionRules};
-
-#[derive(Debug, Clone)]
-pub struct ReadOpenPageCommand {
-    pub caller: Caller,
-    pub session_id: String,
-    pub steps: Vec<SessionStep>,
-    pub scope: ScopeOptions,
-    pub select: SelectOptions,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct OpenPageDto {
-    pub url: Option<String>,
-    pub steps: Vec<SessionStepDto>,
-    pub content: Option<ReadContentDto>,
-    pub notes: Vec<ReadNoteDto>,
-}
 
 pub struct ReadOpenPage {
     pages: Arc<dyn OpenPageReader>,

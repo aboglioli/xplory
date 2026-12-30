@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use utoipa::ToSchema;
 use xplory::kernel::{DomainError, RetryAdvice, unreadable_input};
-use xplory::reading::application::{FailureCodeDto, FailureDto, FieldErrorDto};
+use xplory::reading::contract::{FailureCodeDto, FailureDto, FieldErrorDto};
 
 use super::unique_keys::refuse_repeated_keys;
 

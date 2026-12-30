@@ -46,6 +46,7 @@
     const one = `(() => { const element = document.querySelector(selector); if (!element) throw new Error('no element matches ' + selector); return element; })()`;
     return Object.freeze({
       id: session,
+      read: (options) => call('session.read', { ...(options || {}), session }),
       goto: (url, options) => step({ step: 'goto', url: String(url), ignore_robots: Boolean(options && options.ignoreRobots) }).then((r) => ({ url: r.url, status: r.status })),
       click: (selector) => act({ do: 'click', selector }),
       fill: (selector, value) => act({ do: 'fill', selector, value: String(value) }),

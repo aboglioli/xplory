@@ -94,6 +94,13 @@ impl DescriptionRole {
             Self::Fallback | Self::Enrichment => Some(Shortfall::Parts),
         }
     }
+
+    pub fn combined(self, described: PageMetadata, read: PageMetadata) -> PageMetadata {
+        match self {
+            Self::Answer | Self::Fallback => described.filled_from(read),
+            Self::Enrichment => read.filled_from(described),
+        }
+    }
 }
 
 impl RenderPolicy {

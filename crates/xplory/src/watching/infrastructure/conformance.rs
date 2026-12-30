@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::TimeDelta;
-use serde_json::json;
+use serde_json::{from_value, json};
 use uuid::Uuid;
 
 use crate::access::contract::KeyId;
@@ -10,7 +10,7 @@ use crate::kernel::{Clock, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::postgres::TestDatabase;
 use crate::watching::domain::{
     CheckInterval, DestinationName, Observation, Watch, WatchCondition, WatchPlan, WatchRepository,
-    WatchedSource,
+    WatchedRead, WatchedSource,
 };
 
 use super::{MemoryWatchRepository, PostgresWatchRepository};
@@ -20,10 +20,15 @@ fn watch(owner: u128, clock: &MemoryClock) -> Watch {
         KeyId::new(Uuid::from_u128(owner)),
         WatchPlan {
             name: "Price".to_owned(),
-            source: WatchedSource::Page {
-                address: "https://shop.example/p/1".to_owned(),
-                request: json!({ "url": "https://shop.example/p/1", "select": { "text": true } }),
-            },
+            source: WatchedSource::page(
+                WatchedRead::new(
+                    from_value(
+                        json!({ "url": "https://shop.example/p/1", "select": { "text": true } }),
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+            ),
             condition: WatchCondition::FallsBelow { value: 99.5 },
             every: CheckInterval::new(30).unwrap(),
             notify: vec![DestinationName::new("phone").unwrap()],
@@ -156,4 +161,16 @@ async fn the_postgres_repository_keeps_watches() {
     only_active_watches_whose_time_came_are_due(&watches).await;
     empty().await;
     a_stale_watch_is_not_saved(&watches).await;
+    empty().await;
+    let clock = MemoryClock::at("2026-12-23T10:00:00Z".parse().unwrap());
+    let (mut broken, mut sound) = (watch(1, &clock), watch(1, &clock));
+    watches.save(&mut broken).await.unwrap();
+    watches.save(&mut sound).await.unwrap();
+    sqlx::query("UPDATE watching.watches SET source = '{}' WHERE id = $1")
+        .bind(broken.id().as_uuid())
+        .execute(database.database.pool())
+        .await
+        .unwrap();
+    let due = watches.due(clock.now(), 10).await.unwrap();
+    assert_eq!(due.iter().map(Watch::id).collect::<Vec<_>>(), [sound.id()]);
 }

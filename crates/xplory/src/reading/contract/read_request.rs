@@ -1,18 +1,15 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use xplory_address::WebAddress;
 
-use crate::access::contract::Caller;
-use crate::browsing::contract::{BlockedResource, PageAction, Viewport};
-use crate::reading::domain::PageTrail;
+use crate::browsing::contract::{BlockedResource, PageAction, REDACTED, Viewport};
 
 use super::asked::{given, group};
 use super::select_options::{ScopeOptions, SelectOptions};
 
 /// One read: an address, what to take from it and, optionally, how to get it.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadPageRequest {
     /// An absolute `http` or `https` address.
@@ -35,7 +32,7 @@ pub struct ReadPageRequest {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RequestOptions {
     /// Sent to the origin of the address (its scheme, host and port). Other origins, reached by a redirect, loaded by the
@@ -55,7 +52,7 @@ pub struct RequestOptions {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PageOptions {
     /// `true` always opens the page in a real browser and `false` never does. Without it the cheapest way that can
@@ -87,7 +84,7 @@ pub struct PageOptions {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LimitOptions {
     #[serde(
@@ -111,27 +108,73 @@ pub struct LimitOptions {
     pub timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ReadPageCommand {
-    pub caller: Caller,
-    pub request: ReadPageRequest,
-    pub home: Option<WebAddress>,
-    pub trail: Option<PageTrail>,
+impl ReadPageRequest {
+    pub fn without_secrets(&self) -> Self {
+        let Self {
+            url,
+            request,
+            page,
+            scope,
+            select,
+            limits,
+        } = self;
+        Self {
+            url: url.clone(),
+            request: request.without_secrets(),
+            page: page.without_secrets(),
+            scope: scope.clone(),
+            select: select.clone(),
+            limits: limits.clone(),
+        }
+    }
 }
 
-impl ReadPageRequest {
-    pub fn into_command(self, caller: Caller) -> ReadPageCommand {
-        ReadPageCommand {
-            caller,
-            request: self,
-            home: None,
-            trail: None,
+impl RequestOptions {
+    fn without_secrets(&self) -> Self {
+        let Self {
+            headers,
+            cookies,
+            ignore_robots,
+            proxy,
+        } = self;
+        let redacted = |values: &BTreeMap<String, String>| {
+            values
+                .keys()
+                .map(|name| (name.clone(), REDACTED.to_owned()))
+                .collect()
+        };
+        Self {
+            headers: redacted(headers),
+            cookies: redacted(cookies),
+            ignore_robots: *ignore_robots,
+            proxy: proxy.clone(),
         }
     }
 }
 
 impl PageOptions {
-    pub(super) fn live_option(&self) -> Option<&'static str> {
+    fn without_secrets(&self) -> Self {
+        let Self {
+            render,
+            wait_for,
+            actions,
+            viewport,
+            profile,
+            block,
+            include_frames,
+        } = self;
+        Self {
+            render: *render,
+            wait_for: wait_for.clone(),
+            actions: actions.iter().map(PageAction::without_secrets).collect(),
+            viewport: *viewport,
+            profile: profile.clone(),
+            block: block.clone(),
+            include_frames: *include_frames,
+        }
+    }
+
+    pub(in crate::reading) fn live_option(&self) -> Option<&'static str> {
         [
             ("page.wait_for", self.wait_for.is_some()),
             ("page.actions", !self.actions.is_empty()),

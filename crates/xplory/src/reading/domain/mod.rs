@@ -10,7 +10,7 @@ mod loading_text;
 mod open_page_reader;
 mod page;
 mod page_gate;
-mod page_renderer;
+mod page_source;
 mod passage_search;
 mod read_failure;
 mod read_plan;
@@ -42,7 +42,9 @@ pub use page::{
     ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
 };
 pub use page_gate::stands_before_the_content;
-pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPage};
+pub use page_source::{
+    AcquiredPage, DocumentNeed, LivePage, NetworkExchange, PageRequest, PageSource, PageSources,
+};
 pub use passage_search::{FoundPassages, MAX_QUERIES, PassageQueries, PassageQuery, PassageSearch};
 pub use read_failure::{FailureCode, ReadFailure};
 pub use read_plan::{

@@ -343,6 +343,8 @@ JSON
 - **API:** `xplory.read(url, options)`, `xplory.search(query, options)`, `xplory.browser.open()` for a page with
   `goto`, `click`, `fill`, `press`, `waitFor`, `evaluate`, `content`, `text`, `screenshot`, `close`,
   `xplory.sleep(ms)` and `console.log`. `GET /v1/run` returns the full declarations.
+- **`page.read({scope, select})`** takes parts of the open page as they are now, with the `scope` and `select` of any read:
+  `(await page.read({select: {fields: {price: ".price"}}})).content.fields.price`. Prefer it to `evaluate` for values.
 - **`page.evaluate(fn, argument)`** runs `fn` inside the page. It cannot see the script's variables; pass what
   it needs as the argument.
 - **Output:** the returned value as JSON under `value`, with `logs`. Return the fields you will use, never
