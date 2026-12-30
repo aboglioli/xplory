@@ -83,7 +83,11 @@ impl Server {
             }))
             .route("/docs/use", get(move || async move { guide("Use", "") }))
             .route("/price", get(move || async move {
-                Html(format!("<html><head><title>Nova</title></head><body><b class=price>US$ {}.50</b></body></html>", shown.load(Ordering::SeqCst)))
+                let price = match shown.load(Ordering::SeqCst) {
+                    u32::MAX => "Loading...".to_owned(),
+                    value => format!("US$ {value}.50"),
+                };
+                Html(format!("<html><head><title>Nova</title></head><body><b class=price>{price}</b></body></html>"))
             }))
             .route("/hook", post(move |headers: HeaderMap, body: String| async move {
                 let signature = headers["xplory-signature"].to_str().unwrap().to_owned();
@@ -1238,6 +1242,57 @@ async fn a_site_is_crawled_within_the_paths_pages_and_cost_given() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
         assert_eq!(refused["errors"][0]["field"], field, "{refused}");
     }
+}
+
+#[tokio::test]
+async fn a_watch_never_uses_loading_or_unrelated_text_as_its_baseline() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "saved"], 60, 0).await;
+    let watch = |read: Value| json!({"url":format!("{}/loading",server.site),"read":read,"condition":{"when":"changes"},"every_minutes":5});
+    for read in [
+        json!({"scope":{"include":"b"},"select":{"text":true}}),
+        json!({"scope":{"include":"b"},"select":{"markdown":true}}),
+        json!({"select":{"text":{"include":"b"}}}),
+        json!({"select":{"markdown":{"include":"b"}}}),
+    ] {
+        let (status, refused) = server.post("/v1/watches", &key, watch(read)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert!(refused["detail"].as_str().unwrap().contains("loading"));
+    }
+    let unrelated =
+        watch(json!({"scope":{"include":"main"},"select":{"text":{"include":".wanted"}}}));
+    let (status, refused) = server.post("/v1/watches", &key, unrelated).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let headline = watch(json!({"select":{"fields":{"headline":"h2"}}}));
+    let (status, created) = server.post("/v1/watches", &key, headline).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["last_seen"], "Loading dock hours");
+}
+
+#[tokio::test]
+async fn a_check_that_is_still_loading_preserves_the_last_observation() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read", "saved"], 60, 0).await;
+    let watch = json!({"url":format!("{}/price",server.site),"read":{"select":{"text":{"include":".price"}}},
+        "condition":{"when":"changes"},"every_minutes":5,"notify":["hook"]});
+    let (status, created) = server.post("/v1/watches", &key, watch).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let path = format!("/v1/watches/{}/checks", created["id"].as_str().unwrap());
+    server.price.store(u32::MAX, Ordering::SeqCst);
+    let (status, checked) = server.post(&path, &key, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_eq!(checked["last_seen"], "US$ 120.50");
+    assert_eq!(checked["failures"], 1);
+    assert!(
+        checked["last_failure"]
+            .as_str()
+            .unwrap()
+            .contains("loading")
+    );
+    server.price.store(120, Ordering::SeqCst);
+    let (_, recovered) = server.post(&path, &key, json!({})).await;
+    assert_eq!(recovered["failures"], 0);
+    assert!(server.notices.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

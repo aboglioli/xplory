@@ -2435,6 +2435,109 @@ async fn a_crawl_stops_once_it_holds_as_much_as_it_may_return() {
 }
 
 #[tokio::test]
+async fn a_local_selector_cannot_find_descendants_of_a_removed_subtree() {
+    const PAGE: &str = "<main><a href='/other'>Unrelated</a><script src='/other.js'></script></main><aside><div class='wanted'>Removed</div></aside>";
+    for scope in [json!({"include":"main"}), json!({"exclude":"aside"})] {
+        let fixture = fixture(Ok((200, PAGE)), false);
+        let read = reading(&fixture, asking(json!({"scope":scope,"select":{
+            "text":{"include":".wanted"},"html":{"include":".wanted"},"markdown":{"include":".wanted"},
+            "links":{"include":".wanted"},"assets":{"include":".wanted"},"matches":{"include":".wanted","query":"Unrelated"}
+        }}))).await;
+        let content = serde_json::to_value(read.content.unwrap()).unwrap();
+        for part in ["text", "html", "markdown", "links", "assets", "matches"] {
+            let empty = if matches!(part, "links" | "assets" | "matches") {
+                json!([])
+            } else {
+                json!("")
+            };
+            assert_eq!(content[part], empty, "{scope} {part}");
+            assert!(
+                read.notes
+                    .iter()
+                    .any(|note| note.option == format!("select.{part}.include")
+                        && note.code == ReadNoteCode::NoMatch),
+                "{scope} {part}: {:?}",
+                read.notes
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn ancestors_help_match_the_included_roots_but_are_not_results() {
+    const PAGE: &str = "<section data-id='outside'><a href='/outer'><span data-id='one'>First</span></a><span data-id='two'>Second</span></section>";
+    let fixture = fixture(Ok((200, PAGE)), false);
+    let read = reading(
+        &fixture,
+        asking(json!({"scope":{"include":"span"},"select":{
+            "html":{"include":"section"},"text":{"include":"section a span"},"links":true,
+            "fields":{"outside":"section@data-id","ids":["section span@data-id"],"first":"@data-id"}
+        }})),
+    )
+    .await;
+    let content = serde_json::to_value(read.content.unwrap()).unwrap();
+    assert_eq!(content["html"], "");
+    assert_eq!(content["text"], "First");
+    assert_eq!(content["links"], json!([]));
+    assert_eq!(
+        content["fields"],
+        json!({"outside":null,"ids":["one","two"],"first":"one"})
+    );
+}
+
+#[tokio::test]
+async fn a_loading_note_describes_the_final_page_not_an_earlier_attempt() {
+    const WAITING: &str = "<main>Loading...</main><script src='/app.js'></script>";
+    for (rendered, is_waiting) in [(WAITING, true), ("<main>Loading dock hours</main>", false)] {
+        let fixture = Scene {
+            whole: Ok((200, WAITING)),
+            rendered,
+            ..Scene::default()
+        }
+        .staged();
+        let read = reading(
+            &fixture,
+            asking(json!({"scope":{"include":"main"},"select":{"text":true,"markdown":true}})),
+        )
+        .await;
+        assert!(read.ok);
+        assert_eq!(fixture.renderer.requests.lock().unwrap().len(), 1);
+        for part in ["select.text", "select.markdown"] {
+            assert_eq!(
+                read.notes
+                    .iter()
+                    .any(|note| note.option == part && note.code == ReadNoteCode::Placeholder),
+                is_waiting,
+                "{read:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn loading_notes_belong_only_to_the_outputs_still_waiting() {
+    const PAGE: &str =
+        "<h1>Loading dock hours</h1><b>Loading...</b><script src='/app.js'></script>";
+    for page in [json!({}), json!({"render":false})] {
+        let fixture = fixture(Ok((200, PAGE)), false);
+        let read = reading(
+            &fixture,
+            asking(json!({"page":page,"select":{
+                "text":{"include":"b"},"markdown":{"include":"h1"},"fields":{"title":"h1"}
+            }})),
+        )
+        .await;
+        let content = read.content.unwrap();
+        assert_eq!(content.text.as_deref(), Some("Loading..."));
+        assert_eq!(content.fields.unwrap()["title"], "Loading dock hours");
+        assert_eq!(
+            serde_json::to_value(read.notes).unwrap(),
+            json!([{"option":"select.text","code":"placeholder"}])
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_part_keeps_the_markup_of_the_shared_scope_however_it_is_narrowed() {
     const PAGE: &str = "<html><head><title>T</title></head><body><main><p>Hi</p><i class='ad'>ad</i></main>\
         <main><p>Bye</p></main><footer>f</footer></body></html>";

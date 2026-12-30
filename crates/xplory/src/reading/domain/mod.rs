@@ -6,6 +6,7 @@ mod document_extractor;
 mod document_fetcher;
 mod field_rules;
 mod host_resolver;
+mod loading_text;
 mod open_page_reader;
 mod page;
 mod page_gate;
@@ -33,6 +34,7 @@ pub use document_fetcher::{
 };
 pub use field_rules::{FieldPlace, FieldRule, FieldRules, FieldValue, MAX_FIELDS};
 pub use host_resolver::HostResolver;
+pub use loading_text::{is_loading_text, may_be_loading};
 pub use open_page_reader::{DrivenPage, OpenPageReader, OpenPageSnapshot, PagePicture, PageVisit};
 pub use page::{
     ExtractedParts, LinkKind, MetadataSource, PageLink, PageMetadata, PageResource, PageSignals,

@@ -85,7 +85,12 @@ the option.
 
 `text`, `markdown`, `html`, `matches`, `links` and `assets` can each narrow the shared scope independently. For example,
 `"select": {"markdown": {"include": "article", "exclude": ".promo"}, "links": {"include": "nav"}, "html": true}`
-returns the article, navigation links and all the scoped HTML in one read.
+returns the article, navigation links and all the scoped HTML in one read. A selector can use ancestors for context, but only the
+included roots and their descendants can be returned. A local `include` that matches nothing in the shared scope gives an empty
+result and a `no_match` note, never the rest of the page.
+
+A `placeholder` note means a field, text or Markdown still looks like a loading message. The read keeps the value, but a watch
+rejects it as a baseline and preserves its last good observation if a later check is still loading.
 
 ## Taking values from a page
 
@@ -123,7 +128,8 @@ addresses named in `url_contains`, their bodies or only the JSONPath values aske
 
 For several views of the same traffic, use `filters` instead of a single filter. Each name maps to a list in `content.network`.
 Up to ten filters share one recording and 16 MiB of encoded exchanges. Only filters requesting bodies receive them,
-and the 20 bodies kept at most are split equally between those filters.
+and each has an equal reservation from the 20 capture slots. A response matching several filters costs one slot. Slots saved by
+overlap and any remainder are available to other matches without taking a later filter's reservation.
 
 ```json
 {"url":"https://shop.example/catalog","select":{"network":{"filters":{

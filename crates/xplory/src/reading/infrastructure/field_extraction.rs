@@ -13,7 +13,7 @@ use crate::reading::domain::{
 };
 
 use super::html_document_extractor::{
-    collapse, is_waiting, links, markdown, resources, visible_text,
+    collapse, is_waiting, links, markdown, matches_in, resources, visible_text,
 };
 
 const MAX_ITEMS: usize = 1000;
@@ -38,8 +38,15 @@ pub(super) struct FieldExtraction<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct FieldScope<'s> {
-    pub(super) element: Option<ElementRef<'s>>,
+    pub(super) elements: FieldElements<'s>,
     pub(super) data: Option<&'s Value>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FieldElements<'s> {
+    NotMarkup,
+    Inside(ElementRef<'s>),
+    Included(&'s [ElementRef<'s>]),
 }
 
 #[derive(Default)]
@@ -82,7 +89,7 @@ impl<'a> FieldExtraction<'a> {
     }
 
     fn field(&mut self, scope: FieldScope<'_>, rule: &FieldRule, path: &str) -> Value {
-        match (rule.place(), scope.element) {
+        match (rule.place(), scope.elements) {
             (FieldPlace::Current, _) => {
                 self.findings(path).has_value = true;
                 match rule.value() {
@@ -103,7 +110,7 @@ impl<'a> FieldExtraction<'a> {
                 let matched = found.query(data);
                 self.matched(matched.iter().copied(), rule, path, Self::data_value)
             }
-            (FieldPlace::Element { .. }, None) => {
+            (FieldPlace::Element { .. }, FieldElements::NotMarkup) => {
                 self.findings(path).is_not_markup = true;
                 nothing(rule)
             }
@@ -112,22 +119,34 @@ impl<'a> FieldExtraction<'a> {
                     selector: None,
                     attribute,
                 },
-                Some(element),
+                FieldElements::Inside(element) | FieldElements::Included(&[element, ..]),
             ) => self.element_value(element, attribute.as_deref(), rule, path),
+            (FieldPlace::Element { .. }, FieldElements::Included([])) => nothing(rule),
             (
                 FieldPlace::Element {
                     selector: Some(selector),
                     attribute,
                 },
-                Some(element),
+                elements,
             ) => {
                 let Ok(selector) = Selector::parse(selector) else {
                     return nothing(rule);
                 };
-                let matched = element.select(&selector);
-                self.matched(matched, rule, path, |extraction, element, rule, path| {
+                let read = |extraction: &mut Self,
+                            element: ElementRef<'_>,
+                            rule: &FieldRule,
+                            path: &str| {
                     extraction.element_value(element, attribute.as_deref(), rule, path)
-                })
+                };
+                match elements {
+                    FieldElements::Inside(element) => {
+                        self.matched(element.select(&selector), rule, path, read)
+                    }
+                    FieldElements::Included(roots) => {
+                        self.matched(matches_in(roots, &selector), rule, path, read)
+                    }
+                    FieldElements::NotMarkup => unreachable!(),
+                }
             }
         }
     }
@@ -162,7 +181,7 @@ impl<'a> FieldExtraction<'a> {
             (FieldValue::Object(rules), _) => {
                 self.left_chars = self.left_chars.saturating_sub(1);
                 let scope = FieldScope {
-                    element: None,
+                    elements: FieldElements::NotMarkup,
                     data: Some(found),
                 };
                 self.object(scope, rules, path)
@@ -228,7 +247,7 @@ impl<'a> FieldExtraction<'a> {
                 .then(|| element.text().collect::<String>())
                 .and_then(|text| serde_json::from_str(&text).ok());
             let scope = FieldScope {
-                element: Some(element),
+                elements: FieldElements::Inside(element),
                 data: held.as_ref(),
             };
             return self.object(scope, rules, path);
@@ -236,10 +255,10 @@ impl<'a> FieldExtraction<'a> {
         if let Some((base, address)) = self.origin {
             match rule.value() {
                 FieldValue::Links => {
-                    return self.collection(links(element, base, address).into_iter(), path);
+                    return self.collection(links(&[element], base, address).into_iter(), path);
                 }
                 FieldValue::Assets => {
-                    return self.collection(resources(element, base).into_iter(), path);
+                    return self.collection(resources(&[element], base).into_iter(), path);
                 }
                 _ => {}
             }

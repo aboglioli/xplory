@@ -39,11 +39,9 @@ use xplory_address::WebAddress;
 
 use crate::browsing::contract::{AccessibleNode, BlockedResource, NetworkFilter, PageAction};
 use crate::browsing::domain::{
-    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    Landing, PageExchange, PageOptions, ScopedHeaders,
+    BodyShares, BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine,
+    BrowserPage, Landing, PageExchange, PageOptions, ScopedHeaders,
 };
-
-use super::body_shares::BodyShares;
 
 const FRAME_MARK: &str = " >> ";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);

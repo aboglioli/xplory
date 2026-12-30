@@ -109,8 +109,8 @@ is the one place that chooses implementations and builds every context from sett
   noted part by part and never kept for later reads, and the site is not asked when that would leave too little to read the page.
 - `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
   watch takes it as a failed check.
-- `placeholder` is the same kind of guess about one field that still shows a loading text. The value stays, and a watch takes it as a failed
-  check. Dots at the end are not enough for a field: a cut headline ends in them too.
+- `placeholder` is the same kind of guess about a field, text or Markdown still showing a loading message. The value stays, and a watch
+  takes it as a failed check. Dots at the end or the first word alone are not enough: a headline can have either.
 - Selectors of a live page are checked by their shape (`selector_syntax.rs`), not against a list of known names: the browser may know a
   pseudo-class this code does not. Add no name there.
 - What a request schema cannot say by its types is in `api/request_rules.rs`, and a test fails when a rule loses its place in the description.
@@ -121,7 +121,7 @@ is the one place that chooses implementations and builds every context from sett
 - A watch compares exactly one thing: one part of `read.select`, or what the program in `run` returns. It never answers the values of headers,
   cookies and typed texts, nor the input of the program.
 - No option of a request is ignored in silence: one that cannot apply is a `422`, and a selection that found nothing is a
-  note in `notes`, beside `content`. `scope` prunes the page, so nested selectors still see its ancestors.
+  note in `notes`, beside `content`. `scope` prunes the page. Ancestors remain available for matching, never as results outside the included roots.
 - The links a crawl follows (`trail`) are taken from the whole page, whatever `scope` and `select` keep, and never leave the crawl.
 - Following links is an option of a batch, not a resource: `CrawlSite` is a part of `ReadPages`, and the history holds the pages, not the crawl.
 - A frame of another site cannot be read or driven: the browser isolates it in another process. The error says so.
