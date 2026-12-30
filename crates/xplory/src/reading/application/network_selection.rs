@@ -107,8 +107,8 @@ impl NetworkSelection {
                 .url_contains
                 .extend_from_slice(&output.filter.url_contains);
             combined
-                .body_url_contains
-                .extend_from_slice(&output.filter.body_url_contains);
+                .bodies_of
+                .extend_from_slice(&output.filter.bodies_of);
             named.insert(label.clone(), output);
         }
         if has_overview {
@@ -266,11 +266,7 @@ fn projection(
     Ok(NetworkProjection {
         filter: NetworkFilter {
             url_contains: addresses.to_vec(),
-            body_url_contains: if body.is_some() {
-                addresses.to_vec()
-            } else {
-                Vec::new()
-            },
+            bodies_of: body.iter().map(|_| addresses.to_vec()).collect(),
         },
         fields,
     })

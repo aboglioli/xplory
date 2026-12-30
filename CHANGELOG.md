@@ -22,11 +22,12 @@ The first version. Nothing has been released yet.
 - A page with scripts whose main area, or the area named in `scope`, is empty or only says that it is loading is read with a browser, however
   long its menus are.
 - What a site says about a page is never the answer to a read that needs a browser, and asking for it never takes the cost the page needs.
-- A sign-in or a consent page in the place of the content is told in a note, `gated`.
+- A sign-in or a consent page in the place of the content is told in a note, `gated`, and a field that still shows a loading text in another,
+  `placeholder`. A watch takes both as a failed check.
 - Chromium checks action selectors before target navigation or the first step of a session request.
 - Missing optional fields no longer count as evidence against a sign-in page. Required fields showing loading placeholders can trigger rendering.
 - Each document output can narrow its scope independently. Fields support grouping, links, assets and per-value text limits.
-- Named network filters share a recording, with separate body selection and a shared 16 MiB allowance for encoded exchanges.
+- Named network filters share a recording, with separate body selection, an equal share of the 20 bodies kept and a shared 16 MiB allowance for encoded exchanges.
 - Batches and crawls cap returned content at 16 MiB by default. Completed reads that do not fit retain their id and cost; a crawl with more links stops at `max_bytes`.
 - Refusals and trace steps carry a stable `reason`, and a conflict names the other option in `conflicts_with`. A key written twice in one JSON
   object is refused.

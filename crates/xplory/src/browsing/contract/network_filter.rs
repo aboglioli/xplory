@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NetworkFilter {
     pub url_contains: Vec<String>,
-    pub body_url_contains: Vec<String>,
+    pub bodies_of: Vec<Vec<String>>,
 }
 
 impl NetworkFilter {
@@ -12,16 +12,16 @@ impl NetworkFilter {
     }
 
     pub fn keeps_body(&self, address: &str) -> bool {
-        self.body_url_contains
+        self.bodies_of
             .iter()
-            .any(|part| address.contains(part.as_str()))
+            .any(|parts| names_part_of(parts, address))
     }
 
     pub fn admits(&self, address: &str) -> bool {
-        self.url_contains.is_empty()
-            || self
-                .url_contains
-                .iter()
-                .any(|part| address.contains(part.as_str()))
+        self.url_contains.is_empty() || names_part_of(&self.url_contains, address)
     }
+}
+
+fn names_part_of(parts: &[String], address: &str) -> bool {
+    parts.iter().any(|part| address.contains(part.as_str()))
 }

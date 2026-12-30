@@ -174,6 +174,7 @@ fn picked(document: &str, rules: &FieldRules, option: &str) -> Picked {
 struct Selected {
     html: Html,
     markup: String,
+    included: Option<Vec<NodeId>>,
     notes: Vec<SelectionNote>,
 }
 
@@ -207,7 +208,13 @@ fn extract_parts(
         .as_ref()
         .map(|trail| followed(trail, &page, &base, &document.address))
         .transpose()?;
-    let mut selected = select_region(page, document, &request.scope)?;
+    let whole = Selected {
+        html: page,
+        markup: document.content.clone(),
+        included: None,
+        notes: Vec::new(),
+    };
+    let mut selected = whole.narrowed(&request.scope)?;
     parts.notes.append(&mut selected.notes);
     parts.signals.has_unfilled_scope =
         request.scope.include.is_some() && is_unfilled(selected.html.root_element(), &[], 1);
@@ -243,7 +250,7 @@ fn extract_parts(
         if !seen.insert(scope) {
             continue;
         }
-        let local = select_region(selected.html.clone(), document, scope)?;
+        let local = selected.copied().narrowed(scope)?;
         let group = |part| {
             request
                 .regions
@@ -569,15 +576,21 @@ pub(super) fn is_waiting(element: ElementRef<'_>, text: &str) -> bool {
     text.chars().take(MAX_PLACEHOLDER_TEXT + 1).count() <= MAX_PLACEHOLDER_TEXT
         && (element.attr("aria-busy") == Some("true")
             || element.attr("role") == Some("progressbar")
-            || is_placeholder(text))
+            || starts_as_a_placeholder(text))
 }
 
 fn is_placeholder(text: &str) -> bool {
-    let text = text.trim().to_lowercase();
+    starts_as_a_placeholder(text)
+        || PLACEHOLDER_ENDS
+            .iter()
+            .any(|end| text.trim_end().ends_with(end))
+}
+
+fn starts_as_a_placeholder(text: &str) -> bool {
+    let text = text.trim_start().to_lowercase();
     PLACEHOLDER_STARTS
         .iter()
         .any(|start| text.starts_with(start))
-        || PLACEHOLDER_ENDS.iter().any(|end| text.ends_with(end))
 }
 
 fn head_values(html: &Html) -> HeadValues {
@@ -850,32 +863,54 @@ pub(super) fn resources(root: ElementRef<'_>, base: &WebAddress) -> Vec<PageReso
     stylesheets.chain(scripts).collect()
 }
 
+impl Selected {
+    fn empty(notes: Vec<SelectionNote>) -> Self {
+        Self {
+            html: Html::parse_document(""),
+            markup: String::new(),
+            included: Some(Vec::new()),
+            notes,
+        }
+    }
+
+    fn copied(&self) -> Self {
+        Self {
+            html: self.html.clone(),
+            markup: String::new(),
+            included: self.included.clone(),
+            notes: Vec::new(),
+        }
+    }
+
+    fn narrowed(self, scope: &PageScope) -> StdResult<Self, ReadFailure> {
+        if scope.is_whole_page() {
+            return Ok(self);
+        }
+        select_region(self.html, self.included, scope)
+    }
+}
+
 fn select_region(
     mut html: Html,
-    document: &PageDocument,
+    already_included: Option<Vec<NodeId>>,
     scope: &PageScope,
 ) -> StdResult<Selected, ReadFailure> {
-    if scope.is_whole_page() {
-        return Ok(Selected {
-            html,
-            markup: document.content.clone(),
-            notes: Vec::new(),
-        });
-    }
     let excluded: Vec<NodeId> = match &scope.exclude {
         Some(exclude) => html.select(&selector(exclude)?).map(|e| e.id()).collect(),
         None => Vec::new(),
     };
     let included = match &scope.include {
         Some(include) => Some(outermost(&html, &selector(include)?)),
-        None => None,
+        None => already_included,
     };
     if included.as_ref().is_some_and(Vec::is_empty) {
-        return Ok(Selected {
-            html: Html::parse_document(""),
-            markup: String::new(),
-            notes: vec![SelectionNote::new("scope.include", SelectionGap::NoMatch)],
-        });
+        let is_unmatched = scope.include.is_some();
+        return Ok(Selected::empty(
+            is_unmatched
+                .then(|| SelectionNote::new("scope.include", SelectionGap::NoMatch))
+                .into_iter()
+                .collect(),
+        ));
     }
     let beside = included
         .as_ref()
@@ -892,11 +927,7 @@ fn select_region(
         .children()
         .any(|node| node.value().is_element());
     if !has_root {
-        return Ok(Selected {
-            html: Html::parse_document(""),
-            markup: String::new(),
-            notes: Vec::new(),
-        });
+        return Ok(Selected::empty(Vec::new()));
     }
     let markup = match &included {
         None => html.html(),
@@ -915,6 +946,7 @@ fn select_region(
     Ok(Selected {
         html,
         markup,
+        included,
         notes: Vec::new(),
     })
 }

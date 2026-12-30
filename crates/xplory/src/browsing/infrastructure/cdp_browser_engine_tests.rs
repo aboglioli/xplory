@@ -592,7 +592,7 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
             blocked: vec![BlockedResource::Image],
             network: Some(NetworkFilter {
                 url_contains: vec!["/data.json".to_owned()],
-                body_url_contains: vec!["/data.json".to_owned()],
+                bodies_of: vec![vec!["/data.json".to_owned()]],
             }),
             ..options(&home, Vec::new(), false)
         })

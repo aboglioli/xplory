@@ -184,7 +184,7 @@ interface Content {
 /** Something an option asked for that came back incomplete. A text that was cut says how much of it came back. */
 interface Note {
   option: string;
-  code: 'no_match' | 'not_a_number' | 'no_article' | 'cut' | 'page_cut' | 'not_markup' | 'not_json' | 'unavailable' | 'gated';
+  code: 'no_match' | 'not_a_number' | 'placeholder' | 'no_article' | 'cut' | 'page_cut' | 'not_markup' | 'not_json' | 'unavailable' | 'gated';
   total_chars?: number;
   offset?: number;
   returned_chars?: number;

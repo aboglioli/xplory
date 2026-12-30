@@ -87,10 +87,12 @@ pub enum LinkKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageLink {
+    #[serde(rename = "url")]
     pub address: WebAddress,
     pub text: String,
     pub rel: Vec<String>,
     pub kind: LinkKind,
+    #[serde(rename = "same_site")]
     pub is_same_site: bool,
 }
 
@@ -110,6 +112,7 @@ pub enum ResourceKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageResource {
+    #[serde(rename = "url")]
     pub address: WebAddress,
     pub kind: ResourceKind,
 }
@@ -159,6 +162,7 @@ pub struct SelectionNote {
 pub enum SelectionGap {
     NoMatch,
     NotANumber,
+    Placeholder,
     NoArticle,
     Cut,
     PageCut,

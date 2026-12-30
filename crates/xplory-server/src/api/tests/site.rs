@@ -56,6 +56,7 @@ pub(super) fn pages() -> Router {
         )
         .route("/echo", get(echo))
         .route("/orders", get(|| async { Html("<h1>Sign in</h1><form><input type=password></form>") }))
+        .route("/loading", get(|| async { Html("<h1>Shop</h1><b>Loading...</b>") }))
         .route("/members", get(|| async { Redirect::temporary("/login") }))
         .route("/login", get(|| async { Html("<title>Welcome</title><p>Who are you?</p>") }))
         .route("/heavy", get(|| async { Html(HEAVY) }))

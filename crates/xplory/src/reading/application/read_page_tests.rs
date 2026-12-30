@@ -1345,7 +1345,7 @@ async fn the_requests_of_a_page_come_from_the_browser_with_the_bodies_asked_for(
         sent.network,
         Some(NetworkFilter {
             url_contains: vec!["/api/".to_owned()],
-            body_url_contains: vec!["/api/".to_owned()]
+            bodies_of: vec![vec!["/api/".to_owned()]]
         })
     );
     let NetworkDto::Single(network) = read.content.unwrap().network.unwrap() else {
@@ -2432,4 +2432,77 @@ async fn a_crawl_stops_once_it_holds_as_much_as_it_may_return() {
         serde_json::to_value(crawl.follow.unwrap()).unwrap(),
         json!({ "stopped": "max_bytes", "unread_links": 2 })
     );
+}
+
+#[tokio::test]
+async fn a_part_keeps_the_markup_of_the_shared_scope_however_it_is_narrowed() {
+    const PAGE: &str = "<html><head><title>T</title></head><body><main><p>Hi</p><i class='ad'>ad</i></main>\
+        <main><p>Bye</p></main><footer>f</footer></body></html>";
+    let html = async |ask: serde_json::Value| {
+        let fixture = fixture(Ok((200, PAGE)), false);
+        reading(&fixture, asking(ask)).await.content.unwrap().html
+    };
+    let together =
+        html(json!({"scope":{"include":"main","exclude":".ad"},"select":{"html":true}})).await;
+    assert_eq!(
+        together.as_deref(),
+        Some("<main><p>Hi</p></main>\n<main><p>Bye</p></main>")
+    );
+    for ask in [
+        json!({"scope":{"include":"main"},"select":{"html":{"exclude":".ad"}}}),
+        json!({"scope":{"exclude":".ad"},"select":{"html":{"include":"main"}}}),
+        json!({"select":{"html":{"include":"main","exclude":".ad"}}}),
+    ] {
+        assert_eq!(html(ask.clone()).await, together, "{ask}");
+    }
+    let nothing = html(json!({"scope":{"include":"aside"},"select":{"html":{"exclude":".ad"}}}));
+    assert_eq!(nothing.await.as_deref(), Some(""));
+}
+
+#[tokio::test]
+async fn a_field_that_still_shows_a_loading_text_is_told_in_a_note() {
+    let prose = "<p>A sentence that says something about the shop.</p>".repeat(20);
+    let page: &str = Box::leak(
+        format!("<h1>Shop</h1><script src='/a.js'></script><b>Loading...</b><i>A headline cut short...</i>{prose}").into_boxed_str(),
+    );
+    let read = async |field: serde_json::Value, has_browser: bool| {
+        let fixture = fixture(Ok((200, page)), has_browser);
+        reading(
+            &fixture,
+            asking(json!({"select":{"fields":{"value":field}}})),
+        )
+        .await
+    };
+    let told = json!([{ "option": "select.fields.value", "code": "placeholder" }]);
+    for field in [
+        json!("b"),
+        json!({"selector":"b","optional":true}),
+        json!({"selector":"b","as":"html"}),
+        json!({"selector":"b","as":"markdown"}),
+    ] {
+        let read = read(field.clone(), false).await;
+        assert!(read.ok);
+        assert_eq!(serde_json::to_value(&read.notes).unwrap(), told, "{field}");
+    }
+    let headline = read(json!("i"), true).await;
+    assert_eq!(headline.cost, 1);
+    assert!(headline.notes.is_empty());
+}
+
+#[tokio::test]
+async fn links_and_assets_have_one_shape_as_a_part_and_as_a_field() {
+    const PAGE: &str =
+        "<nav><a href='/a' rel='next nofollow'>News</a><script src='/a.js'></script></nav>";
+    let fixture = fixture(Ok((200, PAGE)), false);
+    let read = reading(
+        &fixture,
+        asking(json!({"select":{"links":true,"assets":true,"fields":{
+            "links":{"selector":"nav","as":"links"},"assets":{"selector":"nav","as":"assets"}
+        }}})),
+    )
+    .await;
+    let content = serde_json::to_value(read.content.unwrap()).unwrap();
+    assert_eq!(content["links"][0]["same_site"], true);
+    assert_eq!(content["fields"]["links"], content["links"]);
+    assert_eq!(content["fields"]["assets"], content["assets"]);
 }

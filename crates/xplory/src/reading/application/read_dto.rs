@@ -277,6 +277,8 @@ pub enum ReadNoteCode {
     NoMatch,
     /// It matched, but at least one match has no number in it.
     NotANumber,
+    /// The value looks like the text a page shows while it loads, such as `Loading...`, and not like the value itself.
+    Placeholder,
     /// No article was found, so the content is that of the whole page.
     NoArticle,
     /// Too many or too long: the rest was left out.
@@ -793,6 +795,7 @@ impl From<SelectionNote> for ReadNoteDto {
             code: match note.gap {
                 SelectionGap::NoMatch => ReadNoteCode::NoMatch,
                 SelectionGap::NotANumber => ReadNoteCode::NotANumber,
+                SelectionGap::Placeholder => ReadNoteCode::Placeholder,
                 SelectionGap::NoArticle => ReadNoteCode::NoArticle,
                 SelectionGap::Cut => ReadNoteCode::Cut,
                 SelectionGap::PageCut => ReadNoteCode::PageCut,

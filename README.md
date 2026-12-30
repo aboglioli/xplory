@@ -122,7 +122,8 @@ addresses named in `url_contains`, their bodies or only the JSONPath values aske
 ```
 
 For several views of the same traffic, use `filters` instead of a single filter. Each name maps to a list in `content.network`.
-Up to ten filters share one recording and 16 MiB of encoded exchanges. Only filters requesting bodies receive them.
+Up to ten filters share one recording and 16 MiB of encoded exchanges. Only filters requesting bodies receive them,
+and the 20 bodies kept at most are split equally between those filters.
 
 ```json
 {"url":"https://shop.example/catalog","select":{"network":{"filters":{

@@ -211,12 +211,13 @@ in any row of the table above except `html` and `markdown`. Try it first for pri
 
 Use `"network":{"filters":{"all":true,"prices":{"url_contains":["/prices"],"body":{"fields":{"amount":"$.amount"}}}}}`
 for up to ten named lists in `content.network`. One `true` may list all summaries. Only explicitly filtered bodies are returned.
-Filters share one capture and 16 MiB of encoded exchanges; check `notes` for cuts or unavailable bodies.
+Filters share one capture, 16 MiB of encoded exchanges and 20 bodies, split equally between those that ask for bodies; check `notes` for cuts or unavailable bodies.
 
 ### Notes and refusals
 
 **Read `notes`**, beside `content`. It lists what could not be done as asked, as `{option, code}`: `no_match` (nothing was found: the
-value is `null` or `[]`), `not_a_number`, `no_article` (you got the whole page), `cut` (too many or too long; for a text it also has
+value is `null` or `[]`), `not_a_number`, `placeholder` (the value looks like a loading text such as `Loading...`: do not take it as
+data, and read again with `"page":{"render":true}` or a `wait_for`), `no_article` (you got the whole page), `cut` (too many or too long; for a text it also has
 `total_chars`, `offset`, `returned_chars` and `next_offset`, which is absent at the end), `page_cut` (the page was larger than a
 browser read keeps), `not_markup` (a PDF, a text or a JSON has no elements for a CSS selector), `not_json` and `unavailable` (the body
 of a request was not JSON, or the browser no longer had it; on a part, the page did not load and you only got what the site says about it).

@@ -109,6 +109,8 @@ is the one place that chooses implementations and builds every context from sett
   noted part by part and never kept for later reads, and the site is not asked when that would leave too little to read the page.
 - `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
   watch takes it as a failed check.
+- `placeholder` is the same kind of guess about one field that still shows a loading text. The value stays, and a watch takes it as a failed
+  check. Dots at the end are not enough for a field: a cut headline ends in them too.
 - Selectors of a live page are checked by their shape (`selector_syntax.rs`), not against a list of known names: the browser may know a
   pseudo-class this code does not. Add no name there.
 - What a request schema cannot say by its types is in `api/request_rules.rs`, and a test fails when a rule loses its place in the description.

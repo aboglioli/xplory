@@ -14,6 +14,7 @@ use crate::scripting::contract::{RunProgramCommand, ScriptingFacade};
 use crate::watching::domain::{Observation, SourceObservation, WatchedSource, WatchedSourceReader};
 
 const GATED: &str = "a sign-in or a consent page answered instead of the content";
+const STILL_LOADING: &str = "the page still showed its loading text in place of a value";
 
 pub struct LocalWatchedSourceReader {
     reading: Arc<ReadingApplication>,
@@ -38,16 +39,16 @@ impl LocalWatchedSourceReader {
                 true => error,
                 false => error.within("read"),
             })?;
-        let is_gated = read
-            .notes
-            .iter()
-            .any(|note| note.code == ReadNoteCode::Gated);
+        let is_noted = |code| read.notes.iter().any(|note| note.code == code);
+        let is_gated = is_noted(ReadNoteCode::Gated);
+        let is_loading = is_noted(ReadNoteCode::Placeholder);
         Ok(SourceObservation {
             read_id: Some(read.id),
             cost: read.cost,
             outcome: match read.failure {
                 Some(failure) => Err(failure.detail),
                 None if is_gated => Err(GATED.to_owned()),
+                None if is_loading => Err(STILL_LOADING.to_owned()),
                 None => comparable(read.content.and_then(watched), "the read"),
             },
         })

@@ -8,7 +8,6 @@ use serde_json_path::JsonPath;
 use xplory_address::WebAddress;
 
 use crate::kernel::written_number;
-use crate::reading::application::{AssetDto, LinkDto};
 use crate::reading::domain::{
     FieldPlace, FieldRule, FieldRules, FieldValue, SelectionGap, SelectionNote,
 };
@@ -18,16 +17,17 @@ use super::html_document_extractor::{
 };
 
 const MAX_ITEMS: usize = 1000;
-#[derive(Default)]
-pub(super) struct FieldEvidence {
-    pub(super) has_match: bool,
-    pub(super) has_placeholder: bool,
-}
 const MAX_TOTAL_CHARS: usize = 2_000_000;
 const MAX_DESCENTS: usize = 2;
 const MAX_VISITS: usize = 5_000_000;
 const LARGEST_WHOLE_NUMBER: f64 = 9_007_199_254_740_992.0;
 const ADDRESS_ATTRIBUTES: [&str; 4] = ["href", "src", "action", "poster"];
+
+#[derive(Default)]
+pub(super) struct FieldEvidence {
+    pub(super) has_match: bool,
+    pub(super) has_placeholder: bool,
+}
 
 pub(super) struct FieldExtraction<'a> {
     origin: Option<(&'a WebAddress, &'a WebAddress)>,
@@ -48,6 +48,7 @@ struct Findings {
     is_not_markup: bool,
     has_value: bool,
     has_unread_number: bool,
+    has_placeholder: bool,
     is_cut: bool,
 }
 
@@ -235,16 +236,10 @@ impl<'a> FieldExtraction<'a> {
         if let Some((base, address)) = self.origin {
             match rule.value() {
                 FieldValue::Links => {
-                    return self.collection(
-                        links(element, base, address).into_iter().map(LinkDto::from),
-                        path,
-                    );
+                    return self.collection(links(element, base, address).into_iter(), path);
                 }
                 FieldValue::Assets => {
-                    return self.collection(
-                        resources(element, base).into_iter().map(AssetDto::from),
-                        path,
-                    );
+                    return self.collection(resources(element, base).into_iter(), path);
                 }
                 _ => {}
             }
@@ -261,7 +256,14 @@ impl<'a> FieldExtraction<'a> {
             },
         };
         self.findings(path).has_value = true;
-        let waiting = attribute.is_none() && is_waiting(element, &written);
+        let waiting = attribute.is_none()
+            && match rule.value() {
+                FieldValue::Html | FieldValue::Markdown => {
+                    is_waiting(element, &collapse(&visible_text(element)))
+                }
+                _ => is_waiting(element, &written),
+            };
+        self.findings(path).has_placeholder |= waiting;
         self.evidence.has_placeholder |= waiting && !rule.is_optional();
         self.evidence.has_match |= !waiting && !written.trim().is_empty();
         if *rule.value() != FieldValue::Number {
@@ -335,6 +337,7 @@ impl<'a> FieldExtraction<'a> {
                         SelectionGap::NoMatch,
                     ),
                     (findings.has_unread_number, SelectionGap::NotANumber),
+                    (findings.has_placeholder, SelectionGap::Placeholder),
                     (findings.is_cut, SelectionGap::Cut),
                 ]
                 .into_iter()

@@ -43,6 +43,8 @@ use crate::browsing::domain::{
     Landing, PageExchange, PageOptions, ScopedHeaders,
 };
 
+use super::body_shares::BodyShares;
+
 const FRAME_MARK: &str = " >> ";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_EXCHANGES: usize = 2000;
@@ -1005,7 +1007,7 @@ async fn record_exchanges(
             exchanges: recorded,
             due_bodies,
         } = recording;
-        let mut bodies = 0_usize;
+        let mut body_shares = BodyShares::new(MAX_CAPTURED_BODIES, filter.bodies_of.clone());
         loop {
             let ready = tokio::select! {
                 biased;
@@ -1032,10 +1034,9 @@ async fn record_exchanges(
                         body: None,
                         is_truncated: false,
                     });
-                    if !filter.keeps_body(&event.response.url) || bodies >= MAX_CAPTURED_BODIES {
+                    if !body_shares.take(&event.response.url) {
                         continue;
                     }
-                    bodies += 1;
                     due_bodies.fetch_add(1, Ordering::SeqCst);
                     if !finished_early.remove(&event.request_id) {
                         awaited.insert(event.request_id.clone(), index);
