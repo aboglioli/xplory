@@ -124,7 +124,8 @@ The other groups say where to look and how:
   the page needs one; `true` always uses the browser; `false` never does.
 - `scope` bounds the area of the page, with one CSS selector each (commas join several). It applies to every part taken from the
   markup, but not to `metadata`, `data` or JSONPath fields. Narrow it further per `text`, `markdown`, `html`, `matches`, `links` or `assets`:
-  `"select":{"text":{"include":"article","exclude":".promo"},"links":{"include":"nav"}}`. Local selectors cannot recover excluded nodes.
+  `"select":{"text":{"include":"article","exclude":".promo"},"links":{"include":"nav"}}`. Ancestors can help match a selector, but only
+  nodes inside the shared scope can be returned. A missing local `include` gives `no_match` and an empty result.
 - `limits`: `max_age_seconds: 0` skips the cache; `max_cost` stops the read before it spends more; `timeout_ms` is the time for the whole
   read.
 
@@ -212,13 +213,14 @@ in any row of the table above except `html` and `markdown`. Try it first for pri
 
 Use `"network":{"filters":{"all":true,"prices":{"url_contains":["/prices"],"body":{"fields":{"amount":"$.amount"}}}}}`
 for up to ten named lists in `content.network`. One `true` may list all summaries. Only explicitly filtered bodies are returned.
-Filters share one capture, 16 MiB of encoded exchanges and 20 bodies, split equally between those that ask for bodies; check `notes` for cuts or unavailable bodies.
+Filters share one capture, 16 MiB of encoded exchanges and 20 body slots. Each body filter gets an equal reservation; overlapping
+matches cost one slot, and spare slots are shared. Check `notes` for cuts or unavailable bodies.
 
 ### Notes and refusals
 
 **Read `notes`**, beside `content`. It lists what could not be done as asked, as `{option, code}`: `no_match` (nothing was found: the
-value is `null` or `[]`), `not_a_number`, `placeholder` (the value looks like a loading text such as `Loading...`: do not take it as
-data, and read again with `"page":{"render":true}` or a `wait_for`), `no_article` (you got the whole page), `cut` (too many or too long; for a text it also has
+result is empty or `null`), `not_a_number`, `placeholder` (a field, text or Markdown looks like a loading message such as `Loading...`:
+do not take it as data or replay side effects; a watch treats this as a failed check), `no_article` (you got the whole page), `cut` (too many or too long; for a text it also has
 `total_chars`, `offset`, `returned_chars` and `next_offset`, which is absent at the end), `page_cut` (the page was larger than a
 browser read keeps), `not_markup` (a PDF, a text or a JSON has no elements for a CSS selector), `not_json` and `unavailable` (the body
 of a request was not JSON, or the browser no longer had it; on a part, the page did not load and you only got what the site says about it).
