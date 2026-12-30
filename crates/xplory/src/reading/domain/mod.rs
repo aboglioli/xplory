@@ -19,6 +19,7 @@ mod request_fingerprinter;
 mod requested_parts;
 mod site_metadata_resolver;
 mod site_rules;
+mod text_window;
 
 pub use body_store::{BodyDigest, BodyStore, StaleBodies};
 pub use content_allowance::ContentAllowance;
@@ -57,3 +58,4 @@ pub use request_fingerprinter::RequestFingerprinter;
 pub use requested_parts::{Part, RequestedParts};
 pub use site_metadata_resolver::SiteMetadataResolver;
 pub use site_rules::{SiteRule, SiteRules};
+pub use text_window::TextWindow;

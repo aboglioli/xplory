@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
 use axum::response::Html;
@@ -266,6 +266,125 @@ async fn a_request_without_a_valid_key_is_refused_as_a_problem() {
             .status(),
         StatusCode::NO_CONTENT
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "run the sustained local fixture workload with just endurance"]
+async fn concurrent_readers_can_page_through_the_same_snapshot() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read"], 10_000, 0).await;
+    let (_, first) = server
+        .post(
+            "/v1/reads",
+            &key,
+            json!({
+                "url":format!("{}/nova",server.site), "select":{"text":{"max_chars":1}},
+                "limits":{"snapshot_chars":10000}
+            }),
+        )
+        .await;
+    let id = first["id"].as_str().unwrap();
+    let url = format!(
+        "{}/v1/reads/{id}?part=text&offset=1&max_chars=100",
+        server.api
+    );
+    let reader = async || {
+        let mut samples = Vec::with_capacity(1000);
+        for _ in 0..1000 {
+            let start = Instant::now();
+            let response = server
+                .client
+                .get(&url)
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap();
+            let body: Value = response.error_for_status().unwrap().json().await.unwrap();
+            samples.push(start.elapsed().as_micros());
+            assert_eq!(body["id"], id);
+            assert_eq!(body["usage"]["cost"], 0);
+            assert!(!body["content"]["text"].as_str().unwrap().is_empty());
+        }
+        samples
+    };
+    let start = Instant::now();
+    let (a, b, c, d) = tokio::join!(reader(), reader(), reader(), reader());
+    let elapsed = start.elapsed();
+    let mut samples = [a, b, c, d].concat();
+    samples.sort_unstable();
+    println!(
+        "{} requests in {elapsed:?}, p50={}us p95={}us p99={}us",
+        samples.len(),
+        samples[samples.len() / 2],
+        samples[samples.len() * 95 / 100],
+        samples[samples.len() * 99 / 100]
+    );
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status
+            .lines()
+            .filter(|line| line.starts_with("VmHWM:") || line.starts_with("VmRSS:"))
+        {
+            println!("test process {line}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_pages_through_only_the_selected_region_without_another_charge() {
+    let server = Server::start(true).await;
+    let key = server.key(&["read"], 60, 0).await;
+    let stranger = server.key(&["read"], 60, 0).await;
+    let mut body = json!({
+        "url": format!("{}/unicode", server.site),
+        "scope": {"include":"main"},
+        "select": {"text":{"max_chars":4},"markdown":{"max_chars":2},"html":{"max_chars":3},"links":true},
+        "limits":{"max_age_seconds":60}
+    });
+    let (_, ordinary) = server.post("/v1/reads", &key, body.clone()).await;
+    let path = |read: &Value| format!("/v1/reads/{}", read["id"].as_str().unwrap());
+    assert_eq!(
+        server
+            .get(&format!("{}?part=text", path(&ordinary)), &key)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    body["limits"]["snapshot_chars"] = json!(7);
+    let (_, first) = server.post("/v1/reads", &key, body.clone()).await;
+    assert_eq!(first["cached"], false, "{first}");
+    assert_eq!(first["content"]["text"], "Été ");
+    assert_eq!(first["notes"][0]["retained_chars"], 7);
+    assert_eq!(first["notes"][0]["next_offset"], 4);
+    let (_, cached) = server.post("/v1/reads", &key, body).await;
+    assert_eq!(cached["cached"], true);
+    for read in [&first, &cached] {
+        let url = path(read);
+        let slice = format!("{url}?part=text&offset=4&max_chars=2");
+        assert_eq!(server.get(&slice, &stranger).await.0, StatusCode::NOT_FOUND);
+        let (status, page) = server.get(&slice, &key).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["id"], read["id"]);
+        assert_eq!(page["usage"]["cost"], 0);
+        assert_eq!(page["content"], json!({"text":"🌿東"}));
+        assert_eq!(page["notes"][0]["next_offset"], 6);
+        let (_, end) = server.get(&format!("{url}?part=text&offset=6"), &key).await;
+        assert_eq!(end["content"], json!({"text":"京"}));
+        assert!(end["notes"][0].get("next_offset").is_none());
+        for part in ["markdown", "html"] {
+            let (_, all) = server.get(&format!("{url}?part={part}"), &key).await;
+            assert_eq!(all["content"][part].as_str().unwrap().chars().count(), 7);
+            assert!(!all["content"].to_string().contains("Outside"));
+        }
+        for invalid in ["part=text&max_chars=0", "offset=1", "part=links"] {
+            assert_eq!(
+                server.get(&format!("{url}?{invalid}"), &key).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+        let (_, original) = server.get(&url, &key).await;
+        assert_eq!(original["content"], read["content"]);
+        assert_eq!(original["notes"], read["notes"]);
+    }
 }
 
 #[tokio::test]

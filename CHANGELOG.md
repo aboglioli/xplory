@@ -6,6 +6,12 @@ The first version. Nothing has been released yet.
 
 ### Reading
 
+- An insufficient answer cannot be reused if a later source in the plan was skipped or failed. It remains available by id.
+- `limits.snapshot_chars` opts into bounded, immutable prefixes of selected text, Markdown and HTML. Use `part`, `offset` and
+  `max_chars` on `GET /v1/reads/{id}` to read another slice for free. Existing HTTP requests need no change. Rust struct literals
+  for `LimitOptions`, `GetReadQuery` and `ReadNoteDto` gain `snapshot_chars`, `snapshot` and `retained_chars` respectively.
+- `/metrics` reports available browser slots, expired reads, removed bodies, retention errors and idle session cleanup outcomes.
+
 - `POST /v1/reads` reads one page the cheapest way that can answer: the site's own description (oEmbed), the start of
   the page, one plain request or a browser. `page.render` forces or forbids the browser.
 - `select` names the parts to return, and `content` has the same keys: metadata with its sources, text, Markdown, HTML, links, data, assets,

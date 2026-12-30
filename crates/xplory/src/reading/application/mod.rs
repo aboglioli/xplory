@@ -33,12 +33,12 @@ pub use describe_ways::{DescribeWays, ReadWayDto};
 pub use expire_reads::ExpireReads;
 pub use field_spec::{FieldKind, FieldRuleSpec, FieldSpec};
 pub use get_attachment::{AttachmentDto, AttachmentKind, GetAttachment, GetAttachmentQuery};
-pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery};
+pub use get_read::{GetRead, GetReadQuery, ListReads, ListReadsQuery, SnapshotQuery};
 pub use read_dto::{
     AssetDto, AssetKindDto, DataDto, ExchangeDto, FailureCodeDto, FailureDto, FieldErrorDto,
     FileDto, HeaderDto, HttpDto, LinkDto, LinkKindDto, MatchesDto, MetadataDto, NetworkDto,
     PartDto, ReadContentDto, ReadDto, ReadNoteCode, ReadNoteDto, ScreenshotDto, ShortfallDto,
-    StepOutcomeDto, StepReasonDto, TraceStepDto,
+    SnapshotPart, StepOutcomeDto, StepReasonDto, TraceStepDto,
 };
 pub use read_open_page::{OpenPageDto, ReadOpenPage, ReadOpenPageCommand};
 pub use read_page::{ReadPage, ReadPageDeps};

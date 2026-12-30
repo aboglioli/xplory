@@ -762,6 +762,7 @@ async fn history_shows_a_key_only_its_own_reads() {
         .execute(GetReadQuery {
             caller: caller(&[Capability::Read]),
             read_id: read.id.clone(),
+            snapshot: SnapshotQuery::default(),
         })
         .await
         .unwrap();
@@ -778,6 +779,7 @@ async fn history_shows_a_key_only_its_own_reads() {
         .execute(GetReadQuery {
             caller: stranger.clone(),
             read_id: read.id.clone(),
+            snapshot: SnapshotQuery::default(),
         })
         .await
         .unwrap_err();
@@ -2109,6 +2111,7 @@ async fn a_damaged_answer_is_an_error_and_never_looks_like_an_absent_one() {
         .execute(GetReadQuery {
             caller: caller(&[Capability::Read]),
             read_id: read.id,
+            snapshot: SnapshotQuery::default(),
         })
         .await;
     assert_eq!(opened.unwrap_err().code(), ErrorCode::Unavailable);
@@ -2293,6 +2296,7 @@ async fn a_body_a_later_read_uses_again_outlives_the_first_read() {
         .execute(GetReadQuery {
             caller: caller(&[Capability::Read]),
             read_id: later.id,
+            snapshot: SnapshotQuery::default(),
         })
         .await
         .unwrap();

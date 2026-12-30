@@ -17,6 +17,7 @@ impl DescribeLimits {
     pub fn of_a_read(&self) -> Vec<(&'static str, u64)> {
         let part_chars = self.settings.max_part_chars;
         counted([
+            ("limits.snapshot_chars", part_chars),
             ("page.actions", MAX_ACTIONS),
             ("select.fields", MAX_FIELDS),
             ("select.html.max_chars", part_chars),

@@ -191,8 +191,13 @@ in any row of the table above except `html` and `markdown`. Try it first for pri
 
 - `main_content: true` keeps the article, like the reader view of a browser: for news, posts and documentation. On lists and product
   pages use `scope` or `fields`.
-- `max_chars` and `offset` page through `text`, `markdown` and `html`: repeat the request with `offset` set to the `next_offset` of its
-  note, until there is none. Every piece is a new read, so take large pieces.
+- To page through `text`, `markdown` or `html` without reloading, set `limits.snapshot_chars` on the first read, e.g. 50000 with
+  `select.text.max_chars` of 1000. This stores up to 50000 characters of each selected textual part, after scoping, even if private.
+  Check `/v1/capabilities` for the maximum. For a `cut` with `next_offset` below `retained_chars`, use
+  `GET /v1/reads/{id}?part=text&offset=1000&max_chars=1000` with that offset. Continue with each `next_offset` until absent.
+  Each GET costs zero and returns only that part. A plain GET returns the original reply. The snapshot expires with the read.
+  Beyond the prefix or without opt-in, a new POST with the part's `offset` can cost more and the page may have changed. Never replay
+  actions to paginate. A 422 for an unretained part does not reload the page.
 - `matches` answers a question without the whole page. `query` is free text, or several under names of your own; `limit` (1 to 5) and
   `max_chars` (1 to 600) bound each list:
 

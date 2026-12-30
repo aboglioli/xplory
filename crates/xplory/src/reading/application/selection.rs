@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::result::Result as StdResult;
 
 use serde_json::{Value, json};
@@ -7,7 +8,7 @@ use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{
     DataPicker, DocumentExtractor, ExtractedParts, ExtractionRequest, FieldRules, PageDocument,
     PagePicture, PageScope, PageTrail, Part, PassageQueries, PassageQuery, PassageSearch,
-    ReadFailure, RequestedParts, SelectionGap, stands_before_the_content,
+    ReadFailure, RequestedParts, SelectionGap, TextWindow, stands_before_the_content,
 };
 
 use super::asked::AskedWith;
@@ -28,15 +29,10 @@ pub(super) struct Selection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TextWindows {
+    pub(super) snapshot_chars: Option<NonZeroUsize>,
     pub(super) text: TextWindow,
     pub(super) markdown: TextWindow,
     pub(super) html: TextWindow,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct TextWindow {
-    pub(super) offset: usize,
-    pub(super) max_chars: usize,
 }
 
 pub(super) struct SelectionRules<'a> {
@@ -103,6 +99,7 @@ impl SelectionRules<'_> {
                 (options.offset, options.max_chars)
             });
         Ok(TextWindows {
+            snapshot_chars: None,
             text: self.window(Part::Text, of_text(&select.text))?,
             markdown: self.window(Part::Markdown, of_text(&select.markdown))?,
             html: self.window(Part::Html, html)?,
@@ -114,18 +111,13 @@ impl SelectionRules<'_> {
         part: Part,
         (offset, max_chars): (usize, Option<usize>),
     ) -> Result<TextWindow> {
-        if max_chars == Some(0) {
-            return Err(DomainError::validation(
-                format!("select.{}.max_chars", part.as_str()),
-                "must be at least 1",
-            ));
-        }
-        Ok(TextWindow {
+        TextWindow::new(
+            &format!("select.{}.max_chars", part.as_str()),
             offset,
-            max_chars: max_chars
+            max_chars
                 .unwrap_or(self.max_part_chars)
                 .min(self.max_part_chars),
-        })
+        )
     }
 }
 
@@ -186,7 +178,8 @@ impl Selection {
                 PageTrail::Links => "",
                 PageTrail::Next(selector) => selector,
             }),
-            "windows": windows.map(|window| (window.offset, window.max_chars)),
+            "snapshot_chars": self.windows.snapshot_chars,
+            "windows": windows.map(TextWindow::bounds),
             "network": self.network.as_ref().map(NetworkSelection::canonical),
             "whole_picture": self.picture == Some(PagePicture::Whole),
         })

@@ -64,7 +64,10 @@ is the one place that chooses implementations and builds every context from sett
 - Whoever spends holds the cost first: a use case asks `access::contract::Budget` for the most it may cost and settles what
   it spent. A dropped `CostHold` settles too, so a client that leaves does not read for free. The API only reports costs.
 - A stored answer is found by a hash that carries whether the caller could render and, when the site sent something for
-  one caller only (`Reuse::SameCaller`), its key.
+  one caller only (`Reuse::SameCaller`), its key. `ReadPlan::reuse_of` refuses a short answer when a later step could improve it,
+  even if that step failed or ran out of time or budget. Do not put the budget in the cache key.
+- `limits.snapshot_chars` opts into a bounded prefix of each selected textual representation after extraction. A snapshot lives
+  inside the stored answer, not in another cache. `GetRead` checks ownership before slicing it. It never navigates or charges again.
 - `timeout_ms` is one deadline for the whole read. A way that has no time left is skipped, and a thinner answer already
   found is kept.
 - The daily cost ledger and the request limiter are counters, not aggregates, and record no events. The
@@ -107,8 +110,7 @@ is the one place that chooses implementations and builds every context from sett
 - A trace step says why it did not answer in `reason`: a `Shortfall` or a `FailureCode`. The words are part of the contract; `detail` is not.
 - An empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content. So does an empty
   area named in `scope` (`has_unfilled_scope`). A short text that says it is loading counts as empty; a page without scripts never does.
-- What the site says about an address settles a read only when no browser was needed (`ReadNeeds::may_settle_for_a_description`). It is then
-  noted part by part and never kept for later reads, and the site is not asked when that would leave too little to read the page.
+- A partial site description is never reused. The site is not asked when that would leave too little to read the required page.
 - `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
   watch takes it as a failed check.
 - `placeholder` is the same kind of guess about a field, text or Markdown still showing a loading message. The value stays, and a watch

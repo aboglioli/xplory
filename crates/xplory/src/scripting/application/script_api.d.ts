@@ -74,7 +74,7 @@ interface ReadOptions {
     network?: NetworkFilter | { filters: Record<string, NetworkFilter> };
     accessibility?: true;
   };
-  limits?: { max_age_seconds?: number; max_cost?: number; max_bytes?: number; timeout_ms?: number };
+  limits?: { snapshot_chars?: number; max_age_seconds?: number; max_cost?: number; max_bytes?: number; timeout_ms?: number };
 }
 
 type NetworkFilter = true | { url_contains: string[]; body?: true | { fields: Record<string, Field> } };
@@ -190,6 +190,7 @@ interface Note {
   returned_chars?: number;
   /** While it is there, there is more of the text. */
   next_offset?: number;
+  retained_chars?: number;
 }
 
 interface Read {

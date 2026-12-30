@@ -11,7 +11,7 @@ use xplory::access::contract::Caller;
 use xplory::kernel::Listed;
 use xplory::reading::application::{
     AttachmentKind, GetAttachmentQuery, GetReadQuery, ListReadsQuery, ReadBatchDto, ReadDto,
-    ReadPageRequest, ReadPagesRequest,
+    ReadPageRequest, ReadPagesRequest, SnapshotQuery,
 };
 
 use super::admission::StoredBytes;
@@ -116,20 +116,25 @@ pub(crate) async fn list_reads(
     get,
     path = "/v1/reads/{id}",
     tag = "read",
-    params(("id" = String, Path, description = "The id of a read")),
-    responses((status = 200, description = "A past read with its stored content", body = ReadDto), (status = 404, body = ProblemBody)),
+    params(("id" = String, Path, description = "The id of a read"), SnapshotQuery),
+    responses((status = 200, description = "Original read, or one slice of a part retained with limits.snapshot_chars. With part, offset defaults to zero and max_chars to the remaining snapshot. No acquisition or additional cost.", body = ReadDto), (status = 404, body = ProblemBody), (status = 422, body = ProblemBody)),
     security(("key" = []))
 )]
 pub(crate) async fn get_read(
     State(state): State<ApiState>,
     Extension(caller): Extension<Caller>,
     ApiPath(read_id): ApiPath<String>,
+    ApiQuery(snapshot): ApiQuery<SnapshotQuery>,
 ) -> ApiResult<Response> {
     let read = state
         .xplory
         .reading
         .get_read
-        .execute(GetReadQuery { caller, read_id })
+        .execute(GetReadQuery {
+            caller,
+            read_id,
+            snapshot,
+        })
         .await?;
     Ok(charged(StatusCode::OK, &read, 0))
 }

@@ -310,12 +310,20 @@ impl ReadPage {
             }
         }
         check_page(&page)?;
-        let selection = SelectionRules {
+        let mut selection = SelectionRules {
             extractor: &*self.deps.extractor,
             picker: &*self.deps.picker,
             max_part_chars: self.deps.settings.max_part_chars,
         }
         .parse(request.scope, &request.select, trail)?;
+        selection.windows.snapshot_chars = limits
+            .snapshot_chars
+            .map(|chars| {
+                selection
+                    .parts()
+                    .snapshot_limit(chars, self.deps.settings.max_part_chars)
+            })
+            .transpose()?;
         let needs = ReadNeeds::new(
             selection.parts().clone(),
             page.live_option(),

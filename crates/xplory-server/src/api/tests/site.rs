@@ -39,6 +39,7 @@ const FEED: &str = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Ne
 pub(super) fn pages() -> Router {
     Router::new()
         .route("/shop/headphones", get(|| async { Html(SHOP) }))
+        .route("/unicode", get(|| async { Html("<aside>Outside</aside><main>Été 🌿東京 notes</main>") }))
         .route("/app", get(|| async { Html(APPLICATION) }))
         .route(
             "/api/items",
