@@ -551,6 +551,12 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
         PageAction::Click {
             selector: "role=button[name=\"Send order\"]".to_owned(),
         },
+        PageAction::WaitForUrl {
+            contains: "/order?".to_owned(),
+        },
+        PageAction::WaitFor {
+            selector: "#sent".to_owned(),
+        },
     ] {
         act(action).await.unwrap();
     }
