@@ -24,6 +24,9 @@ pull-test-images:
 
 check: fmt-check lint test
 
+audit:
+    cargo audit
+
 serve:
     cargo run --locked -p xplory-server -- serve
 

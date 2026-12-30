@@ -220,7 +220,8 @@ matches cost one slot, and spare slots are shared. Check `notes` for cuts or una
 
 **Read `notes`**, beside `content`. It lists what could not be done as asked, as `{option, code}`: `no_match` (nothing was found: the
 result is empty or `null`), `not_a_number`, `placeholder` (a field, text or Markdown looks like a loading message such as `Loading...`:
-do not take it as data or replay side effects; a watch treats this as a failed check), `no_article` (you got the whole page), `cut` (too many or too long; for a text it also has
+do not take it as data. Read again with `"page":{"wait_for":"..."}` naming what appears once it has loaded, or with `"render":true`,
+but never repeat a read whose `actions` change something; a watch treats this as a failed check), `no_article` (you got the whole page), `cut` (too many or too long; for a text it also has
 `total_chars`, `offset`, `returned_chars` and `next_offset`, which is absent at the end), `page_cut` (the page was larger than a
 browser read keeps), `not_markup` (a PDF, a text or a JSON has no elements for a CSS selector), `not_json` and `unavailable` (the body
 of a request was not JSON, or the browser no longer had it; on a part, the page did not load and you only got what the site says about it).

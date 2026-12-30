@@ -261,6 +261,10 @@ just check    # format check, lints and tests
 The Rust toolchain is pinned in `rust-toolchain.toml`. Tests start PostgreSQL and Chromium in containers on
 rootless Podman. `AGENTS.md` holds the rules every change keeps.
 
+## Security
+
+Report a vulnerability in private, as `SECURITY.md` explains, and not in a public issue.
+
 ## Licence
 
 MIT. See `LICENSE`.

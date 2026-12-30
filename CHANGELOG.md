@@ -25,7 +25,8 @@ The first version. Nothing has been released yet.
   read, including a scripted route in a URL fragment, or spend the budget needed for that page.
 - Session selections report the same loading and sign-in signals as reads of the same content without reopening the page.
 - A sign-in or consent page gets a `gated` note. Fields, text and Markdown still showing a loading message get a `placeholder` note.
-  A watch takes both as a failed check. Headlines such as “Loading dock hours” are ordinary content.
+  A watch takes both as a failed check. “Loading price...” is a loading message; headlines such as
+  “Loading dock hours” are ordinary content.
 - Chromium checks action selectors before target navigation or the first step of a session request.
 - Missing optional fields no longer count as evidence against a sign-in page. Required fields showing loading placeholders can trigger rendering.
 - Each document output can narrow its scope independently. Removed subtrees and ancestors outside the shared scope cannot become results.

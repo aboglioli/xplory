@@ -2675,3 +2675,35 @@ async fn links_and_assets_have_one_shape_as_a_part_and_as_a_field() {
     assert_eq!(content["fields"]["links"], content["links"]);
     assert_eq!(content["fields"]["assets"], content["assets"]);
 }
+
+#[tokio::test]
+async fn a_field_that_names_what_is_loading_is_looked_for_with_a_browser() {
+    let prose = "<p>A sentence that says something about the shop.</p>".repeat(20);
+    for (value, renders) in [
+        ("Loading price...", 1),
+        ("Cargando precio…", 1),
+        ("Loading dock hours", 0),
+    ] {
+        let page: &str = Box::leak(
+            format!("<script src='/app.js'></script><b>{value}</b>{prose}").into_boxed_str(),
+        );
+        let fixture = Scene {
+            whole: Ok((200, page)),
+            rendered: page,
+            ..Scene::default()
+        }
+        .staged();
+        let read = reading(&fixture, asking(json!({"select":{"fields":{"price":"b"}}}))).await;
+        assert_eq!(
+            fixture.renderer.requests.lock().unwrap().len(),
+            renders,
+            "{value}"
+        );
+        assert_eq!(read.content.unwrap().fields.unwrap()["price"], value);
+        let is_doubted = read
+            .notes
+            .iter()
+            .any(|note| note.code == ReadNoteCode::Placeholder);
+        assert_eq!(is_doubted, renders == 1, "{value}");
+    }
+}
