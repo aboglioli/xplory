@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -539,6 +541,18 @@ impl ReadDto {
     }
 }
 
+impl ScreenshotDto {
+    pub(super) fn png(image: impl AsRef<[u8]>) -> Self {
+        let image = image.as_ref();
+        Self {
+            media_type: "image/png".to_owned(),
+            bytes: image.len() as u64,
+            url: None,
+            base64: Some(STANDARD.encode(image)),
+        }
+    }
+}
+
 impl ReadContentDto {
     pub fn inlined_screenshot(&self) -> Option<String> {
         self.screenshot
@@ -552,14 +566,7 @@ impl ReadContentDto {
             file.url = Some(format!("/v1/reads/{read_id}/file"));
         }
         if let Some(screenshot) = self.screenshot.as_mut() {
-            if let Some(encoded) = screenshot.base64.take() {
-                let padding = encoded
-                    .bytes()
-                    .rev()
-                    .take_while(|byte| *byte == b'=')
-                    .count();
-                screenshot.bytes = (encoded.len() / 4 * 3).saturating_sub(padding) as u64;
-            }
+            screenshot.base64 = None;
             screenshot.url = Some(format!("/v1/reads/{read_id}/screenshot"));
         }
         self

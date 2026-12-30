@@ -325,7 +325,7 @@ impl Xplory {
             versioner: Arc::new(Sha256SourceVersioner),
             runtime,
             hosts: Arc::new(LocalProgramHostProvider::new(
-                Arc::clone(&reading),
+                Arc::clone(&reading.read_page),
                 Arc::clone(&search),
                 Arc::clone(&browsing),
             )),
@@ -356,7 +356,7 @@ impl Xplory {
         let watching = WatchingApplication::new(WatchingApplicationDeps {
             watches: stores.watches,
             sources: Arc::new(LocalWatchedSourceReader::new(
-                Arc::clone(&reading),
+                Arc::clone(&reading.read_page),
                 Arc::clone(&scripting) as Arc<dyn ScriptingFacade>,
             )),
             owners: Arc::new(LocalWatchOwnerDirectory::new(Arc::clone(&access))),

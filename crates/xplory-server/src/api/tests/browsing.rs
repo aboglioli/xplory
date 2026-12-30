@@ -23,6 +23,60 @@ async fn rendered(server: &Server, key: &str, options: Value) -> Value {
 }
 
 #[tokio::test]
+async fn direct_reads_batches_crawls_scripts_and_watches_take_the_same_route() {
+    let (_chromium, server) = Server::start_with_a_browser().await;
+    let key = server
+        .key(&["read", "render", "run", "saved"], 600, 0)
+        .await;
+    let url = format!("{}/app", server.site);
+    let options = json!({"select":{"fields":{"label":"#more"}}});
+    let direct = rendered(&server, &key, options.clone()).await;
+    assert_eq!(direct["content"]["fields"]["label"], "More", "{direct}");
+    assert_eq!(direct["via"], "browser:cdp");
+    let route = |read: &Value| {
+        read["trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| json!([step["step"], step["outcome"], step["reason"]]))
+            .collect::<Vec<_>>()
+    };
+    let same = |read: &Value| {
+        assert_eq!(read["via"], direct["via"], "{read}");
+        assert_eq!(read["content"], direct["content"]);
+        assert_eq!(read["cost"], direct["cost"]);
+        assert_eq!(route(read), route(&direct));
+    };
+    let mut fresh = options.clone();
+    fresh["limits"] = json!({"max_age_seconds":0});
+    for follow in [false, true] {
+        let mut batch = json!({"defaults":fresh,"reads":[{"url":url}]});
+        if follow {
+            batch["follow"] = json!({"max_pages":1});
+        }
+        let (status, answer) = server.post("/v1/batch", &key, batch).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        same(&answer["reads"][0]);
+    }
+    let (_, run) = server.post("/v1/run", &key, json!({"source":"async (xplory, input) => xplory.read(input.url, input.options)","input":{"url":url,"options":fresh}})).await;
+    same(&run["value"]);
+    let (status, watch) = server
+        .post(
+            "/v1/watches",
+            &key,
+            json!({"url":url,"read":options,"condition":{"when":"changes"},"every_minutes":5}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{watch}");
+    assert_eq!(watch["last_seen"], "More");
+    let checks = format!("/v1/watches/{}/checks", watch["id"].as_str().unwrap());
+    let (_, history) = server.get(&checks, &key).await;
+    let id = history["items"][0]["read_id"].as_str().unwrap();
+    let (_, watched) = server.get(&format!("/v1/reads/{id}"), &key).await;
+    same(&watched);
+}
+
+#[tokio::test]
 async fn a_browser_answers_every_page_option_and_every_step() {
     let (_chromium, server) = Server::start_with_a_browser().await;
     let key = server

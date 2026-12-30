@@ -50,10 +50,12 @@ is the one place that chooses implementations and builds every context from sett
   a batch with `follow`. `accept`, `accept-language` and `user-agent` are the only headers that leave it, in every adapter.
 - Caller headers in a browser page are written by request interception (`ScopedHeaders`), never by a page-wide extra-headers setting, which would send them to every third party.
 - A read request has five groups (`request`, `page`, `scope`, `select`, `limits`) and `ReadStep` owns the table of what
-  each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan` is built from `ReadNeeds` and a `RenderPolicy`
-  (`page.render`: absent, `true` or `false`) and keeps only the ways that meet every need; when none is left, the error names the option that
-  asked for what is missing. A new option declares which ways honour it in that table, and `GET /v1/capabilities` publishes it through
-  `DescribeWays`.
+  each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan::for_request` combines `ReadNeeds`, `page.render`, site
+  preferences, the address and the sources available to the caller. The same ordered plan determines the budget and the attempts.
+  A new option declares which ways honour it in that table, and `GET /v1/capabilities` publishes it through `DescribeWays`.
+- Direct reads, batches, link traversal, script reads and page watches use the same `ReadPage`. A watch asks for fresh content and decides
+  what to compare, never how to acquire it. An open session already has a page: it uses the same `Selection` to extract and assess it
+  without navigating again.
 - The keys of `select` are the keys of `content`. A part is `true` or an object with its options (`Asked`, `AskedWith`); `false`, `null` and an
   object that sets nothing are refused, so there is one way to write each request. A new option goes inside the part it changes.
 - Retention removes expired reads and their stored content without recording events: it is housekeeping, not
@@ -76,7 +78,7 @@ is the one place that chooses implementations and builds every context from sett
   document that is not a page, a status such as 404. Only 403, 406, 429 and 503 are tried again in a browser,
   and an error status in the browser is a failure, never content.
 - A site that describes its own addresses (`SiteMetadataResolver`) is asked before the page when metadata is
-  wanted. Its answer is the whole read when nothing else was asked for, and it survives a page that fails.
+  wanted. `DescriptionRole` determines whether it can answer, provide a partial fallback, or only enrich a mandatory browser read.
 - A port that may have several implementations exposes `name()`, and answers carry it as `kind:name`
   (`site:oembed`, `browser:cdp`, `site_resolver:oembed`, search `provider`, run `runtime`). The name comes
   from the adapter; the domain never spells one.
@@ -198,7 +200,11 @@ just check    # all of the above, as CI runs them
 
 ## Git
 
-- Conventional Commits, `type(scope): description`, lowercase, one line by default.
+- Commits and pull request titles use Conventional Commits: `type(scope): description`, lowercase, one line.
+  Use an imperative verb, omit the scope for cross-cutting changes and put `!` before `:` for breaking changes.
+  Write the PR title as the squash commit subject, without a PR number. Example: `fix(reading): keep selections inside their scope`.
+- In the PR body explain the problem, what changes for callers and how it was verified. Call out breaking changes,
+  migration steps and any checks still pending.
 - Every commit is signed. No tool or assistant attribution in commits, pull requests or documents.
 - Branches are prefixed by change type (`feat/…`, `fix/…`). Feature work happens in a worktree under
   `.worktrees/`.

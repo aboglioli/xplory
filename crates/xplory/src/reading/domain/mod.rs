@@ -45,7 +45,8 @@ pub use page_renderer::{NetworkExchange, PageRenderer, RenderRequest, RenderedPa
 pub use passage_search::{FoundPassages, MAX_QUERIES, PassageQueries, PassageQuery, PassageSearch};
 pub use read_failure::{FailureCode, ReadFailure};
 pub use read_plan::{
-    BrowserUse, ReadNeeds, ReadPlan, ReadStep, ReadWay, RenderPolicy, Shortfall, shortfall_of,
+    BrowserUse, DescriptionRole, ReadNeeds, ReadPlan, ReadSources, ReadStep, ReadWay, RenderPolicy,
+    Shortfall, shortfall_of,
 };
 pub use read_record::{
     ReadEffort, ReadIntent, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository,

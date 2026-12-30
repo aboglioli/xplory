@@ -5,8 +5,10 @@ use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, Result};
 
-use super::page::ExtractedParts;
+use super::document_fetcher::Reuse;
+use super::page::{ExtractedParts, PageMetadata};
 use super::requested_parts::{Part, RequestedParts};
+use super::site_rules::SiteRule;
 
 const MIN_READABLE_TEXT: usize = 200;
 const MIN_SHORT_PAGE_TEXT: usize = 80;
@@ -56,7 +58,43 @@ pub enum BrowserUse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadPlan(Vec<ReadStep>);
+pub struct ReadPlan {
+    steps: Vec<ReadStep>,
+    render: RenderPolicy,
+    browser: BrowserUse,
+    needs: ReadNeeds,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReadSources {
+    pub has_browser: bool,
+    pub can_render: bool,
+    pub has_site_resolver: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptionRole {
+    Answer,
+    Fallback,
+    Enrichment,
+}
+
+impl DescriptionRole {
+    pub fn reuse(self) -> Option<Reuse> {
+        match self {
+            Self::Answer => Some(Reuse::Anyone),
+            Self::Fallback => Some(Reuse::Nobody),
+            Self::Enrichment => None,
+        }
+    }
+
+    pub fn shortfall(self, metadata: &PageMetadata) -> Option<Shortfall> {
+        match self {
+            Self::Answer => metadata.title.is_none().then_some(Shortfall::Title),
+            Self::Fallback | Self::Enrichment => Some(Shortfall::Parts),
+        }
+    }
+}
 
 impl RenderPolicy {
     pub fn asked(should_render: Option<bool>) -> Self {
@@ -129,10 +167,6 @@ impl ReadNeeds {
         self.are_met_by(ReadStep::Site)
     }
 
-    pub fn may_settle_for_a_description(&self, render: RenderPolicy) -> bool {
-        render != RenderPolicy::Required && self.browser_option().is_none()
-    }
-
     pub fn beyond_a_description(&self) -> impl Iterator<Item = Part> + '_ {
         self.parts
             .iter()
@@ -183,6 +217,10 @@ impl ReadStep {
             Self::Fetch => !part.needs_browser(),
             Self::Browser => part != Part::File,
         }
+    }
+
+    pub fn page_steps() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(Self::asks_the_page)
     }
 
     pub fn asks_the_page(&self) -> bool {
@@ -272,9 +310,31 @@ impl BrowserUse {
 }
 
 impl ReadPlan {
-    pub fn new(render: RenderPolicy, needs: &ReadNeeds, browser: BrowserUse) -> Result<Self> {
-        let able: Vec<ReadStep> = [ReadStep::Partial, ReadStep::Fetch, ReadStep::Browser]
-            .into_iter()
+    pub fn for_request(
+        address: &WebAddress,
+        needs: &ReadNeeds,
+        asked: RenderPolicy,
+        site: Option<&SiteRule>,
+        sources: ReadSources,
+    ) -> Result<Self> {
+        let browser = BrowserUse::of(address, sources.has_browser && sources.can_render);
+        let preferred = site
+            .map(|site| site.render)
+            .filter(|render| asked == RenderPolicy::Automatic && *render != asked)
+            .filter(|render| *render != RenderPolicy::Required || sources.can_render)
+            .and_then(|render| Self::new(render, needs, browser).ok());
+        let mut plan = match preferred {
+            Some(plan) => plan,
+            None => Self::new(asked, needs, browser)?,
+        };
+        if sources.has_site_resolver && needs.parts.contains(Part::Metadata) {
+            plan.steps.insert(0, ReadStep::Site);
+        }
+        Ok(plan)
+    }
+
+    fn new(render: RenderPolicy, needs: &ReadNeeds, browser: BrowserUse) -> Result<Self> {
+        let able: Vec<ReadStep> = ReadStep::page_steps()
             .filter(|step| render.admits(*step) && needs.are_met_by(*step))
             .collect();
         if able.is_empty() {
@@ -285,15 +345,59 @@ impl ReadPlan {
             .copied()
             .filter(|step| browser.admits(*step))
             .collect();
-        Ok(Self(if admitted.is_empty() { able } else { admitted }))
+        Ok(Self {
+            steps: if admitted.is_empty() { able } else { admitted },
+            render,
+            browser,
+            needs: needs.clone(),
+        })
     }
 
     pub fn only_drives_a_page(&self) -> bool {
-        !self.0.is_empty() && self.0.iter().all(ReadStep::drives_a_page)
+        self.steps
+            .iter()
+            .filter(|step| step.asks_the_page())
+            .all(ReadStep::drives_a_page)
     }
 
     pub fn steps(&self) -> &[ReadStep] {
-        &self.0
+        &self.steps
+    }
+
+    pub fn can_render(&self) -> bool {
+        self.browser != BrowserUse::Unavailable
+    }
+
+    pub fn render(&self) -> RenderPolicy {
+        self.render
+    }
+
+    pub fn needs(&self) -> &ReadNeeds {
+        &self.needs
+    }
+
+    pub fn description_role(&self) -> DescriptionRole {
+        if self.only_drives_a_page() {
+            return DescriptionRole::Enrichment;
+        }
+        if self.needs.is_met_by_a_description() {
+            return DescriptionRole::Answer;
+        }
+        DescriptionRole::Fallback
+    }
+
+    pub fn page_to_reserve(&self) -> Option<ReadStep> {
+        if self.description_role() == DescriptionRole::Answer {
+            return None;
+        }
+        self.steps.iter().copied().find(ReadStep::asks_the_page)
+    }
+
+    pub fn shortfall(&self, step: ReadStep, extracted: &ExtractedParts) -> Option<Shortfall> {
+        if step.drives_a_page() {
+            return None;
+        }
+        shortfall_of(&self.needs.parts, extracted)
     }
 }
 
@@ -657,17 +761,99 @@ mod tests {
     #[test]
     fn a_description_is_settled_for_only_when_no_browser_was_needed() {
         let ordinary = wanting(&[Part::Metadata, Part::Markdown]);
-        assert!(ordinary.may_settle_for_a_description(RenderPolicy::Automatic));
-        assert!(ordinary.may_settle_for_a_description(RenderPolicy::Never));
-        assert!(!ordinary.may_settle_for_a_description(RenderPolicy::Required));
+        let role = |needs: &ReadNeeds, render| {
+            ReadPlan::new(render, needs, BrowserUse::Available)
+                .unwrap()
+                .description_role()
+        };
+        assert_eq!(
+            role(&ordinary, RenderPolicy::Automatic),
+            DescriptionRole::Fallback
+        );
+        assert_eq!(
+            role(&ordinary, RenderPolicy::Never),
+            DescriptionRole::Fallback
+        );
+        assert_eq!(
+            role(&ordinary, RenderPolicy::Required),
+            DescriptionRole::Enrichment
+        );
         assert_eq!(
             ordinary.beyond_a_description().collect::<Vec<_>>(),
             [Part::Markdown]
         );
         let live = wanting(&[Part::Metadata, Part::Screenshot]);
-        assert!(!live.may_settle_for_a_description(RenderPolicy::Automatic));
+        assert_eq!(
+            role(&live, RenderPolicy::Automatic),
+            DescriptionRole::Enrichment
+        );
         let waiting = ReadNeeds::new(parts(&[Part::Metadata]), Some("page.wait_for"), None);
-        assert!(!waiting.may_settle_for_a_description(RenderPolicy::Automatic));
+        assert_eq!(
+            role(&waiting, RenderPolicy::Automatic),
+            DescriptionRole::Enrichment
+        );
+    }
+
+    #[test]
+    fn the_same_plan_orders_the_sources_and_reserves_the_first_needed_page() {
+        let address = WebAddress::new("https://example.com/").unwrap();
+        let mut site = SiteRule::new("example.com").unwrap();
+        site.render = RenderPolicy::Required;
+        let sources = ReadSources {
+            has_browser: true,
+            can_render: true,
+            has_site_resolver: true,
+        };
+        let plan = |parts: &[Part], render, sources| {
+            ReadPlan::for_request(&address, &wanting(parts), render, Some(&site), sources).unwrap()
+        };
+        let metadata = &[Part::Metadata];
+        let forced = plan(metadata, RenderPolicy::Automatic, sources);
+        assert_eq!(forced.steps(), &[ReadStep::Site, ReadStep::Browser]);
+        assert_eq!(forced.description_role(), DescriptionRole::Enrichment);
+        assert_eq!(forced.page_to_reserve(), Some(ReadStep::Browser));
+        for direct in [
+            plan(metadata, RenderPolicy::Never, sources),
+            plan(
+                metadata,
+                RenderPolicy::Automatic,
+                ReadSources {
+                    can_render: false,
+                    ..sources
+                },
+            ),
+        ] {
+            assert_eq!(
+                direct.steps(),
+                &[ReadStep::Site, ReadStep::Partial, ReadStep::Fetch]
+            );
+            assert_eq!(direct.description_role(), DescriptionRole::Answer);
+            assert_eq!(direct.page_to_reserve(), None);
+        }
+        let fallback = plan(
+            &[Part::Metadata, Part::File],
+            RenderPolicy::Automatic,
+            sources,
+        );
+        assert_eq!(fallback.steps(), &[ReadStep::Site, ReadStep::Fetch]);
+        assert_eq!(fallback.page_to_reserve(), Some(ReadStep::Fetch));
+        assert_eq!(fallback.description_role(), DescriptionRole::Fallback);
+        assert_eq!(
+            plan(
+                metadata,
+                RenderPolicy::Automatic,
+                ReadSources {
+                    has_site_resolver: false,
+                    ..sources
+                }
+            )
+            .steps(),
+            &[ReadStep::Browser]
+        );
+        assert_eq!(
+            plan(&[Part::Text], RenderPolicy::Automatic, sources).steps(),
+            &[ReadStep::Browser]
+        );
     }
 
     #[test]

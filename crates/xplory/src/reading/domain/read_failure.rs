@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::RetryAdvice;
 
+use super::read_plan::ReadStep;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureCode {
@@ -86,6 +88,18 @@ impl ReadFailure {
         self.status.is_some()
     }
 
+    pub fn supersedes(&self, answer: Option<ReadStep>, previous: Option<&Self>) -> bool {
+        match answer {
+            Some(step) if step.asks_the_page() => false,
+            Some(_) => self.is_final(),
+            None => {
+                self.is_final()
+                    || self.names_a_status()
+                    || !previous.is_some_and(Self::names_a_status)
+            }
+        }
+    }
+
     pub fn is_final(&self) -> bool {
         match self.code {
             FailureCode::BlockedAddress
@@ -145,6 +159,18 @@ impl std::error::Error for ReadFailure {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_failure_keeps_the_best_evidence_already_found() {
+        let refused = ReadFailure::refused_with_status(403);
+        let missing = ReadFailure::refused_with_status(404);
+        let timeout = ReadFailure::new(FailureCode::Timeout, "timed out");
+        assert!(!timeout.supersedes(None, Some(&refused)));
+        assert!(refused.supersedes(None, Some(&timeout)));
+        assert!(!timeout.supersedes(Some(ReadStep::Site), None));
+        assert!(missing.supersedes(Some(ReadStep::Site), None));
+        assert!(!missing.supersedes(Some(ReadStep::Fetch), None));
+    }
 
     #[test]
     fn a_refusal_no_other_way_can_change_is_final() {
