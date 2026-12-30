@@ -200,7 +200,11 @@ just check    # all of the above, as CI runs them
 
 ## Git
 
-- Conventional Commits, `type(scope): description`, lowercase, one line by default.
+- Commits and pull request titles use Conventional Commits: `type(scope): description`, lowercase, one line.
+  Use an imperative verb, omit the scope for cross-cutting changes and put `!` before `:` for breaking changes.
+  Write the PR title as the squash commit subject, without a PR number. Example: `fix(reading): keep selections inside their scope`.
+- In the PR body explain the problem, what changes for callers and how it was verified. Call out breaking changes,
+  migration steps and any checks still pending.
 - Every commit is signed. No tool or assistant attribution in commits, pull requests or documents.
 - Branches are prefixed by change type (`feat/…`, `fix/…`). Feature work happens in a worktree under
   `.worktrees/`.
