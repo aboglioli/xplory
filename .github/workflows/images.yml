@@ -1,0 +1,65 @@
+name: images
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/images.yml
+      - deploy/Containerfile
+      - deploy/chromium/**
+      - deploy/quadlets/**
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: xplory
+            context: .
+            file: deploy/Containerfile
+          - image: xplory-chromium
+            context: deploy/chromium
+            file: deploy/chromium/Containerfile
+    env:
+      IMAGE: localhost/${{ matrix.image }}:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Generate the Quadlet units without installing them
+        if: matrix.image == 'xplory'
+        run: |
+          units=$(mktemp -d)
+          QUADLET_UNIT_DIRS="$PWD/deploy/quadlets" /usr/lib/systemd/system-generators/podman-system-generator --user "$units"
+          for name in chromium data-volume migrate pod postgres postgres-volume searxng server; do
+            test -s "$units/xplory-$name.service"
+          done
+      - name: Build a local image
+        run: podman build -t "$IMAGE" -f "${{ matrix.file }}" "${{ matrix.context }}"
+      - name: Check the packaged server
+        if: matrix.image == 'xplory'
+        run: podman run --rm --network none "$IMAGE" check
+      - name: Check the packaged browser without publishing a port
+        if: matrix.image == 'xplory-chromium'
+        run: |
+          id=$(podman run --rm -d --network none -e LIVE_VIEW=off "$IMAGE")
+          trap 'podman stop -t 2 "$id"' EXIT
+          for try in {1..30}; do
+            if podman exec "$id" python3 -c 'import json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:9222/json/version", timeout=1))["Browser"])' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Check for high and critical vulnerabilities with fixes
+        run: |
+          archive="$RUNNER_TEMP/image.tar"
+          podman save --format docker-archive -o "$archive" "$IMAGE"
+          podman run --rm -v "$archive:/image.tar:ro" docker.io/aquasec/trivy:0.77.0 image \
+            --input /image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
