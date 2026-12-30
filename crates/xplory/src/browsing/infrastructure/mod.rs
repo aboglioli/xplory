@@ -1,6 +1,4 @@
 #[cfg(feature = "browser")]
-mod body_shares;
-#[cfg(feature = "browser")]
 mod cdp_browser_engine;
 mod disabled_browser_engine;
 mod disk_profile_store;

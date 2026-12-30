@@ -1,11 +1,11 @@
-pub(super) struct BodyShares {
+pub(crate) struct BodyShares {
     shares: Vec<BodyShare>,
-    most_each: usize,
+    spare: usize,
 }
 
 struct BodyShare {
     addresses: Vec<String>,
-    taken: usize,
+    reserved: usize,
 }
 
 impl BodyShare {
@@ -17,31 +17,34 @@ impl BodyShare {
 }
 
 impl BodyShares {
-    pub(super) fn new(total: usize, askers: Vec<Vec<String>>) -> Self {
+    pub(crate) fn new(total: usize, askers: Vec<Vec<String>>) -> Self {
+        let count = askers.len().max(1);
         Self {
-            most_each: total / askers.len().max(1),
+            spare: total % count,
             shares: askers
                 .into_iter()
                 .map(|addresses| BodyShare {
                     addresses,
-                    taken: 0,
+                    reserved: total / count,
                 })
                 .collect(),
         }
     }
 
-    pub(super) fn take(&mut self, address: &str) -> bool {
-        let most_each = self.most_each;
-        let mut asking: Vec<_> = self
-            .shares
-            .iter_mut()
-            .filter(|share| share.wants(address))
-            .collect();
-        let has_room = asking.iter().any(|share| share.taken < most_each);
-        if has_room {
-            asking.iter_mut().for_each(|share| share.taken += 1);
+    pub(crate) fn take(&mut self, address: &str) -> bool {
+        let mut is_wanted = false;
+        for share in self.shares.iter_mut().filter(|share| share.wants(address)) {
+            is_wanted = true;
+            if share.reserved > 0 {
+                share.reserved -= 1;
+                self.spare += 1;
+            }
         }
-        has_room
+        if !is_wanted || self.spare == 0 {
+            return false;
+        }
+        self.spare -= 1;
+        true
     }
 }
 
@@ -67,9 +70,17 @@ mod tests {
     #[test]
     fn a_body_wanted_twice_is_taken_once_for_both() {
         let mut shares = BodyShares::new(4, vec![asker("/api"), asker("/api/items")]);
-        assert!(shares.take("/api/items"));
-        assert!(shares.take("/api/items"));
-        assert!(!shares.take("/api/items"));
+        assert_eq!((0..6).filter(|_| shares.take("/api/items")).count(), 4);
+        assert!(!shares.take("/api"));
+    }
+
+    #[test]
+    fn rounding_and_overlap_leave_capacity_without_spending_a_late_filters_share() {
+        let mut shares = BodyShares::new(20, vec![asker("/api"), asker("/items"), asker("/stock")]);
+        assert!(!shares.take("/other"));
+        assert_eq!((0..20).filter(|_| shares.take("/api/items")).count(), 14);
+        assert_eq!((0..20).filter(|_| shares.take("/stock")).count(), 6);
+        assert!(!shares.take("/api/items/stock"));
     }
 
     #[test]
