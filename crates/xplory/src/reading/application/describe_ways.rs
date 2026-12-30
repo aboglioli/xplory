@@ -50,14 +50,15 @@ impl DescribeWays {
             .site_resolvers
             .iter()
             .map(|resolver| (ReadWay::by(ReadStep::Site, Some(resolver.name())), true));
-        let transports = [
-            (ReadWay::from(ReadStep::Partial), true),
-            (ReadWay::from(ReadStep::Fetch), true),
-            (
-                ReadWay::by(ReadStep::Browser, self.renderer.name().as_deref()),
-                self.renderer.can_render(),
-            ),
-        ];
+        let transports = ReadStep::page_steps().map(|step| {
+            if step.drives_a_page() {
+                return (
+                    ReadWay::by(step, self.renderer.name().as_deref()),
+                    self.renderer.can_render(),
+                );
+            }
+            (step.into(), true)
+        });
         sites
             .chain(transports)
             .map(|(way, available)| self.described(&way, available))

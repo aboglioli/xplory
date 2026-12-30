@@ -1,8 +1,5 @@
 use std::sync::Arc;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-
 use crate::access::contract::{Caller, Capability};
 use crate::browsing::contract::{SessionStep, SessionStepDto};
 use crate::kernel::{DomainError, Result};
@@ -122,21 +119,12 @@ impl ReadOpenPage {
             content: snapshot.markup,
             kind: DocumentKind::Markup,
         };
-        let mut extracted = self
-            .extractor
-            .extract(&document, &selection.extraction)
+        let extracted = selection
+            .extract(&*self.extractor, &document, snapshot.is_truncated)
             .await
             .map_err(|failure| DomainError::validation("select", failure.detail()))?;
-        if snapshot.is_truncated {
-            extracted.note_the_page_was_cut();
-        }
-        let mut answer = ReadAnswer::of(extracted, &selection.windows);
-        answer.content_mut().screenshot = snapshot.picture.map(|picture| ScreenshotDto {
-            media_type: "image/png".to_owned(),
-            bytes: picture.len() as u64,
-            url: None,
-            base64: Some(STANDARD.encode(&picture)),
-        });
+        let mut answer = selection.answer(&document.address, &document.address, extracted);
+        answer.content_mut().screenshot = snapshot.picture.map(ScreenshotDto::png);
         Ok(answer)
     }
 }

@@ -8,7 +8,7 @@ use serde_json::{Value, from_value, json, to_value};
 use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result};
 use crate::reading::application::{
-    MatchesDto, MetadataDto, ReadContentDto, ReadNoteCode, ReadPageRequest, ReadingApplication,
+    MatchesDto, MetadataDto, ReadContentDto, ReadNoteCode, ReadPage, ReadPageRequest,
 };
 use crate::scripting::contract::{RunProgramCommand, ScriptingFacade};
 use crate::watching::domain::{Observation, SourceObservation, WatchedSource, WatchedSourceReader};
@@ -17,13 +17,16 @@ const GATED: &str = "a sign-in or a consent page answered instead of the content
 const STILL_LOADING: &str = "the page still showed its loading text in place of a value";
 
 pub struct LocalWatchedSourceReader {
-    reading: Arc<ReadingApplication>,
+    read_page: Arc<ReadPage>,
     scripting: Arc<dyn ScriptingFacade>,
 }
 
 impl LocalWatchedSourceReader {
-    pub fn new(reading: Arc<ReadingApplication>, scripting: Arc<dyn ScriptingFacade>) -> Self {
-        Self { reading, scripting }
+    pub fn new(read_page: Arc<ReadPage>, scripting: Arc<dyn ScriptingFacade>) -> Self {
+        Self {
+            read_page,
+            scripting,
+        }
     }
 
     async fn read(&self, caller: &Caller, request: &Value) -> Result<SourceObservation> {
@@ -31,7 +34,6 @@ impl LocalWatchedSourceReader {
             .map_err(|error| DomainError::validation("read", error.to_string()))?;
         request.limits.max_age_seconds = Some(0);
         let read = self
-            .reading
             .read_page
             .execute(request.into_command(caller.clone()))
             .await

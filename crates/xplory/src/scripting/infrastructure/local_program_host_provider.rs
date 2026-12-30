@@ -10,19 +10,19 @@ use crate::access::contract::{Caller, Cost};
 use crate::browsing::application::BrowsingApplication;
 use crate::browsing::contract::{SessionStep, SessionStepCommand, Viewport};
 use crate::kernel::DomainError;
-use crate::reading::application::{ReadPageRequest, ReadingApplication};
+use crate::reading::application::{ReadPage, ReadPageRequest};
 use crate::scripting::domain::{ProgramHost, ProgramHostProvider};
 use crate::search::application::{SearchWeb, SearchWebRequest};
 
 pub struct LocalProgramHostProvider {
-    reading: Arc<ReadingApplication>,
+    read_page: Arc<ReadPage>,
     search: Arc<SearchWeb>,
     browsing: Arc<BrowsingApplication>,
 }
 
 struct LocalProgramHost {
     caller: Caller,
-    reading: Arc<ReadingApplication>,
+    read_page: Arc<ReadPage>,
     search: Arc<SearchWeb>,
     browsing: Arc<BrowsingApplication>,
     spent: AtomicU64,
@@ -38,12 +38,12 @@ struct OpenArgument {
 
 impl LocalProgramHostProvider {
     pub fn new(
-        reading: Arc<ReadingApplication>,
+        read_page: Arc<ReadPage>,
         search: Arc<SearchWeb>,
         browsing: Arc<BrowsingApplication>,
     ) -> Self {
         Self {
-            reading,
+            read_page,
             search,
             browsing,
         }
@@ -54,7 +54,7 @@ impl ProgramHostProvider for LocalProgramHostProvider {
     fn host_for(&self, caller: &Caller) -> Arc<dyn ProgramHost> {
         Arc::new(LocalProgramHost {
             caller: caller.clone(),
-            reading: Arc::clone(&self.reading),
+            read_page: Arc::clone(&self.read_page),
             search: Arc::clone(&self.search),
             browsing: Arc::clone(&self.browsing),
             spent: AtomicU64::new(0),
@@ -77,7 +77,6 @@ impl LocalProgramHost {
     async fn read(&self, argument: Value) -> Result<Value, String> {
         let request: ReadPageRequest = parsed(argument)?;
         let read = self
-            .reading
             .read_page
             .execute(request.into_command(self.caller.clone()))
             .await

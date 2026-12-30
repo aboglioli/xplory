@@ -1,14 +1,19 @@
+use std::result::Result as StdResult;
+
 use serde_json::{Value, json};
+use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{
-    DataPicker, DocumentExtractor, ExtractionRequest, FieldRules, PagePicture, PageScope,
-    PageTrail, Part, PassageQueries, PassageQuery, PassageSearch, RequestedParts,
+    DataPicker, DocumentExtractor, ExtractedParts, ExtractionRequest, FieldRules, PageDocument,
+    PagePicture, PageScope, PageTrail, Part, PassageQueries, PassageQuery, PassageSearch,
+    ReadFailure, RequestedParts, SelectionGap, stands_before_the_content,
 };
 
 use super::asked::AskedWith;
 use super::field_spec::field_rules;
 use super::network_selection::NetworkSelection;
+use super::read_dto::ReadAnswer;
 use super::select_options::{
     HtmlOptions, MatchesOptions, QuerySpec, ScopeOptions, SelectOptions, TextOptions,
 };
@@ -125,6 +130,33 @@ impl SelectionRules<'_> {
 }
 
 impl Selection {
+    pub(super) async fn extract(
+        &self,
+        extractor: &dyn DocumentExtractor,
+        document: &PageDocument,
+        is_truncated: bool,
+    ) -> StdResult<ExtractedParts, ReadFailure> {
+        let mut parts = extractor.extract(document, &self.extraction).await?;
+        if is_truncated {
+            parts.note_the_page_was_cut();
+        }
+        Ok(parts)
+    }
+
+    pub(super) fn answer(
+        &self,
+        asked: &WebAddress,
+        landed: &WebAddress,
+        parts: ExtractedParts,
+    ) -> ReadAnswer {
+        let is_gated = stands_before_the_content(asked, landed, &parts);
+        let mut answer = ReadAnswer::of(parts, &self.windows);
+        if is_gated {
+            answer.note("page", SelectionGap::Gated);
+        }
+        answer
+    }
+
     pub(super) fn parts(&self) -> &RequestedParts {
         &self.extraction.parts
     }

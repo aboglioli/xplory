@@ -1462,6 +1462,50 @@ async fn a_rendered_page_larger_than_the_limit_is_refused() {
 }
 
 #[tokio::test]
+async fn a_session_and_a_direct_read_recognize_the_same_gate_and_placeholders() {
+    const PAGE: &str = "<form><input type=password></form><b>Loading...</b>";
+    let fixture = fixture(Ok((200, PAGE)), false);
+    let request = asking(json!({"select":{"fields":{"price":"b"},"text":{"include":"b"}}}));
+    fixture.open_pages.open(
+        "session",
+        OpenPageSnapshot {
+            address: WebAddress::new(&request.request.url).unwrap(),
+            markup: PAGE.to_owned(),
+            picture: None,
+            is_truncated: false,
+        },
+    );
+    let open = fixture
+        .application
+        .read_open_page
+        .execute(ReadOpenPageCommand {
+            caller: caller(&[Capability::Read, Capability::Render]),
+            session_id: "session".to_owned(),
+            steps: vec![],
+            scope: request.request.scope.clone(),
+            select: request.request.select.clone(),
+        })
+        .await
+        .unwrap();
+    let direct = reading(&fixture, request).await;
+    assert!(
+        direct
+            .notes
+            .iter()
+            .any(|note| note.code == ReadNoteCode::Gated)
+    );
+    assert!(
+        direct
+            .notes
+            .iter()
+            .any(|note| note.code == ReadNoteCode::Placeholder)
+    );
+    assert_eq!(open.notes, direct.notes);
+    assert_eq!(open.content, direct.content);
+    assert_eq!(fixture.fetcher.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn the_page_a_session_has_open_is_read_in_the_shape_of_a_read() {
     let fixture = fixture(Ok((200, ARTICLE)), true);
     fixture.open_pages.open(
@@ -1947,6 +1991,28 @@ async fn an_age_longer_than_time_itself_takes_any_stored_answer() {
     let mut ancient = command(&["text"], None);
     ancient.request.limits.max_age_seconds = Some(u64::MAX);
     assert!(reading(&fixture, ancient).await.cached);
+}
+
+#[tokio::test]
+async fn a_description_never_replaces_the_page_of_a_scripted_route() {
+    let fixture = Scene {
+        site_resolvers: vec![described("A description")],
+        ..Scene::default()
+    }
+    .staged();
+    let mut routed = command(&["metadata"], None);
+    routed.request.url = "https://example.com/#/products/123".to_owned();
+    let read = reading(&fixture, routed).await;
+    assert_eq!(read.via.as_deref(), Some("browser:scripted"));
+    assert_eq!(read.url, "https://example.com/#/products/123");
+    assert_eq!(
+        steps(&read),
+        [
+            pair("site:describing", "insufficient"),
+            pair("browser:scripted", "answered")
+        ]
+    );
+    assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

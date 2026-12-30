@@ -21,7 +21,9 @@ The first version. Nothing has been released yet.
   page, within the pages, depth, paths, cost and time given.
 - A page with scripts whose main area, or the area named in `scope`, is empty or only says that it is loading is read with a browser, however
   long its menus are.
-- What a site says about a page is never the answer to a read that needs a browser, and asking for it never takes the cost the page needs.
+- Direct reads, batches, link traversal, scripts and watches use one source plan. A site description cannot replace a required browser
+  read, including a scripted route in a URL fragment, or spend the budget needed for that page.
+- Session selections report the same loading and sign-in signals as reads of the same content without reopening the page.
 - A sign-in or consent page gets a `gated` note. Fields, text and Markdown still showing a loading message get a `placeholder` note.
   A watch takes both as a failed check. Headlines such as “Loading dock hours” are ordinary content.
 - Chromium checks action selectors before target navigation or the first step of a session request.
