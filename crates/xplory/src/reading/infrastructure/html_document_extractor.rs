@@ -18,14 +18,12 @@ use crate::reading::domain::{
     FieldPlace, FieldRules, FieldValue, FoundPassages, LinkKind, MetadataSource, PageDocument,
     PageLink, PageMetadata, PageResource, PageScope, PageSignals, PageTrail, Part, Picked,
     ReadFailure, ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
+    is_loading_text, may_be_loading,
 };
 
-use super::field_extraction::{FieldExtraction, FieldScope, check_path};
+use super::field_extraction::{FieldElements, FieldExtraction, FieldScope, check_path};
 
 const MIN_MAIN_TEXT: usize = 20;
-const MAX_PLACEHOLDER_TEXT: usize = 80;
-const PLACEHOLDER_STARTS: [&str; 3] = ["loading", "please wait", "cargando"];
-const PLACEHOLDER_ENDS: [&str; 2] = ["...", "…"];
 const PASSWORD_FIELD: &str = "input[type=password i]";
 const CONSENT_FORM: &str = "form[action*=consent i]";
 const BUSY_REGION: &str = "[aria-busy=true], [role=progressbar]";
@@ -164,7 +162,7 @@ fn picked(document: &str, rules: &FieldRules, option: &str) -> Picked {
         return Picked::NotData;
     };
     let scope = FieldScope {
-        element: None,
+        elements: FieldElements::NotMarkup,
         data: Some(&data),
     };
     let (values, notes, _) = FieldExtraction::of(scope, rules, None, option);
@@ -221,8 +219,12 @@ fn extract_parts(
     if wants(Part::Fields)
         && let Some(rules) = &request.fields
     {
+        let roots = selected.roots();
         let scope = FieldScope {
-            element: Some(selected.html.root_element()),
+            elements: match selected.included {
+                Some(_) => FieldElements::Included(&roots),
+                None => FieldElements::Inside(selected.html.root_element()),
+            },
             data: data.as_ref(),
         };
         let (fields, notes, evidence) = FieldExtraction::of(
@@ -280,11 +282,12 @@ fn project(
     address: &WebAddress,
     parts: &mut ExtractedParts,
 ) {
+    let roots = selected.roots();
     if wants(Part::Links) {
-        parts.links = Some(links(selected.html.root_element(), base, address));
+        parts.links = Some(links(&roots, base, address));
     }
     if wants(Part::Assets) {
-        parts.assets = Some(resources(selected.html.root_element(), base));
+        parts.assets = Some(resources(&roots, base));
     }
     if READABLE_PARTS.into_iter().any(wants) {
         let whole = &selected.markup;
@@ -319,6 +322,20 @@ fn project(
                 .filter(|_| reads_the_article(part))
                 .unwrap_or(&page_text)
         };
+        for part in [Part::Text, Part::Markdown]
+            .into_iter()
+            .filter(|part| wants(*part))
+        {
+            let text = text_for(part);
+            let is_busy = article_for(part).is_none()
+                && matches!(roots.as_slice(), [root] if is_busy_element(*root));
+            if is_loading_text(text, is_busy) {
+                parts.notes.push(SelectionNote::new(
+                    format!("select.{}", part.as_str()),
+                    SelectionGap::Placeholder,
+                ));
+            }
+        }
         if wants(Part::Markdown) {
             parts.markdown = Some(markdown(article_for(Part::Markdown).unwrap_or(whole)));
         }
@@ -367,7 +384,7 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
     let fields = request.fields.as_ref().map(|rules| {
         let data: Option<Value> = serde_json::from_str(&document.content).ok();
         let scope = FieldScope {
-            element: None,
+            elements: FieldElements::NotMarkup,
             data: data.as_ref(),
         };
         let (fields, gaps, _) = FieldExtraction::of(
@@ -453,7 +470,7 @@ fn followed(
     document_address: &WebAddress,
 ) -> StdResult<Vec<WebAddress>, ReadFailure> {
     Ok(match trail {
-        PageTrail::Links => links(page.root_element(), base, document_address)
+        PageTrail::Links => links(&[page.root_element()], base, document_address)
             .into_iter()
             .map(|link| link.address)
             .collect(),
@@ -567,30 +584,15 @@ fn is_unfilled(region: ElementRef<'_>, around: &[&str], least_text: usize) -> bo
         return false;
     }
     let text = visible_text_outside(region, around);
-    let length = text.chars().count();
-    length < least_text
-        || (length <= MAX_PLACEHOLDER_TEXT && (has(BUSY_REGION) || is_placeholder(&text)))
+    text.chars().count() < least_text || may_be_loading(&text, has(BUSY_REGION))
 }
 
 pub(super) fn is_waiting(element: ElementRef<'_>, text: &str) -> bool {
-    text.chars().take(MAX_PLACEHOLDER_TEXT + 1).count() <= MAX_PLACEHOLDER_TEXT
-        && (element.attr("aria-busy") == Some("true")
-            || element.attr("role") == Some("progressbar")
-            || starts_as_a_placeholder(text))
+    is_loading_text(text, is_busy_element(element))
 }
 
-fn is_placeholder(text: &str) -> bool {
-    starts_as_a_placeholder(text)
-        || PLACEHOLDER_ENDS
-            .iter()
-            .any(|end| text.trim_end().ends_with(end))
-}
-
-fn starts_as_a_placeholder(text: &str) -> bool {
-    let text = text.trim_start().to_lowercase();
-    PLACEHOLDER_STARTS
-        .iter()
-        .any(|start| text.starts_with(start))
+fn is_busy_element(element: ElementRef<'_>) -> bool {
+    element.attr("aria-busy") == Some("true") || element.attr("role") == Some("progressbar")
 }
 
 fn head_values(html: &Html) -> HeadValues {
@@ -765,19 +767,30 @@ fn embedded_data(html: &Html) -> Value {
     })
 }
 
+pub(super) fn matches_in<'a, 's>(
+    roots: &'s [ElementRef<'a>],
+    selector: &'s Selector,
+) -> impl Iterator<Item = ElementRef<'a>> + 's
+where
+    'a: 's,
+{
+    roots.iter().copied().flat_map(move |root| {
+        Some(root)
+            .filter(|node| selector.matches(node))
+            .into_iter()
+            .chain(root.select(selector))
+    })
+}
+
 pub(super) fn links(
-    root: ElementRef<'_>,
+    roots: &[ElementRef<'_>],
     base: &WebAddress,
     document_address: &WebAddress,
 ) -> Vec<PageLink> {
     let mut seen = HashSet::new();
     let mut found = Vec::new();
     let wanted = fixed_selector("a[href], area[href], link[rel][href]");
-    for element in Some(root)
-        .filter(|node| wanted.matches(node))
-        .into_iter()
-        .chain(root.select(&wanted))
-    {
+    for element in matches_in(roots, &wanted) {
         if found.len() >= MAX_LINKS {
             break;
         }
@@ -834,12 +847,9 @@ fn link_kind(element: &ElementRef<'_>, rel: &[String]) -> Option<LinkKind> {
     None
 }
 
-pub(super) fn resources(root: ElementRef<'_>, base: &WebAddress) -> Vec<PageResource> {
+pub(super) fn resources(roots: &[ElementRef<'_>], base: &WebAddress) -> Vec<PageResource> {
     let style_selector = fixed_selector("link[rel][href]");
-    let stylesheets = Some(root)
-        .filter(|node| style_selector.matches(node))
-        .into_iter()
-        .chain(root.select(&style_selector))
+    let stylesheets = matches_in(roots, &style_selector)
         .filter(|element| {
             rel_tokens(element)
                 .iter()
@@ -851,10 +861,7 @@ pub(super) fn resources(root: ElementRef<'_>, base: &WebAddress) -> Vec<PageReso
             kind: ResourceKind::Stylesheet,
         });
     let script_selector = fixed_selector("script[src]");
-    let scripts = Some(root)
-        .filter(|node| script_selector.matches(node))
-        .into_iter()
-        .chain(root.select(&script_selector))
+    let scripts = matches_in(roots, &script_selector)
         .filter_map(|element| base.join(element.attr("src")?).ok())
         .map(|address| PageResource {
             address,
@@ -882,36 +889,49 @@ impl Selected {
         }
     }
 
+    fn roots(&self) -> Vec<ElementRef<'_>> {
+        match &self.included {
+            None => vec![self.html.root_element()],
+            Some(ids) => ids
+                .iter()
+                .filter_map(|id| self.html.tree.get(*id).and_then(ElementRef::wrap))
+                .collect(),
+        }
+    }
+
     fn narrowed(self, scope: &PageScope) -> StdResult<Self, ReadFailure> {
         if scope.is_whole_page() {
             return Ok(self);
         }
-        select_region(self.html, self.included, scope)
+        let roots = self.roots();
+        let excluded = match &scope.exclude {
+            Some(exclude) => matches_in(&roots, &selector(exclude)?)
+                .map(|e| e.id())
+                .collect(),
+            None => Vec::new(),
+        };
+        let included = match &scope.include {
+            Some(include) => {
+                let matched = outermost(&roots, &selector(include)?);
+                if matched.is_empty() {
+                    return Ok(Self::empty(vec![SelectionNote::new(
+                        "scope.include",
+                        SelectionGap::NoMatch,
+                    )]));
+                }
+                Some(matched)
+            }
+            None => self.included,
+        };
+        Ok(select_region(self.html, included, excluded))
     }
 }
 
 fn select_region(
     mut html: Html,
-    already_included: Option<Vec<NodeId>>,
-    scope: &PageScope,
-) -> StdResult<Selected, ReadFailure> {
-    let excluded: Vec<NodeId> = match &scope.exclude {
-        Some(exclude) => html.select(&selector(exclude)?).map(|e| e.id()).collect(),
-        None => Vec::new(),
-    };
-    let included = match &scope.include {
-        Some(include) => Some(outermost(&html, &selector(include)?)),
-        None => already_included,
-    };
-    if included.as_ref().is_some_and(Vec::is_empty) {
-        let is_unmatched = scope.include.is_some();
-        return Ok(Selected::empty(
-            is_unmatched
-                .then(|| SelectionNote::new("scope.include", SelectionGap::NoMatch))
-                .into_iter()
-                .collect(),
-        ));
-    }
+    mut included: Option<Vec<NodeId>>,
+    excluded: Vec<NodeId>,
+) -> Selected {
     let beside = included
         .as_ref()
         .map(|included| outside_of(&html, included))
@@ -927,32 +947,37 @@ fn select_region(
         .children()
         .any(|node| node.value().is_element());
     if !has_root {
-        return Ok(Selected::empty(Vec::new()));
+        return Selected::empty(Vec::new());
     }
-    let markup = match &included {
+    let markup = match &mut included {
         None => html.html(),
         Some(included) => {
             let root = html.tree.root().id();
+            included.retain(|id| {
+                html.tree
+                    .get(*id)
+                    .and_then(|node| node.ancestors().last())
+                    .is_some_and(|top| top.id() == root)
+            });
             included
                 .iter()
                 .filter_map(|id| html.tree.get(*id))
-                .filter(|node| node.ancestors().last().is_some_and(|top| top.id() == root))
                 .filter_map(ElementRef::wrap)
                 .map(|element| element.html())
                 .collect::<Vec<_>>()
                 .join("\n")
         }
     };
-    Ok(Selected {
+    Selected {
         html,
         markup,
         included,
         notes: Vec::new(),
-    })
+    }
 }
 
-fn outermost(html: &Html, selector: &Selector) -> Vec<NodeId> {
-    let matched: Vec<_> = html.select(selector).collect();
+fn outermost(roots: &[ElementRef<'_>], selector: &Selector) -> Vec<NodeId> {
+    let matched: Vec<_> = matches_in(roots, selector).collect();
     let ids: HashSet<NodeId> = matched.iter().map(|element| element.id()).collect();
     matched
         .iter()
