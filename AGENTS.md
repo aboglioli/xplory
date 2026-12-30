@@ -110,7 +110,8 @@ is the one place that chooses implementations and builds every context from sett
 - `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
   watch takes it as a failed check.
 - `placeholder` is the same kind of guess about a field, text or Markdown still showing a loading message. The value stays, and a watch
-  takes it as a failed check. Dots at the end or the first word alone are not enough: a headline can have either.
+  takes it as a failed check. Dots at the end or the first word alone are not enough, a headline can have either;
+  both together in a short text are. Trying a browser needs less proof than doubting a value (`loading_text.rs`).
 - Selectors of a live page are checked by their shape (`selector_syntax.rs`), not against a list of known names: the browser may know a
   pseudo-class this code does not. Add no name there.
 - What a request schema cannot say by its types is in `api/request_rules.rs`, and a test fails when a rule loses its place in the description.
