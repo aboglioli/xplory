@@ -152,7 +152,7 @@ A sign-in or a consent page is a failed check, not a change. Five failed checks 
 send one notice too. Checks spend the budget and use the permissions of the key that made the watch, which needs the `saved` capability.
 
 ```bash
-curl -s http://127.0.0.1:8787/v1/watches -H "Authorization: Bearer $XPLORY_KEY" \
+curl -s "$XPLORY_URL/v1/watches" -H "Authorization: Bearer $XPLORY_KEY" \
   -H 'content-type: application/json' -d '{
     "url": "https://shop.example/p/1", "name": "Headphones",
     "read": {"select": {"fields": {"price": ".price"}}},
@@ -162,12 +162,15 @@ curl -s http://127.0.0.1:8787/v1/watches -H "Authorization: Bearer $XPLORY_KEY" 
 ## Agents
 
 Agents call the HTTP API directly. `skills/xplory/SKILL.md` teaches them how: copy that folder where your agent looks
-for skills and set two environment variables where the agent runs. The skill reads nothing else.
+for skills and set two environment variables where the agent runs. The skill reads nothing else, and how you set them is up to you: a shell
+profile, a file your session loads or a secret manager.
 
 | Variable | Holds |
 |---|---|
 | `XPLORY_URL` | the address of the server, without a final `/`, such as `http://127.0.0.1:8787` |
 | `XPLORY_KEY` | the key made with `xplory key create` |
+
+The key travels in a header, so use `https` when the server is on another machine. The examples in this file use the same two variables.
 
 ## Safety
 
@@ -210,7 +213,7 @@ Set `server.otlp_endpoint` to send traces and metrics to an OpenTelemetry collec
 counters to Prometheus.
 
 ```bash
-curl -s http://127.0.0.1:8787/v1/reads -H "Authorization: Bearer $XPLORY_KEY" \
+curl -s "$XPLORY_URL/v1/reads" -H "Authorization: Bearer $XPLORY_KEY" \
   -H 'content-type: application/json' -d '{"url": "https://example.com/"}'
 ```
 

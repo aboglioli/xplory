@@ -9,11 +9,12 @@ xplory reads the web for you over plain HTTP: every call is a `curl` with a JSON
 
 ## Before the first call
 
-Two environment variables hold everything you need:
+Two environment variables hold everything you need, and they are the only configuration. The person sets them, in the way they choose;
+this skill does not know or guess where they come from:
 
 | Variable | Holds |
 |---|---|
-| `XPLORY_URL` | the address of the server, without a final `/`, such as `http://127.0.0.1:8787` |
+| `XPLORY_URL` | the address of the server, without a final `/`, such as `https://xplory.example.com` |
 | `XPLORY_KEY` | the key, needed on every call under `/v1` |
 
 Check that both are set. This never prints the key:
@@ -23,7 +24,7 @@ for name in XPLORY_URL XPLORY_KEY; do [ -n "$(printenv "$name")" ] && echo "$nam
 ```
 
 When one is missing, stop and ask the person to set that environment variable where you run, then start again from the
-check. Do not ask them to paste the key in the conversation, do not look for it in files or other places, and do not
+check. A program that was already running does not see a new variable, so they may need to restart you. Do not ask them to paste the key in the conversation, do not look for it in files or other places, and do not
 write it anywhere. A key is made on the server with
 `xplory key create --name NAME --capability read,search,run,render,programs,saved`.
 
