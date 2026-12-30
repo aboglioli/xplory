@@ -13,6 +13,9 @@ fmt-check:
 lint:
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+arch:
+    cargo test --locked -p xplory --test architecture
+
 test:
     cargo test --locked --workspace --all-features --no-fail-fast
 

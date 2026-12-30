@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 use xplory::access::contract::Caller;
 use xplory::browsing::contract::{PageAction, SessionDto, SessionStep, Viewport};
 use xplory::kernel::Listed;
-use xplory::reading::application::{
+use xplory::reading::contract::{
     ReadContentDto, ReadNoteDto, ReadOpenPageCommand, ScopeOptions, SelectOptions, group,
 };
 

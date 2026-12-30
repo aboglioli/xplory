@@ -1,6 +1,7 @@
 mod change_notifier;
 mod watch;
 mod watch_condition;
+mod watched_read;
 mod watched_source;
 
 pub use change_notifier::{ChangeNotice, ChangeNotifier, DestinationName, DueNotice, NoticeKind};
@@ -9,6 +10,8 @@ pub use watch::{
     WatchRepository,
 };
 pub use watch_condition::{CheckVerdict, Observation, WatchCondition};
+pub use watched_read::{ComparedPart, WatchedRead};
 pub use watched_source::{
-    OwnerStanding, SourceObservation, WatchOwnerDirectory, WatchedSource, WatchedSourceReader,
+    AnsweredContent, OwnerStanding, SourceAnswer, SourceObservation, WatchOwnerDirectory,
+    WatchedSource, WatchedSourceReader,
 };

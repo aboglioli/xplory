@@ -10,34 +10,32 @@ use tracing::warn;
 use xplory_address::WebAddress;
 
 use crate::access::contract::{Budget, Caller, Capability, Cost, CostHold};
-use crate::browsing::contract::{BlockedResource, PageAction, Viewport, check_selector};
+use crate::browsing::contract::{BlockedResource, check_selector};
 use crate::kernel::{Clock, DomainError, IdGenerator, OriginScope, Result};
+use crate::reading::contract::{
+    FileDto, HeaderDto, HttpDto, MetadataDto, PageOptions, ReadDto, ScreenshotDto,
+};
 use crate::reading::domain::{
-    BodyStore, DataPicker, DocumentDecoder, DocumentExtent, DocumentExtractor, DocumentFetcher,
-    DocumentKind, DocumentRequest, ExtractedParts, FailureCode, FetchedDocument, OpenPageReader,
-    PageDocument, PageMetadata, PageRenderer, Part, ReadEffort, ReadFailure, ReadIntent, ReadNeeds,
-    ReadPlan, ReadRecord, ReadRecordRepository, ReadSources, ReadStep, ReadWay, RenderPolicy,
-    RenderRequest, RequestCookie, RequestFingerprinter, RequestHash, RequestHeader, Reuse,
+    BodyStore, DataPicker, DocumentExtractor, DocumentNeed, ExtractedParts, FailureCode, LivePage,
+    OpenPageReader, PageMetadata, PageRequest, PageSources, Part, ReadEffort, ReadFailure,
+    ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadSources, ReadStep,
+    ReadWay, RenderPolicy, RequestCookie, RequestFingerprinter, RequestHash, RequestHeader, Reuse,
     RobotsRule, SelectionGap, Shortfall, SiteMetadataResolver, StepReason, StoredContent,
     TraceOutcome, TraceStep,
 };
 
 use super::content_archive::{ContentArchive, KeptContent};
-use super::read_dto::{
-    FileDto, HeaderDto, HttpDto, MetadataDto, ReadAnswer, ReadDto, ScreenshotDto,
-};
-use super::read_request::{PageOptions, ReadPageCommand};
+use super::read_dto::ReadAnswer;
+use super::read_page_command::ReadPageCommand;
 use super::read_settings::ReadSettings;
 use super::selection::{Selection, SelectionRules};
 
 pub(super) const MAX_ACTIONS: usize = 50;
 
 pub struct ReadPageDeps {
-    pub fetcher: Arc<dyn DocumentFetcher>,
-    pub decoder: Arc<dyn DocumentDecoder>,
+    pub sources: PageSources,
     pub extractor: Arc<dyn DocumentExtractor>,
     pub picker: Arc<dyn DataPicker>,
-    pub renderer: Arc<dyn PageRenderer>,
     pub budget: Budget,
     pub site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
     pub records: Arc<dyn ReadRecordRepository>,
@@ -56,17 +54,11 @@ pub struct ReadPage {
 
 struct ParsedRead {
     caller: Caller,
-    document: DocumentRequest,
+    page: PageRequest,
     selection: Selection,
     plan: ReadPlan,
     max_age: Duration,
     max_cost: Option<Cost>,
-    wait_for: Option<String>,
-    actions: Vec<PageAction>,
-    viewport: Viewport,
-    profile: Option<String>,
-    blocked: Vec<BlockedResource>,
-    should_include_frames: bool,
 }
 
 struct RequestHashes {
@@ -104,11 +96,9 @@ impl ParsedRead {
     }
 
     fn is_cacheable(&self) -> bool {
-        !self.carries_credentials() && self.actions.is_empty() && !self.max_age.is_zero()
-    }
-
-    fn carries_credentials(&self) -> bool {
-        self.document.carries_credentials() || self.profile.is_some()
+        !self.page.carries_credentials()
+            && self.page.live.actions.is_empty()
+            && !self.max_age.is_zero()
     }
 
     fn response(
@@ -131,7 +121,7 @@ impl ParsedRead {
             .iter()
             .map(|(name, value)| {
                 let is_secret =
-                    name.eq_ignore_ascii_case("set-cookie") && self.carries_credentials();
+                    name.eq_ignore_ascii_case("set-cookie") && self.page.carries_credentials();
                 let shown = if is_secret { "[redacted]" } else { value };
                 HeaderDto {
                     name: name.to_ascii_lowercase(),
@@ -143,19 +133,19 @@ impl ParsedRead {
 
     fn canonical(&self) -> String {
         json!({
-            "address": self.document.address.as_str(),
+            "address": self.page.address.as_str(),
             "can_render": self.plan.can_render(),
-            "max_bytes": self.document.max_bytes,
+            "max_bytes": self.page.max_bytes,
             "render": self.plan.render().as_str(),
             "selection": self.selection.canonical(),
-            "headers": self.document.headers.iter().map(|header| (header.name(), header.value())).collect::<Vec<_>>(),
-            "robots": self.document.robots == RobotsRule::Obey,
+            "headers": self.page.headers.iter().map(|header| (header.name(), header.value())).collect::<Vec<_>>(),
+            "robots": self.page.robots == RobotsRule::Obey,
             "page": self.plan.needs().needs_a_page(),
-            "wait_for": self.wait_for,
-            "viewport": [self.viewport.width, self.viewport.height],
-            "block": self.blocked.iter().map(BlockedResource::as_str).collect::<Vec<_>>(),
-            "frames": self.should_include_frames,
-            "proxy": self.document.proxy,
+            "wait_for": self.page.live.wait_for,
+            "viewport": [self.page.live.viewport.width, self.page.live.viewport.height],
+            "block": self.page.live.blocked.iter().map(BlockedResource::as_str).collect::<Vec<_>>(),
+            "frames": self.page.live.should_include_frames,
+            "proxy": self.page.proxy,
         })
         .to_string()
     }
@@ -171,14 +161,11 @@ impl ReadPage {
 
     pub async fn execute(&self, command: ReadPageCommand) -> Result<ReadDto> {
         let read = self.parse(command)?;
-        let deadline = read
-            .document
-            .timeout
-            .map(|allowed| Instant::now() + allowed);
+        let deadline = read.page.timeout.map(|allowed| Instant::now() + allowed);
         let hashes = read.is_cacheable().then(|| self.hashes_of(&read));
         let mut intent = ReadIntent {
             key_id: read.caller.key_id(),
-            address: read.document.address.clone(),
+            address: read.page.address.clone(),
             parts: read.selection.parts().clone(),
             request_hash: hashes.as_ref().map(|hashes| hashes.for_anyone.clone()),
         };
@@ -347,7 +334,7 @@ impl ReadPage {
             RenderPolicy::asked(page.render),
             site,
             ReadSources {
-                has_browser: self.deps.renderer.can_render(),
+                has_browser: self.deps.sources.can_take(ReadStep::Browser),
                 can_render: caller.can(Capability::Render),
                 has_site_resolver: !self.deps.site_resolvers.is_empty(),
             },
@@ -380,22 +367,44 @@ impl ReadPage {
             .into_iter()
             .filter(|_| scope.is_home(&address))
             .collect();
+        let document = if !selection.parts().is_answered_without_reading_the_page() {
+            DocumentNeed::Required
+        } else if selection.extraction.trail.is_some() {
+            DocumentNeed::IfReadable
+        } else {
+            DocumentNeed::Nothing
+        };
+        let live = LivePage {
+            wait_for: page.wait_for,
+            actions: page.actions,
+            viewport: page.viewport.unwrap_or_default(),
+            profile: page.profile,
+            blocked: page.block,
+            network: selection
+                .network
+                .as_ref()
+                .map(|network| network.filter.clone()),
+            picture: selection.picture,
+            should_include_frames: page.include_frames,
+            should_capture_accessibility: selection.parts().contains(Part::Accessibility),
+        };
         Ok(ParsedRead {
             caller,
-            document: DocumentRequest {
+            page: PageRequest {
                 address,
                 scope,
                 headers,
                 cookies,
-                extent: DocumentExtent::Whole,
                 timeout: limits.timeout_ms.map(Duration::from_millis),
                 max_bytes: limits.max_bytes,
-                proxy,
                 robots: if asked.ignore_robots {
                     RobotsRule::Ignore
                 } else {
                     RobotsRule::Obey
                 },
+                proxy,
+                document,
+                live,
             },
             selection,
             plan,
@@ -403,12 +412,6 @@ impl ReadPage {
                 .max_age_seconds
                 .map_or(self.deps.settings.default_max_age, Duration::from_secs),
             max_cost: limits.max_cost.map(Cost::new),
-            wait_for: page.wait_for,
-            actions: page.actions,
-            viewport: page.viewport.unwrap_or(Viewport::DESKTOP),
-            profile: page.profile,
-            blocked: page.block,
-            should_include_frames: page.include_frames,
         })
     }
 
@@ -474,7 +477,7 @@ impl ReadPage {
         for resolver in &self.deps.site_resolvers {
             let way = ReadWay::by(ReadStep::Site, Some(resolver.name()));
             let started = self.deps.clock.now();
-            let outcome = within(progress.deadline, resolver.resolve(&read.document.address)).await;
+            let outcome = within(progress.deadline, resolver.resolve(&read.page.address)).await;
             let elapsed_ms =
                 u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
             let metadata = match outcome {
@@ -509,7 +512,7 @@ impl ReadPage {
             progress.answer = Some((
                 way,
                 StepAnswer {
-                    final_address: read.document.address.clone(),
+                    final_address: read.page.address.clone(),
                     status: 200,
                     metadata: Some(metadata),
                     answer,
@@ -566,17 +569,8 @@ impl ReadPage {
         }
         progress.hold.spend(cost);
         let started = self.deps.clock.now();
-        let (way, outcome) = if step.drives_a_page() {
-            (
-                ReadWay::by(step, self.deps.renderer.name().as_deref()),
-                within(progress.deadline, self.render(read, time_left)).await,
-            )
-        } else {
-            (
-                step.into(),
-                within(progress.deadline, self.fetch(read, step, time_left)).await,
-            )
-        };
+        let way = ReadWay::by(step, self.deps.sources.name_of(step).as_deref());
+        let outcome = within(progress.deadline, self.acquire(read, step, time_left)).await;
         let elapsed_ms =
             u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
         match outcome {
@@ -585,7 +579,7 @@ impl ReadPage {
                     answer.metadata = answer
                         .metadata
                         .take()
-                        .map(|read| described.filled_from(read));
+                        .map(|found| read.plan.description_role().combined(described, found));
                 }
                 progress.trace.push(TraceStep::read(
                     &way,
@@ -612,154 +606,63 @@ impl ReadPage {
         }
     }
 
-    async fn fetch(
+    async fn acquire(
         &self,
         read: &ParsedRead,
         step: ReadStep,
         time_left: Option<Duration>,
     ) -> StdResult<StepAnswer, ReadFailure> {
-        let fetched = self
+        let page = self
             .deps
-            .fetcher
-            .fetch(&DocumentRequest {
-                extent: if step == ReadStep::Partial {
-                    DocumentExtent::Partial
-                } else {
-                    DocumentExtent::Whole
+            .sources
+            .acquire(
+                step,
+                &PageRequest {
+                    timeout: time_left,
+                    ..read.page.clone()
                 },
-                timeout: time_left,
-                ..read.document.clone()
-            })
+            )
             .await?;
-        if !fetched.is_success() {
-            return Err(ReadFailure::refused_with_status(fetched.status));
-        }
-        let response = read.response(
-            &fetched.headers,
-            fetched.redirects,
-            fetched.elapsed,
-            fetched.is_truncated,
+        let http = read.response(
+            &page.headers,
+            page.redirects,
+            page.elapsed,
+            page.is_truncated,
         );
-        let file = read.wants(Part::File).then(|| file_of(&fetched));
-        let extracted = self.extract_from(read, &fetched).await?;
+        let file = page
+            .sent
+            .as_ref()
+            .filter(|_| read.wants(Part::File))
+            .map(|sent| file_of(&page.final_address, &page.headers, sent));
+        let extracted = match &page.document {
+            Some(document) => {
+                read.selection
+                    .extract(&*self.deps.extractor, document, page.is_document_cut)
+                    .await?
+            }
+            None => ExtractedParts::default(),
+        };
         let mut answer = self.answer(
             read,
-            fetched.final_address,
-            fetched.status,
+            page.final_address,
+            page.status,
             extracted,
             step,
-            fetched.reuse,
+            page.reuse,
         );
-        answer.answer.content_mut().http = response;
-        answer.answer.content_mut().file = file;
-        Ok(answer)
-    }
-
-    async fn render(
-        &self,
-        read: &ParsedRead,
-        time_left: Option<Duration>,
-    ) -> StdResult<StepAnswer, ReadFailure> {
-        let rendered = self
-            .deps
-            .renderer
-            .render(&RenderRequest {
-                address: read.document.address.clone(),
-                scope: read.document.scope.clone(),
-                headers: read.document.headers.clone(),
-                cookies: read.document.cookies.clone(),
-                timeout: time_left.unwrap_or(self.deps.settings.render_timeout),
-                wait_for: read.wait_for.clone(),
-                actions: read.actions.clone(),
-                viewport: read.viewport,
-                profile: read.profile.clone(),
-                blocked: read.blocked.clone(),
-                network: read
-                    .selection
-                    .network
-                    .as_ref()
-                    .map(|network| network.filter.clone()),
-                picture: read.selection.picture,
-                should_include_frames: read.should_include_frames,
-                proxy: read.document.proxy.clone(),
-                should_obey_robots: read.document.robots == RobotsRule::Obey,
-                should_capture_accessibility: read.wants(Part::Accessibility),
-            })
-            .await?;
-        if rendered.status >= 400 {
-            return Err(ReadFailure::refused_with_status(rendered.status));
-        }
-        if read
-            .document
-            .max_bytes
-            .is_some_and(|limit| rendered.content.len() as u64 > limit)
-        {
-            return Err(ReadFailure::new(
-                FailureCode::TooLarge,
-                "the rendered page is larger than the limit of this read",
-            ));
-        }
-        let document = PageDocument {
-            address: rendered.final_address.clone(),
-            content: rendered.content,
-            kind: DocumentKind::Markup,
-        };
-        let extracted = read
-            .selection
-            .extract(&*self.deps.extractor, &document, rendered.is_truncated)
-            .await?;
-        let response = read.response(
-            &rendered.headers,
-            rendered.redirects,
-            rendered.elapsed,
-            rendered.is_truncated,
-        );
-        let mut answer = self.answer(
-            read,
-            rendered.final_address,
-            rendered.status,
-            extracted,
-            ReadStep::Browser,
-            rendered.reuse,
-        );
-        answer.answer.content_mut().http = response;
         if let Some(network) = &read.selection.network {
-            let exchanges = network
-                .show(
-                    rendered.network.as_deref().unwrap_or_default(),
-                    &*self.deps.picker,
-                    &mut answer.answer,
-                )
+            let exchanges = page.network.as_deref().unwrap_or_default();
+            let shown = network
+                .show(exchanges, &*self.deps.picker, &mut answer.answer)
                 .await;
-            answer.answer.content_mut().network = Some(exchanges);
+            answer.answer.content_mut().network = Some(shown);
         }
         let content = answer.answer.content_mut();
-        content.screenshot = rendered.screenshot.map(ScreenshotDto::png);
-        content.accessibility = rendered.accessibility;
+        content.http = http;
+        content.file = file;
+        content.screenshot = page.screenshot.map(ScreenshotDto::png);
+        content.accessibility = page.accessibility;
         Ok(answer)
-    }
-
-    async fn extract_from(
-        &self,
-        read: &ParsedRead,
-        fetched: &FetchedDocument,
-    ) -> StdResult<ExtractedParts, ReadFailure> {
-        let needs_no_page = read
-            .selection
-            .parts()
-            .is_answered_without_reading_the_page();
-        if needs_no_page && read.selection.extraction.trail.is_none() {
-            return Ok(ExtractedParts::default());
-        }
-        match self.deps.decoder.decode(fetched).await {
-            Ok(document) => {
-                read.selection
-                    .extract(&*self.deps.extractor, &document, false)
-                    .await
-            }
-            Err(_) if needs_no_page => Ok(ExtractedParts::default()),
-            Err(failure) => Err(failure),
-        }
     }
 
     fn answer(
@@ -776,7 +679,7 @@ impl ReadPage {
         let metadata = extracted.metadata.take();
         let answer = read
             .selection
-            .answer(&read.document.address, &final_address, extracted);
+            .answer(&read.page.address, &final_address, extracted);
         StepAnswer {
             final_address,
             status,
@@ -823,10 +726,9 @@ async fn within<T>(
     })
 }
 
-fn file_of(fetched: &FetchedDocument) -> FileDto {
+fn file_of(address: &WebAddress, headers: &[(String, String)], sent: &[u8]) -> FileDto {
     let header = |wanted: &str| {
-        fetched
-            .headers
+        headers
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
             .map(|(_, value)| value.as_str())
@@ -839,8 +741,7 @@ fn file_of(fetched: &FetchedDocument) -> FileDto {
         })
         .map(|name| name.trim_matches('"').to_owned());
     let ending = || {
-        fetched
-            .final_address
+        address
             .path()
             .rsplit('/')
             .next()
@@ -864,8 +765,8 @@ fn file_of(fetched: &FetchedDocument) -> FileDto {
             .map(|kind| kind.trim().to_ascii_lowercase())
             .filter(|kind| kind.contains('/'))
             .unwrap_or_else(|| "application/octet-stream".to_owned()),
-        bytes: fetched.body.len() as u64,
+        bytes: sent.len() as u64,
         url: None,
-        base64: Some(STANDARD.encode(&fetched.body)),
+        base64: Some(STANDARD.encode(sent)),
     }
 }

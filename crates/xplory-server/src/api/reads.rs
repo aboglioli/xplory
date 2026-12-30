@@ -10,9 +10,10 @@ use utoipa::IntoParams;
 use xplory::access::contract::Caller;
 use xplory::kernel::Listed;
 use xplory::reading::application::{
-    AttachmentKind, GetAttachmentQuery, GetReadQuery, ListReadsQuery, ReadBatchDto, ReadDto,
-    ReadPageRequest, ReadPagesRequest, SnapshotQuery,
+    AttachmentKind, GetAttachmentQuery, GetReadQuery, ListReadsQuery, ReadBatchDto,
+    ReadPagesRequest, SnapshotQuery,
 };
+use xplory::reading::contract::{ReadDto, ReadPageRequest};
 
 use super::admission::StoredBytes;
 use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};

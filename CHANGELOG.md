@@ -27,6 +27,10 @@ The first version. Nothing has been released yet.
   page, within the pages, depth, paths, cost and time given.
 - A page with scripts whose main area, or the area named in `scope`, is empty or only says that it is loading is read with a browser, however
   long its menus are.
+- The library is embedded with `Xplory::builder`, which takes an application's own page sources, site descriptions, searcher, browser engine,
+  script engine, storage, notifiers, clock and ids.
+- On a scripted route the title and the rest of the metadata come from the rendered page; the site's description only fills what is missing.
+- In a script, `page.read({ scope, select })` takes from an open page anything a read can take.
 - Direct reads, batches, link traversal, scripts and watches use one source plan. A site description cannot replace a required browser
   read, including a scripted route in a URL fragment, or spend the budget needed for that page.
 - Session selections report the same loading and sign-in signals as reads of the same content without reopening the page.

@@ -2,8 +2,8 @@ use async_trait::async_trait;
 
 use crate::access::contract::Caller;
 use crate::browsing::contract::{
-    BrowsingFacade, RenderPageCommand, RenderedPageDto, RunSessionCommand, SessionDto,
-    SessionRunDto, Viewport,
+    BrowsingFacade, OpenedSessionDto, RenderPageCommand, RenderedPageDto, RunSessionCommand,
+    SessionRunDto, SessionStepCommand, SessionStepDto, Viewport,
 };
 use crate::kernel::Result;
 
@@ -28,8 +28,15 @@ impl BrowsingFacade for BrowsingApplication {
         caller: Caller,
         profile: Option<String>,
         viewport: Option<Viewport>,
-    ) -> Result<SessionDto> {
-        self.open_session.execute(caller, profile, viewport).await
+    ) -> Result<OpenedSessionDto> {
+        Ok(OpenedSessionDto {
+            session: self.open_session.execute(caller, profile, viewport).await?,
+            cost: self.open_session.cost().units(),
+        })
+    }
+
+    async fn run_session_step(&self, command: SessionStepCommand) -> Result<SessionStepDto> {
+        self.run_session_step.execute(command).await
     }
 
     async fn run_session(&self, command: RunSessionCommand) -> Result<SessionRunDto> {

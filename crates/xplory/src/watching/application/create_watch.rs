@@ -65,10 +65,11 @@ impl CreateWatch {
             &*self.ids,
             &*self.clock,
         )?;
-        let seen = self.sources.observe(&caller, &watch.plan().source).await?;
+        let source = &watch.plan().source;
+        let seen = source.observation_in(self.sources.ask(&caller, source).await?);
         let observation = seen.outcome.map_err(|detail| {
-            let field = match &watch.plan().source {
-                WatchedSource::Page { .. } => "url",
+            let field = match source {
+                WatchedSource::Page(_) => "url",
                 WatchedSource::Program { .. } => "run",
             };
             DomainError::validation(

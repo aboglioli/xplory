@@ -357,7 +357,8 @@ async fn a_script_drives_the_page(server: &Server, key: &str) {
       await page.check('#gift');
       await page.scrollToBottom();
       const found = await page.find('Done');
-      return { status: landed.status, more: await page.textContent('#more'), name: await page.evaluate(() => document.querySelector('#name').value), found: found.length, items: await page.count('.item'), text: (await page.text()).includes('Two'), picture: (await page.screenshot()).length > 100 };
+      const read = await page.read({ select: { fields: { items: ['.item'], more: '#more' } } });
+      return { read: [read.content.fields.items.length, read.content.fields.more], status: landed.status, more: await page.textContent('#more'), name: await page.evaluate(() => document.querySelector('#name').value), found: found.length, items: await page.count('.item'), text: (await page.text()).includes('Two'), picture: (await page.screenshot()).length > 100 };
     }"#;
     let input = format!("{}/app", server.site);
     let (_, run) = server
@@ -365,7 +366,7 @@ async fn a_script_drives_the_page(server: &Server, key: &str) {
         .await;
     assert_eq!(
         run["value"],
-        json!({ "status": 200, "more": "Done", "name": "Nova!", "found": 1, "items": 2, "text": true, "picture": true }),
+        json!({ "read": [2, "Done"], "status": 200, "more": "Done", "name": "Nova!", "found": 1, "items": 2, "text": true, "picture": true }),
         "{run}"
     );
 }

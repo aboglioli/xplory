@@ -215,6 +215,13 @@ interface Read {
   trace: { step: string; outcome: string; reason?: string; detail: string; cost: number; elapsed_ms: number }[];
 }
 
+/** What was taken from an open page. It is not kept in the history and costs nothing beyond the page. */
+interface OpenPageRead {
+  url: string;
+  content: Content;
+  notes?: Note[];
+}
+
 interface SearchOptions {
   limit?: number;
   language?: string;
@@ -236,6 +243,12 @@ interface Search {
  */
 interface Page {
   readonly id: string;
+  /**
+   * Takes content from the page as it is now, without loading it again. `scope` and `select` are those of `xplory.read`, except
+   * `http`, `file`, `network` and `accessibility`, which belong to a read; a screenshot comes inside as `base64`.
+   * Without `select`: `metadata` and `markdown`.
+   */
+  read(options?: Pick<ReadOptions, 'scope' | 'select'>): Promise<OpenPageRead>;
   goto(url: string, options?: { ignoreRobots?: boolean }): Promise<{ url?: string; status?: number }>;
   click(selector: string): Promise<void>;
   fill(selector: string, value: string): Promise<void>;

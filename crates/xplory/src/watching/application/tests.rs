@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::TimeDelta;
-use serde_json::json;
+use serde_json::{from_value, json};
 use uuid::Uuid;
 
 use crate::access::contract::{Caller, Capability, KeyId};
@@ -10,7 +10,7 @@ use crate::event_log::MemoryEventLog;
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::watching::contract::WatchId;
 use crate::watching::domain::{
-    DestinationName, NoticeKind, OwnerStanding, WatchCondition, WatchedSource,
+    DestinationName, NoticeKind, OwnerStanding, WatchCondition, WatchedRead, WatchedSource,
 };
 use crate::watching::infrastructure::{
     MemoryChangeNotifier, MemoryWatchOwnerDirectory, MemoryWatchRepository,
@@ -72,10 +72,10 @@ fn command(caller: &Caller, condition: WatchCondition) -> CreateWatchCommand {
     CreateWatchCommand {
         caller: caller.clone(),
         name: None,
-        source: WatchedSource::Page {
-            address: "https://shop.example/p/1".to_owned(),
-            request: json!({ "url": "https://shop.example/p/1" }),
-        },
+        source: WatchedSource::page(
+            WatchedRead::new(from_value(json!({ "url": "https://shop.example/p/1" })).unwrap())
+                .unwrap(),
+        ),
         condition,
         every_minutes: 60,
         notify: vec!["phone".to_owned()],
@@ -315,9 +315,8 @@ async fn the_checks_of_a_watch_are_paged_newest_first() {
 async fn what_a_watch_was_given_to_send_is_never_returned() {
     let fixture = fixture("fine");
     let mut secret = command(&fixture.owner, WatchCondition::Changes);
-    secret.source = WatchedSource::Page {
-        address: "https://shop.example/p/1".to_owned(),
-        request: json!({
+    secret.source = WatchedSource::page(
+ WatchedRead::new(from_value(json!({
             "url": "https://shop.example/p/1",
             "request": {
                 "headers": { "authorization": "Bearer hunter2" },
@@ -329,8 +328,7 @@ async fn what_a_watch_was_given_to_send_is_never_returned() {
                 { "do": "click", "selector": "#enter" }
             ] },
             "select": { "text": true }
-        }),
-    };
+        })).unwrap()).unwrap());
     let created = fixture
         .application
         .create_watch

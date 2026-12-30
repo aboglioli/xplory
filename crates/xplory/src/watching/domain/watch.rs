@@ -432,10 +432,12 @@ fn json_of<T: serde::Serialize>(value: &T) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{from_value, json};
     use uuid::Uuid;
 
     use crate::kernel::{MemoryClock, UuidV7IdGenerator};
+
+    use crate::watching::domain::WatchedRead;
 
     use super::*;
 
@@ -448,10 +450,12 @@ mod tests {
             KeyId::new(Uuid::from_u128(1)),
             WatchPlan {
                 name: " Headphones ".to_owned(),
-                source: WatchedSource::Page {
-                    address: "https://shop.example/p/1".to_owned(),
-                    request: json!({ "url": "https://shop.example/p/1" }),
-                },
+                source: WatchedSource::page(
+                    WatchedRead::new(
+                        from_value(json!({ "url": "https://shop.example/p/1" })).unwrap(),
+                    )
+                    .unwrap(),
+                ),
                 condition,
                 every: CheckInterval::new(60).unwrap(),
                 notify: vec![DestinationName::new("phone").unwrap()],
@@ -559,20 +563,23 @@ mod tests {
             let changes = watch.take_changes().unwrap();
             changes.events()[0].payload().to_json::<Value>().unwrap()
         };
-        let page = created(WatchedSource::Page {
-            address: "https://shop.example/orders".to_owned(),
-            request: json!({
-                "url": "https://shop.example/orders",
-                "request": {
-                    "headers": { "authorization": "Bearer hush-1" },
-                    "cookies": { "sid": "hush-2" }
-                },
-                "page": { "actions": [
-                    { "do": "type", "selector": "#q", "text": "hush-3" },
-                    { "do": "fill", "selector": "#p", "value": "hush-4" }
-                ] }
-            }),
-        });
+        let page = created(WatchedSource::page(
+            WatchedRead::new(
+                from_value(json!({
+                    "url": "https://shop.example/orders",
+                    "request": {
+                        "headers": { "authorization": "Bearer hush-1" },
+                        "cookies": { "sid": "hush-2" }
+                    },
+                    "page": { "actions": [
+                        { "do": "type", "selector": "#q", "text": "hush-3" },
+                        { "do": "fill", "selector": "#p", "value": "hush-4" }
+                    ] }
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+        ));
         assert!(!page.to_string().contains("hush"), "{page}");
         assert!(page.to_string().contains("authorization"), "{page}");
         let program = created(WatchedSource::Program {

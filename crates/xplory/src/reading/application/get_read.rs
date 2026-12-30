@@ -5,13 +5,12 @@ use serde::Deserialize;
 
 use crate::access::contract::{Caller, Capability};
 use crate::kernel::{Clock, DomainError, Listed, Result};
-use crate::reading::contract::ReadId;
+use crate::reading::contract::{ReadDto, ReadId, SnapshotPart};
 use crate::reading::domain::{
     BodyStore, ReadOutcome, ReadRecordQuery, ReadRecordRepository, TextWindow,
 };
 
 use super::content_archive::ContentArchive;
-use super::read_dto::{ReadDto, SnapshotPart};
 
 const MAX_PAGE_SIZE: usize = 200;
 

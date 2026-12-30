@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::reading::domain::{PageRenderer, Part, ReadStep, ReadWay, SiteMetadataResolver};
+use crate::reading::contract::PartDto;
+use crate::reading::domain::{PageSources, Part, ReadStep, ReadWay, SiteMetadataResolver};
 
 use super::ReadSettings;
-use super::read_dto::PartDto;
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -27,19 +27,19 @@ pub struct ReadWayDto {
 }
 
 pub struct DescribeWays {
-    renderer: Arc<dyn PageRenderer>,
+    sources: PageSources,
     site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
     settings: ReadSettings,
 }
 
 impl DescribeWays {
     pub fn new(
-        renderer: Arc<dyn PageRenderer>,
+        sources: PageSources,
         site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
         settings: ReadSettings,
     ) -> Self {
         Self {
-            renderer,
+            sources,
             site_resolvers,
             settings,
         }
@@ -51,13 +51,10 @@ impl DescribeWays {
             .iter()
             .map(|resolver| (ReadWay::by(ReadStep::Site, Some(resolver.name())), true));
         let transports = ReadStep::page_steps().map(|step| {
-            if step.drives_a_page() {
-                return (
-                    ReadWay::by(step, self.renderer.name().as_deref()),
-                    self.renderer.can_render(),
-                );
-            }
-            (step.into(), true)
+            (
+                ReadWay::by(step, self.sources.name_of(step).as_deref()),
+                self.sources.can_take(step),
+            )
         });
         sites
             .chain(transports)

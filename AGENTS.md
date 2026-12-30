@@ -11,8 +11,8 @@ change keeps. It is for people and for coding agents alike.
 | `crates/xplory` | the library: every bounded context, embeddable in process |
 | `crates/xplory-server` | the executable: HTTP API, operator commands, composition root |
 
-Inside `crates/xplory/src` each bounded context is a module with four parts: `contract` (ids, event payloads,
-DTOs others may use), `domain`, `application` and `infrastructure`.
+Inside `crates/xplory/src` each bounded context is a module with four parts: `contract` (ids, event payloads, the
+facade, and the requests and answers others may use), `domain`, `application` and `infrastructure`.
 
 | Context | Owns |
 |---|---|
@@ -23,8 +23,9 @@ DTOs others may use), `domain`, `application` and `infrastructure`.
 | `scripting` | the script sandbox and stored programs |
 | `watching` | watches, their checks and the notices they send |
 
-`kernel` holds errors, the clock and ids; `event_log` and `postgres` hold the storage both share; `service.rs`
-is the one place that chooses implementations and builds every context from settings.
+`kernel` holds errors, the clock and ids; `event_log` and `postgres` hold the storage both share; `xplory_builder.rs`
+is the one place that chooses implementations and builds every context from settings. An application that embeds the library
+replaces any of them with its own through `Xplory::builder`; `Xplory::start` is the builder with none replaced.
 
 ## Architecture rules
 
@@ -40,7 +41,12 @@ is the one place that chooses implementations and builds every context from sett
 - **One use case per file,** one `execute` method, dependencies injected in `new` as `Arc<dyn Port>`.
 - **Contexts are peers.** A context never imports another context's `domain` or `infrastructure`. It reaches
   another context through a port of its own, implemented by a `Local*` adapter in its `infrastructure`; those
-  files and `service.rs` are the only places that name another context's facade or application.
+  files and `xplory_builder.rs` are the only places that name another context's facade or application.
+- **The layers are checked.** `just arch` (`crates/xplory/tests/architecture.rs`) fails on a path that crosses them, on a mechanism named
+  outside `infrastructure` and on a facade named outside a `Local*` adapter. A new dependency is refused in `domain`, `contract` and
+  `application` until the test admits it.
+- **A rule holds for every caller.** What the API refuses, a program that embeds the library cannot build either: the rule is in
+  the constructor of the value, and the handler only translates.
 - **A repository saves in one transaction:** the state row, its version check and its events together. There
   is no unit of work across repositories.
 
@@ -53,8 +59,12 @@ is the one place that chooses implementations and builds every context from sett
   each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan::for_request` combines `ReadNeeds`, `page.render`, site
   preferences, the address and the sources available to the caller. The same ordered plan determines the budget and the attempts.
   A new option declares which ways honour it in that table, and `GET /v1/capabilities` publishes it through `DescribeWays`.
-- Direct reads, batches, link traversal, script reads and page watches use the same `ReadPage`. A watch asks for fresh content and decides
-  what to compare, never how to acquire it. An open session already has a page: it uses the same `Selection` to extract and assess it
+- A way to get a page is a `PageSource`: `FetchPageSource` for the plain request, `LocalBrowserPageSource` for the browser. `ReadPage`
+  walks the plan and never knows which one answers; the first source that takes a step gets it, and an application's own come first. A source
+  is trusted: it keeps the destination policy and `robots.txt` itself, because `PageSources` cannot check a connection it does not see.
+  `PageSources` refuses an error status and a page larger than the limit, whoever got it.
+- Direct reads, batches, link traversal, script reads and page watches use the same `ReadPage`; other contexts reach it through `ReadingFacade`.
+  A watch asks for fresh content and decides what to compare, never how to acquire it. An open session already has a page: it uses the same `Selection` to extract and assess it
   without navigating again.
 - The keys of `select` are the keys of `content`. A part is `true` or an object with its options (`Asked`, `AskedWith`); `false`, `null` and an
   object that sets nothing are refused, so there is one way to write each request. A new option goes inside the part it changes.
@@ -82,6 +92,7 @@ is the one place that chooses implementations and builds every context from sett
   and an error status in the browser is a failure, never content.
 - A site that describes its own addresses (`SiteMetadataResolver`) is asked before the page when metadata is
   wanted. `DescriptionRole` determines whether it can answer, provide a partial fallback, or only enrich a mandatory browser read.
+  When it only enriches, what the page says wins and the description fills what is missing; otherwise the description wins.
 - A port that may have several implementations exposes `name()`, and answers carry it as `kind:name`
   (`site:oembed`, `browser:cdp`, `site_resolver:oembed`, search `provider`, run `runtime`). The name comes
   from the adapter; the domain never spells one.
@@ -122,7 +133,11 @@ is the one place that chooses implementations and builds every context from sett
 - Keys and profiles have no endpoint. They are managed with the `xplory` command, so a leaked key cannot make another one.
 - A session has one call: the whole request is checked, then its steps run, then the page is read, all under one lease of the session, so
   two calls never mix.
-- `WatchedSource::without_secrets` is what leaves a watch, in its answers and in its events.
+- `WatchedRead` is what a watch may ask of a page, checked when it is built and again when a row is restored. `WatchedSourceReader` only says what
+  the source answered; `WatchedSource::observation_in` decides whether that can be compared. A row that cannot be restored is logged and skipped,
+  so one watch never stops the others.
+- `WatchedSource::without_secrets` is what leaves a watch, in its answers and in its events. Each option group hides its own secrets by naming every
+  field, so a new option does not compile until someone decides.
 - A watch compares exactly one thing: one part of `read.select`, or what the program in `run` returns. It never answers the values of headers,
   cookies and typed texts, nor the input of the program.
 - No option of a request is ignored in silence: one that cannot apply is a `422`, and a selection that found nothing is a
@@ -197,7 +212,8 @@ body of a batch or a run.
 ```bash
 just fmt      # format
 just lint     # clippy, warnings denied
-just test     # every test
+just arch     # the layers
+just test     # every test, the layers included
 just check    # all of the above, as CI runs them
 just audit    # known vulnerabilities in the dependencies; needs cargo-audit, and CI runs it on its own
 ```

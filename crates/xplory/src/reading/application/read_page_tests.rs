@@ -14,14 +14,16 @@ use crate::access::infrastructure::MemoryBudgetKeeper;
 use crate::browsing::contract::{BlockedResource, NetworkFilter, PageAction, SessionStep};
 use crate::event_log::MemoryEventLog;
 use crate::kernel::{DomainError, ErrorCode, MemoryClock, UuidV7IdGenerator};
+use crate::reading::contract::*;
 use crate::reading::domain::{
-    DocumentExtent, DocumentFetcher, DocumentRequest, FailureCode, FetchedDocument, MetadataSource,
-    NetworkExchange, OpenPageSnapshot, PageMetadata, PagePicture, PageRenderer, PageTrail,
-    ReadFailure, RenderRequest, RenderedPage, Reuse, SiteMetadataResolver, Sourced,
+    AcquiredPage, DocumentExtent, DocumentFetcher, DocumentKind, DocumentRequest, FailureCode,
+    FetchedDocument, MetadataSource, NetworkExchange, OpenPageSnapshot, PageDocument, PageMetadata,
+    PagePicture, PageRequest, PageSource, PageSources, PageTrail, ReadFailure, ReadStep, Reuse,
+    SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
-    EncodingDocumentDecoder, HtmlDocumentExtractor, MemoryBodyStore, MemoryOpenPageReader,
-    MemoryReadRecordRepository, Sha256RequestFingerprinter,
+    EncodingDocumentDecoder, FetchPageSource, HtmlDocumentExtractor, MemoryBodyStore,
+    MemoryOpenPageReader, MemoryReadRecordRepository, Sha256RequestFingerprinter,
 };
 
 use super::*;
@@ -53,7 +55,7 @@ struct ScriptedRenderer {
     is_truncated: bool,
     exchanges: Vec<NetworkExchange>,
     takes: Duration,
-    requests: Mutex<Vec<RenderRequest>>,
+    requests: Mutex<Vec<PageRequest>>,
 }
 
 #[async_trait]
@@ -93,34 +95,29 @@ impl DocumentFetcher for ScriptedFetcher {
 }
 
 #[async_trait]
-impl PageRenderer for ScriptedRenderer {
-    fn can_render(&self) -> bool {
-        self.is_available
+impl PageSource for ScriptedRenderer {
+    fn takes(&self, step: ReadStep) -> bool {
+        step.drives_a_page() && self.is_available
     }
 
     fn name(&self) -> Option<String> {
         self.is_available.then(|| "scripted".to_owned())
     }
 
-    async fn render(
+    async fn acquire(
         &self,
-        request: &RenderRequest,
-    ) -> std::result::Result<RenderedPage, ReadFailure> {
+        _step: ReadStep,
+        request: &PageRequest,
+    ) -> std::result::Result<AcquiredPage, ReadFailure> {
         self.requests.lock().unwrap().push(request.clone());
         tokio::time::sleep(self.takes).await;
-        if !self.is_available {
-            return Err(ReadFailure::new(
-                FailureCode::RenderUnavailable,
-                "no browser is configured",
-            ));
-        }
         if self.status == 0 {
             return Err(ReadFailure::new(
                 FailureCode::Unreachable,
                 "the page could not be loaded",
             ));
         }
-        Ok(RenderedPage {
+        Ok(AcquiredPage {
             final_address: request.address.clone(),
             status: self.status,
             headers: vec![
@@ -128,11 +125,21 @@ impl PageRenderer for ScriptedRenderer {
                 ("set-cookie".to_owned(), "sid=1".to_owned()),
             ],
             redirects: 1,
-            content: self.page.to_owned(),
+            document: Some(PageDocument {
+                address: request.address.clone(),
+                content: self.page.to_owned(),
+                kind: DocumentKind::Markup,
+            }),
+            is_document_cut: self.is_truncated,
             is_truncated: self.is_truncated,
+            sent: None,
             reuse: Reuse::SameCaller,
-            screenshot: request.picture.map(|_| Bytes::from_static(b"png")),
-            network: request.network.as_ref().map(|_| self.exchanges.clone()),
+            screenshot: request.live.picture.map(|_| Bytes::from_static(b"png")),
+            network: request
+                .live
+                .network
+                .as_ref()
+                .map(|_| self.exchanges.clone()),
             accessibility: None,
             elapsed: Duration::from_millis(900),
         })
@@ -285,11 +292,15 @@ impl Scene {
         );
         let application = ReadingApplication::new(
             ReadPageDeps {
-                fetcher: Arc::<ScriptedFetcher>::clone(&fetcher),
-                decoder: Arc::new(EncodingDocumentDecoder),
+                sources: PageSources::new(vec![
+                    Arc::new(FetchPageSource::new(
+                        Arc::<ScriptedFetcher>::clone(&fetcher),
+                        Arc::new(EncodingDocumentDecoder),
+                    )),
+                    Arc::<ScriptedRenderer>::clone(&renderer),
+                ]),
                 extractor: Arc::new(HtmlDocumentExtractor),
                 picker: Arc::new(HtmlDocumentExtractor),
-                renderer: Arc::<ScriptedRenderer>::clone(&renderer),
                 site_resolvers: self.site_resolvers,
                 records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
                 bodies: Arc::<MemoryBodyStore>::clone(&bodies),
@@ -742,8 +753,8 @@ async fn a_screenshot_comes_from_the_browser_with_the_requested_options() {
         Some("cG5n")
     );
     let requests = fixture.renderer.requests.lock().unwrap();
-    assert_eq!(requests[0].picture, Some(PagePicture::Whole));
-    assert_eq!(requests[0].wait_for.as_deref(), Some("main"));
+    assert_eq!(requests[0].live.picture, Some(PagePicture::Whole));
+    assert_eq!(requests[0].live.wait_for.as_deref(), Some("main"));
     assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
 }
 
@@ -1371,11 +1382,11 @@ async fn the_requests_of_a_page_come_from_the_browser_with_the_bodies_asked_for(
     assert!(read.notes.is_empty());
     let sent = fixture.renderer.requests.lock().unwrap()[0].clone();
     assert_eq!(
-        sent.blocked,
+        sent.live.blocked,
         [BlockedResource::Image, BlockedResource::Font]
     );
     assert_eq!(
-        sent.network,
+        sent.live.network,
         Some(NetworkFilter {
             url_contains: vec!["/api/".to_owned()],
             bodies_of: vec![vec!["/api/".to_owned()]]
@@ -1389,7 +1400,7 @@ async fn the_requests_of_a_page_come_from_the_browser_with_the_bodies_asked_for(
     let summary = reading(&fixture, command(&["network"], None)).await;
     assert!(summary.ok);
     assert_eq!(
-        fixture.renderer.requests.lock().unwrap()[1].network,
+        fixture.renderer.requests.lock().unwrap()[1].live.network,
         Some(NetworkFilter::everything())
     );
 }
@@ -1467,7 +1478,7 @@ async fn overlapping_filters_share_one_navigation_but_only_return_the_bodies_req
     assert_eq!(shown["empty"], json!([]));
     let calls = fixture.renderer.requests.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    let filter = calls[0].network.as_ref().unwrap();
+    let filter = calls[0].live.network.as_ref().unwrap();
     assert!(filter.admits("/asset"));
     assert!(!filter.keeps_body("/asset"));
     assert!(filter.keeps_body("/api/items"));
@@ -2045,6 +2056,9 @@ async fn a_description_never_replaces_the_page_of_a_scripted_route() {
             pair("browser:scripted", "answered")
         ]
     );
+    let metadata = read.content.unwrap().metadata.unwrap();
+    assert_eq!(metadata.title.as_deref(), Some("App"));
+    assert_eq!(metadata.author.as_deref(), Some("The channel"));
     assert!(fixture.fetcher.requests.lock().unwrap().is_empty());
 }
 

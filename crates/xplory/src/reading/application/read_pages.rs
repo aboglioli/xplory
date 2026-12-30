@@ -10,18 +10,16 @@ use tokio::time::Instant;
 
 use crate::access::contract::Caller;
 use crate::kernel::{DomainError, Result, RetryAdvice, unreadable_input};
-
+use crate::reading::contract::{
+    AskedWith, FailureCodeDto, FailureDto, LimitOptions, PageOptions, ReadContentDto, ReadDto,
+    ReadNoteDto, ReadPageRequest, RequestOptions, ScopeOptions, SelectOptions, TraceStepDto, given,
+    given_group, group,
+};
 use crate::reading::domain::ContentAllowance;
 
-use super::asked::{AskedWith, given, given_group, group};
 use super::crawl_site::{CrawlSite, CrawlStart, FollowOptions, FollowedDto};
 use super::encoded_size::encoded_size;
-use super::read_dto::{
-    FailureCodeDto, FailureDto, ReadContentDto, ReadDto, ReadNoteDto, TraceStepDto,
-};
 use super::read_page::ReadPage;
-use super::read_request::{LimitOptions, PageOptions, ReadPageRequest, RequestOptions};
-use super::select_options::{ScopeOptions, SelectOptions};
 
 pub(super) const MAX_READS: usize = 20;
 const READS_AT_ONCE: usize = 4;

@@ -3,7 +3,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use xplory::access::contract::Caller;
-use xplory::search::application::{SearchDto, SearchWebRequest};
+use xplory::search::contract::{SearchDto, SearchWebRequest};
 
 use super::problem::{ApiJson, ProblemBody};
 use super::{ApiResult, ApiState, charged};

@@ -88,7 +88,7 @@ impl<'de, T: Deserialize<'de> + Default + PartialEq> Visitor<'de> for AskedWithV
     }
 }
 
-pub(super) fn given<'de, D, T>(deserializer: D) -> StdResult<Option<T>, D::Error>
+pub(in crate::reading) fn given<'de, D, T>(deserializer: D) -> StdResult<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
