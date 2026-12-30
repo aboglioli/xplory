@@ -9,9 +9,6 @@ use axum::http::HeaderMap;
 use axum::response::Html;
 use axum::routing::get;
 use serde_json::{Value, json};
-use testcontainers::core::{IntoContainerPort, WaitFor};
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, GenericImage};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -25,10 +22,8 @@ use crate::browsing::domain::{
 };
 use crate::kernel::OriginScope;
 
-use super::{CdpBrowserEngine, CdpSettings, PolicyForwardProxy};
+use super::{CdpBrowserEngine, CdpSettings, PolicyForwardProxy, TestChromium};
 
-const IMAGE: &str = "docker.io/chromedp/headless-shell";
-const TAG: &str = "162.0.8222.0";
 const APP: &str = r#"<!doctype html><html><head><title>Shop</title></head><body>
 <h1 id="title">Loading</h1>
 <input id="q" placeholder="Search">
@@ -94,7 +89,7 @@ struct Stage {
     seen: Seen,
     origin_port: u16,
     _proxy: PolicyForwardProxy,
-    _container: ContainerAsync<GenericImage>,
+    _container: TestChromium,
 }
 
 async fn app(headers: HeaderMap) -> Html<String> {
@@ -180,13 +175,8 @@ async fn stage() -> Stage {
     )
     .await
     .unwrap();
-    let container = GenericImage::new(IMAGE, TAG)
-        .with_exposed_port(9222.tcp())
-        .with_wait_for(WaitFor::seconds(2))
-        .start()
-        .await
-        .expect("the Chromium test container starts");
-    let port = container.get_host_port_ipv4(9222).await.unwrap();
+    let container = TestChromium::start().await;
+    let port = container.port;
     let settings = CdpSettings {
         endpoint: format!("http://127.0.0.1:{port}"),
         proxy: Some(format!(

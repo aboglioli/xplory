@@ -5870,7 +5870,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
- "testcontainers",
  "tokio",
  "tracing",
  "tracing-opentelemetry",

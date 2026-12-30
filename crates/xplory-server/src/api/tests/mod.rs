@@ -7,11 +7,9 @@ use axum::response::Html;
 use axum::routing::{get, post};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
-use testcontainers::core::{IntoContainerPort, WaitFor};
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, GenericImage};
 use tokio::net::TcpListener;
 use xplory::access::application::IssueKeyCommand;
+use xplory::browsing::infrastructure::TestChromium;
 use xplory::reading::domain::{DestinationPolicy, PrivateAllowance};
 use xplory::watching::domain::DestinationName;
 use xplory::watching::infrastructure::WebhookSettings;
@@ -135,14 +133,9 @@ impl Server {
         }
     }
 
-    async fn start_with_a_browser() -> (ContainerAsync<GenericImage>, Self) {
-        let chromium = GenericImage::new("docker.io/chromedp/headless-shell", "162.0.8222.0")
-            .with_exposed_port(9222.tcp())
-            .with_wait_for(WaitFor::seconds(2))
-            .start()
-            .await
-            .expect("the Chromium test container starts");
-        let devtools = chromium.get_host_port_ipv4(9222).await.unwrap();
+    async fn start_with_a_browser() -> (TestChromium, Self) {
+        let chromium = TestChromium::start().await;
+        let devtools = chromium.port;
         let proxy_port = std::net::TcpListener::bind("0.0.0.0:0")
             .unwrap()
             .local_addr()
