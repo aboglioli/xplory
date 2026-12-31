@@ -24,6 +24,7 @@ use crate::browsing::domain::{
 };
 use crate::kernel::OriginScope;
 
+use super::conformance::browser_engine_scenarios;
 use super::{CdpBrowserEngine, CdpSettings, PolicyForwardProxy, TestChromium};
 
 const APP: &str = r#"<!doctype html><html><head><title>Shop</title></head><body>
@@ -303,6 +304,13 @@ async fn text_of(page: &dyn BrowserPage, selector: &str) -> Value {
     )
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn the_cdp_browser_engine_conforms() {
+    let stage = stage().await;
+    let home = WebAddress::new(&format!("http://site.test:{}/", stage.origin_port)).unwrap();
+    browser_engine_scenarios(&stage.engine, &home).await;
 }
 
 #[tokio::test]

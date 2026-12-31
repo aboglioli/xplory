@@ -12,6 +12,8 @@ mod upstream_proxy;
 
 #[cfg(all(test, feature = "browser"))]
 mod cdp_browser_engine_tests;
+#[cfg(test)]
+mod conformance;
 
 #[cfg(feature = "browser")]
 pub use cdp_browser_engine::{CdpBrowserEngine, CdpSettings};

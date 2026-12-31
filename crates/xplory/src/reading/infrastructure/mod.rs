@@ -35,6 +35,8 @@ mod tokio_host_resolver;
 mod conformance;
 #[cfg(test)]
 mod html_document_extractor_tests;
+#[cfg(test)]
+mod page_source_tests;
 
 pub use disk_body_store::DiskBodyStore;
 pub use encoding_document_decoder::EncodingDocumentDecoder;
