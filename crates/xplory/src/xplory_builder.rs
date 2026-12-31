@@ -25,7 +25,7 @@ use crate::postgres::PostgresDatabase;
 use crate::reading::application::{AdmitDestination, ReadPageDeps, ReadingApplication};
 use crate::reading::domain::{
     BodyStore, DocumentFetcher, HostResolver, PageSource, PageSources, ReadRecordRepository,
-    ReadStep, SiteMetadataResolver, SiteRules,
+    SiteMetadataResolver, SiteRules,
 };
 use crate::reading::infrastructure::{
     DiskBodyStore, EncodingDocumentDecoder, FeedDocumentDecoder, FetchPageSource,
@@ -267,6 +267,7 @@ impl XploryBuilder {
             .collect();
         read_settings.proxies.clone_from(&proxy_names);
 
+        let own_engine = self.browser_engine;
         let (engine, proxy) = match &settings.browser {
             Some(browser) => {
                 let proxy =
@@ -288,17 +289,18 @@ impl XploryBuilder {
                         (upstream.name().to_owned(), format!("http://{host}:{port}"))
                     })
                     .collect();
-                (
-                    browser_engine(browser, format!("http://{address}"), &named_addresses)?,
-                    Some(proxy),
-                )
+                let engine = match own_engine {
+                    Some(engine) => engine,
+                    None => browser_engine(browser, format!("http://{address}"), &named_addresses)?,
+                };
+                (engine, Some(proxy))
             }
             None => (
-                Arc::new(DisabledBrowserEngine) as Arc<dyn BrowserEngine>,
+                own_engine.unwrap_or_else(|| Arc::new(DisabledBrowserEngine)),
                 None,
             ),
         };
-        let engine = self.browser_engine.unwrap_or(engine);
+        let can_render = engine.is_available();
         let browsing = Arc::new(BrowsingApplication::new(BrowsingApplicationDeps {
             engine,
             profiles,
@@ -323,7 +325,6 @@ impl XploryBuilder {
             read_settings.render_timeout,
         )));
         let sources = PageSources::new(page_sources);
-        let can_render = sources.can_take(ReadStep::Browser);
         let mut resolvers = self.site_metadata_resolvers;
         resolvers.extend(site_resolvers(
             settings.should_ask_sites_for_metadata,

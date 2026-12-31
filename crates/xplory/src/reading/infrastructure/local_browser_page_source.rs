@@ -232,6 +232,7 @@ mod tests {
             robots: RobotsRule::Obey,
             proxy: None,
             document: DocumentNeed::Required,
+            should_keep_what_was_sent: false,
             live: LivePage {
                 network: Some(NetworkFilter::everything()),
                 picture: Some(PagePicture::Visible),
