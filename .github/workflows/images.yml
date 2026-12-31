@@ -8,6 +8,14 @@ on:
       - deploy/Containerfile
       - deploy/chromium/**
       - deploy/quadlets/**
+      - config/xplory.example.toml
+      - rust-toolchain.toml
+      - Cargo.lock
+      - "**/Cargo.toml"
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * 1"
 
 permissions:
   contents: read
