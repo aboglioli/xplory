@@ -8,8 +8,12 @@ The first version. Nothing has been released yet.
 
 - An insufficient answer cannot be reused if a later source in the plan was skipped or failed. It remains available by id.
 - `limits.snapshot_chars` opts into bounded, immutable prefixes of selected text, Markdown and HTML. Use `part`, `offset` and
-  `max_chars` on `GET /v1/reads/{id}` to read another slice for free. Existing HTTP requests need no change. Rust struct literals
+  `max_chars` on `GET /v1/reads/{id}` to read another slice for free. A slice says how long the whole part was, so a kept prefix is never
+  taken for all of it. Existing HTTP requests need no change. Rust struct literals
   for `LimitOptions`, `GetReadQuery` and `ReadNoteDto` gain `snapshot_chars`, `snapshot` and `retained_chars` respectively.
+- An own page source that leaves out what the request asked for, or gives more bytes than the limit, did not answer: the next way is tried.
+  `Xplory::can_render` tells whether pages can be opened in a browser, and an own browser engine works behind the policy proxy in any build.
+- The description served at `/openapi.json` declares every parameter where it is sent, and publishes no default that a request cannot send.
 - `/metrics` reports available browser slots, expired reads, removed bodies, retention errors and idle session cleanup outcomes.
 
 - `POST /v1/reads` reads one page the cheapest way that can answer: the site's own description (oEmbed), the start of

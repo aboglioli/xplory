@@ -370,9 +370,20 @@ async fn a_snapshot_pages_through_only_the_selected_region_without_another_charg
         let (_, end) = server.get(&format!("{url}?part=text&offset=6"), &key).await;
         assert_eq!(end["content"], json!({"text":"京"}));
         assert!(end["notes"][0].get("next_offset").is_none());
+        for note in [&page["notes"][0], &end["notes"][0]] {
+            assert_eq!(note["retained_chars"], 7);
+            assert_eq!(note["total_chars"], first["notes"][0]["total_chars"]);
+        }
         for part in ["markdown", "html"] {
             let (_, all) = server.get(&format!("{url}?part={part}"), &key).await;
             assert_eq!(all["content"][part].as_str().unwrap().chars().count(), 7);
+            let note = &all["notes"][0];
+            assert_eq!(note["option"], format!("select.{part}"));
+            assert_eq!(
+                (&note["retained_chars"], &note["offset"]),
+                (&json!(7), &json!(0))
+            );
+            assert!(note["total_chars"].as_u64().unwrap() > 7, "{all}");
             assert!(!all["content"].to_string().contains("Outside"));
         }
         for invalid in ["part=text&max_chars=0", "offset=1", "part=links"] {

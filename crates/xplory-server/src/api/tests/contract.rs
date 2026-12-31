@@ -271,6 +271,68 @@ fn every_schema_is_used_every_reference_resolves_and_every_request_is_closed() {
     }
 }
 
+#[test]
+fn every_parameter_is_described_where_it_is_sent() {
+    for (method, path, operation) in operations() {
+        let parameters = operation["parameters"].as_array().into_iter().flatten();
+        let mut in_the_path = BTreeSet::new();
+        for parameter in parameters {
+            let name = parameter["name"].as_str().unwrap();
+            let is_in_the_path = parameter["in"] == "path";
+            assert_eq!(
+                parameter["required"], is_in_the_path,
+                "{method} {path} {name}"
+            );
+            assert!(
+                parameter["description"].is_string(),
+                "{method} {path} {name}"
+            );
+            if is_in_the_path {
+                in_the_path.insert(name);
+            }
+        }
+        let named: BTreeSet<&str> = path
+            .split('/')
+            .filter_map(|part| part.strip_prefix('{')?.strip_suffix('}'))
+            .collect();
+        assert_eq!(in_the_path, named, "{method} {path}");
+    }
+}
+
+#[test]
+fn every_default_is_a_value_its_own_schema_takes() {
+    fn defaults<'a>(place: &str, value: &'a Value, found: &mut Vec<(String, &'a Value)>) {
+        match value {
+            Value::Object(fields) => {
+                let is_a_schema = ["type", "$ref", "oneOf", "anyOf", "allOf"]
+                    .iter()
+                    .any(|keyword| fields.contains_key(*keyword));
+                if is_a_schema && fields.contains_key("default") {
+                    found.push((place.to_owned(), value));
+                }
+                for (name, value) in fields {
+                    defaults(&format!("{place}/{name}"), value, found);
+                }
+            }
+            Value::Array(items) => {
+                for (index, value) in items.iter().enumerate() {
+                    defaults(&format!("{place}/{index}"), value, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    defaults("", &DESCRIPTION, &mut found);
+    assert!(!found.is_empty());
+    let refused: Vec<String> = found
+        .into_iter()
+        .filter(|(_, schema)| !violations_as_served(schema, &schema["default"]).is_empty())
+        .map(|(place, schema)| format!("{place}: {}", schema["default"]))
+        .collect();
+    assert_eq!(refused, Vec::<String>::new());
+}
+
 fn examples(document: &str) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = document
         .split("```json\n")

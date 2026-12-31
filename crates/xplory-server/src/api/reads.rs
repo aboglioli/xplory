@@ -20,6 +20,7 @@ use super::problem::{ApiJson, ApiPath, ApiQuery, ProblemBody};
 use super::{ApiResult, ApiState, charged};
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ListReadsParams {
     /// The `next_cursor` of the page before this one.

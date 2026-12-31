@@ -252,6 +252,8 @@ pub struct ReadNoteDto {
     /// The length of the whole part, in characters, when a text was cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_chars: Option<usize>,
+    /// How much of the part was kept with `limits.snapshot_chars`, from its start. When it is less than `total_chars`, what
+    /// follows needs a new read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_chars: Option<usize>,
     /// Where the returned piece starts.
@@ -259,7 +261,8 @@ pub struct ReadNoteDto {
     pub offset: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returned_chars: Option<usize>,
-    /// Repeat the request with this as the `offset` of the same part to read on. Absent when the end was reached.
+    /// The `offset` of the same part to read on from. Absent when the end was reached, of the part or, in a slice of a
+    /// snapshot, of what was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
 }

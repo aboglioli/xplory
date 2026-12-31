@@ -195,6 +195,7 @@ in any row of the table above except `html` and `markdown`. Try it first for pri
   `select.text.max_chars` of 1000. This stores up to 50000 characters of each selected textual part, after scoping, even if private.
   Check `/v1/capabilities` for the maximum. For a `cut` with `next_offset` below `retained_chars`, use
   `GET /v1/reads/{id}?part=text&offset=1000&max_chars=1000` with that offset. Continue with each `next_offset` until absent.
+  If `retained_chars` is less than `total_chars` there, the page had more text than was kept.
   Each GET costs zero and returns only that part. A plain GET returns the original reply. The snapshot expires with the read.
   Beyond the prefix or without opt-in, a new POST with the part's `offset` can cost more and the page may have changed. Never replay
   actions to paginate. A 422 for an unretained part does not reload the page.

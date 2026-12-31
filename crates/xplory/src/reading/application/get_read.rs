@@ -22,12 +22,16 @@ pub struct GetReadQuery {
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct SnapshotQuery {
+    /// The part to read on, from what `limits.snapshot_chars` kept. Without it, the original answer.
     #[cfg_attr(feature = "openapi", param(inline))]
     pub part: Option<SnapshotPart>,
+    /// Where the slice starts, in characters: the `next_offset` of the slice before. 0 without it. Needs `part`.
     pub offset: Option<usize>,
+    /// The most characters to answer; without it, all that was kept. Needs `part`.
     #[cfg_attr(feature = "openapi", param(minimum = 1))]
     pub max_chars: Option<usize>,
 }
