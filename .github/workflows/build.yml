@@ -1,0 +1,153 @@
+name: build
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - .github/workflows/build.yml
+      - .github/build/**
+      - deploy/Containerfile
+      - deploy/chromium/**
+      - deploy/quadlets/**
+      - config/xplory.example.toml
+      - rust-toolchain.toml
+      - Cargo.lock
+      - "**/Cargo.toml"
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: "41 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/build
+      - id: tag
+        if: github.event_name == 'release' || (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted)
+        env:
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: python3 .github/build/version.py "$TAG" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: xplory
+            context: .
+            file: deploy/Containerfile
+          - image: xplory-chromium
+            context: deploy/chromium
+            file: deploy/chromium/Containerfile
+    env:
+      IMAGE: localhost/${{ matrix.image }}:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Generate the Quadlet units without installing them
+        if: matrix.image == 'xplory'
+        run: |
+          units=$(mktemp -d)
+          QUADLET_UNIT_DIRS="$PWD/deploy/quadlets" /usr/lib/systemd/system-generators/podman-system-generator --user "$units"
+          for name in chromium data-volume migrate pod postgres postgres-volume searxng server; do
+            test -s "$units/xplory-$name.service"
+          done
+      - name: Build a local image
+        env:
+          VERSION: ${{ needs.version.outputs.version || github.sha }}
+        run: |
+          podman build -t "$IMAGE" -f "${{ matrix.file }}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" "${{ matrix.context }}"
+      - name: Check the packaged server
+        if: matrix.image == 'xplory'
+        run: podman run --rm --network none "$IMAGE" check
+      - name: Check the packaged browser without publishing a port
+        if: matrix.image == 'xplory-chromium'
+        run: |
+          id=$(podman run --rm -d --network none -e LIVE_VIEW=off "$IMAGE")
+          trap 'podman stop -t 2 "$id"' EXIT
+          for _ in {1..30}; do
+            if podman exec "$id" python3 -c 'import json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:9222/json/version", timeout=1))["Browser"])' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Check for high and critical vulnerabilities with fixes
+        run: |
+          archive="$RUNNER_TEMP/image.tar"
+          podman save --format docker-archive -o "$archive" "$IMAGE"
+          podman run --rm -v "$archive:/image.tar:ro" docker.io/aquasec/trivy:0.77.0 image \
+            --input /image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+      - uses: actions/upload-artifact@v7
+        if: needs.version.outputs.version != ''
+        with:
+          name: ${{ matrix.image }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [version, verify]
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      packages: write
+    concurrency:
+      group: ghcr-${{ needs.version.outputs.version }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: images
+      - name: Sign in to GitHub Container Registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish the verified images without replacing a different revision
+        shell: bash
+        run: |
+          pending=()
+          for name in xplory xplory-chromium; do
+            target="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name:$VERSION"
+            if podman pull --quiet "$target" 2>pull-error; then
+              revision=$(podman image inspect --format '{{ index .Labels "org.opencontainers.image.revision" }}' "$target")
+              if [[ "$revision" != "$GITHUB_SHA" ]]; then
+                echo "Refusing to replace $target from another revision" >&2
+                exit 1
+              fi
+              echo "$target already published for $GITHUB_SHA"
+              continue
+            fi
+            if ! grep -Eiq 'manifest unknown|name unknown' pull-error; then
+              cat pull-error >&2
+              exit 1
+            fi
+            podman load -i "images/$name/image.tar"
+            pending+=("$name")
+          done
+          for name in "${pending[@]}"; do
+            podman push "localhost/$name:$GITHUB_SHA" "docker://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name:$VERSION"
+          done

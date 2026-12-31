@@ -4,7 +4,7 @@ One pod holds the server, a Chromium with a live view, PostgreSQL and SearXNG. T
 so nothing but the API (8787) and the live view (6080) is published, both on the host's loopback.
 
 ```bash
-just images                                   # or pull ghcr.io/aboglioli/xplory and xplory-chromium
+just images                                   # skip if you pulled both pinned images below
 
 mkdir -p ~/.config/xplory/searxng ~/.config/containers/systemd
 install -m 600 deploy/xplory.example.env ~/.config/xplory/xplory.env    # then replace the values
@@ -15,6 +15,14 @@ systemctl --user daemon-reload
 systemctl --user start xplory-pod.service
 
 podman exec xplory-server xplory key create --name me --capability read,search,run,render,programs,saved
+```
+
+For a [published version](../README.md#publishing-images), you can replace `just images` with the following pulls.
+Use the same version in the server, migration and Chromium Quadlets.
+
+```bash
+podman pull ghcr.io/aboglioli/xplory:0.1.0
+podman pull ghcr.io/aboglioli/xplory-chromium:0.1.0
 ```
 
 - `xplory-migrate` applies the migrations before the server starts, each time.

@@ -307,8 +307,27 @@ rootless Podman. `AGENTS.md` holds the rules every change keeps.
 
 `just endurance` reports percentiles and, on Linux, resident and peak memory of the test process (client, fixture and server together).
 It is a regression workload, not a production memory bound. `/metrics` includes retention counts, removal errors, idle session outcomes
-and, when browsing is configured, free page slots. The `images` workflow builds and smoke-tests both local images, checks the Quadlet
-units and scans for fixable high and critical vulnerabilities. Run it manually on a release candidate. It never publishes or deploys.
+and, when browsing is configured, free page slots. The [build workflow](.github/workflows/build.yml) checks the Quadlet units,
+builds and smoke-tests both images and scans for fixable high and critical vulnerabilities. Pull requests, pushes to `main`,
+weekly checks and manual runs only verify the images.
+
+### Publishing images
+
+Push a `v`-prefixed semantic version tag **or** publish a GitHub release with that tag. Both paths publish the verified
+server and Chromium images to GHCR after both pass. Publishing a release for an already pushed tag checks both images again
+but skips versions already published from the same commit. A different commit cannot replace that version through this workflow.
+Draft releases alone do not trigger publication. Pushing their tag does. The workflow never creates a release or deploys.
+
+| Git tag | Image tag for both `ghcr.io/aboglioli/xplory` and `ghcr.io/aboglioli/xplory-chromium` |
+|---|---|
+| `v0.1.0` | `0.1.0` |
+| `v0.2.0-alpha.1` | `0.2.0-alpha.1` |
+| `v0.2.0-beta.2` | `0.2.0-beta.2` |
+| `v0.2.0-rc.1+build.7` | `0.2.0-rc.1_build.7` |
+
+Any SemVer prerelease identifier works. Registry tags cannot contain `+`, so `_` separates build metadata. The result must
+fit in 128 characters. There is no `latest` tag. On first publication, check the visibility of both GitHub packages before
+announcing public pulls.
 
 ## Security
 

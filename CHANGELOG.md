@@ -4,6 +4,10 @@
 
 The first version. Nothing has been released yet.
 
+### Distribution
+
+- The `build` workflow publishes verified server and Chromium images to GHCR on semantic version tags and published GitHub releases, including prereleases.
+
 ### Reading
 
 - An insufficient answer cannot be reused if a later source in the plan was skipped or failed. It remains available by id.
