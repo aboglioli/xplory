@@ -1,7 +1,10 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::TimeDelta;
 use serde_json::{from_value, json};
+use tracing::span::{Attributes, Id as SpanId, Record};
+use tracing::{Event, Level, Metadata, Subscriber};
 use uuid::Uuid;
 
 use crate::access::contract::KeyId;
@@ -181,4 +184,99 @@ async fn the_postgres_repository_keeps_watches() {
             [sound.id()]
         );
     }
+}
+
+struct CountedErrors(Arc<AtomicUsize>);
+
+impl Subscriber for CountedErrors {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() == Level::ERROR && metadata.target().starts_with("xplory")
+    }
+
+    fn new_span(&self, _span: &Attributes<'_>) -> SpanId {
+        SpanId::from_u64(1)
+    }
+
+    fn record(&self, _span: &SpanId, _values: &Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &SpanId, _follows: &SpanId) {}
+
+    fn event(&self, _event: &Event<'_>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn enter(&self, _span: &SpanId) {}
+
+    fn exit(&self, _span: &SpanId) {}
+}
+
+#[tokio::test]
+async fn watches_that_cannot_be_restored_are_passed_over_once() {
+    let database = TestDatabase::start().await;
+    let pool = database.database.pool();
+    let watches = PostgresWatchRepository::new(&database.database);
+    let clock = MemoryClock::at("2026-12-23T10:00:00Z".parse().unwrap());
+    let mut original = watch(1, &clock);
+    see(&mut original, "$ 90", &clock);
+    watches.save(&mut original).await.unwrap();
+    sqlx::query(
+        "INSERT INTO watching.watches SELECT (jsonb_populate_record(watch, jsonb_build_object( \
+             'id', lpad(to_hex(place), 32, '0')::uuid, \
+             'source', CASE WHEN place <= 250 OR place = 254 THEN '{}'::jsonb ELSE watch.source END, \
+             'next_check_at', timestamptz '2026-12-23 09:00Z' + place / 150 * interval '1 minute' \
+         ))).* FROM watching.watches watch, generate_series(1, 260) place",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM watching.checks")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM watching.watches WHERE id = $1")
+        .bind(original.id().as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    let passed_over = Arc::new(AtomicUsize::new(0));
+    let _counting = tracing::subscriber::set_default(CountedErrors(Arc::clone(&passed_over)));
+    let now = clock.now();
+    let places = |found: Vec<Watch>| {
+        found
+            .iter()
+            .map(|watch| watch.id().as_uuid().as_u128())
+            .collect::<Vec<_>>()
+    };
+    let sound = [251, 252, 253, 255, 256, 257, 258, 259, 260];
+    for (limit, expected, bad_rows) in [
+        (0, &sound[..0], 0),
+        (1, &sound[..1], 250),
+        (4, &sound[..4], 251),
+        (50, &sound[..], 251),
+    ] {
+        for is_due in [true, false] {
+            passed_over.store(0, Ordering::SeqCst);
+            let found = if is_due {
+                watches.due(now, limit).await
+            } else {
+                watches.with_a_due_notice(limit).await
+            };
+            assert_eq!(places(found.unwrap()), expected, "{limit}");
+            assert_eq!(passed_over.load(Ordering::SeqCst), bad_rows, "{limit}");
+        }
+    }
+    let change = async |change: &'static str| {
+        sqlx::query(change).execute(pool).await.unwrap();
+    };
+    change("UPDATE watching.watches SET removed_at = now() WHERE id = lpad(to_hex(251), 32, '0')::uuid").await;
+    change("UPDATE watching.watches SET paused_because = 'asked' WHERE id = lpad(to_hex(252), 32, '0')::uuid").await;
+    assert_eq!(places(watches.due(now, 2).await.unwrap()), [253, 255]);
+    assert_eq!(
+        places(watches.with_a_due_notice(2).await.unwrap()),
+        [252, 253]
+    );
+    change("UPDATE watching.watches SET source = '{}'").await;
+    assert!(watches.due(now, 50).await.unwrap().is_empty());
+    pool.close().await;
+    assert!(watches.due(now, 50).await.is_err());
 }

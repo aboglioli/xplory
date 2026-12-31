@@ -67,6 +67,7 @@ The first version. Nothing has been released yet.
 - Web search through SearXNG.
 - Watches that check an address or run a stored program on a schedule and send notices through ntfy or a signed webhook.
   A sign-in or a consent page is a failed check, and no event of a watch holds a header, a cookie, a typed text or the input of a program.
+- Stored watches that cannot be restored are passed over once per round, however many there are.
 
 ### Safety and operation
 
