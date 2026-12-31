@@ -54,6 +54,8 @@ pub(super) async fn browser_engine_scenarios(engine: &dyn BrowserEngine, home: &
     );
 
     assert_eq!(page.invalid_selector(&["h1", "#go"]).await.unwrap(), None);
+    let malformed = ["h1", "h1[", "#go"];
+    assert_eq!(page.invalid_selector(&malformed).await.unwrap(), Some(1));
     let argument = json!({ "names": ["ñandú", null], "total": 2 });
     assert_eq!(
         page.evaluate("(argument) => ({ argument })", &argument)
@@ -90,6 +92,16 @@ pub(super) async fn browser_engine_scenarios(engine: &dyn BrowserEngine, home: &
             .any(|cookie| cookie.name == "member" && cookie.value == "yes")
     );
     page.close().await.unwrap();
+    page.close().await.unwrap();
+    assert!(page.goto(home).await.is_err());
+    assert!(page.address().await.is_err());
+    assert!(page.content().await.is_err());
+    assert!(page.evaluate("() => 1", &Value::Null).await.is_err());
+    assert!(page.perform(&click("#go")).await.is_err());
+    assert!(page.screenshot(false).await.is_err());
+    assert!(page.accessibility().await.is_err());
+    assert!(page.cookies().await.is_err());
+    assert!(page.invalid_selector(&["h1"]).await.is_err());
 
     let quiet = engine.open(&options(home, None)).await.unwrap();
     quiet.goto(home).await.unwrap();

@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use scraper::Selector;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::task::yield_now;
@@ -90,6 +91,21 @@ impl MemoryBrowserPage {
             .push(entry);
     }
 
+    fn require_open(&self) -> BrowseResult<()> {
+        let is_closed = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_closed;
+        if is_closed {
+            return Err(BrowseFailure::new(
+                BrowseFailureKind::Unavailable,
+                "the page is closed",
+            ));
+        }
+        Ok(())
+    }
+
     fn script(&self) -> BrowseResult<MemoryPageScript> {
         let state = self
             .state
@@ -147,11 +163,15 @@ impl BrowserEngine for MemoryBrowserEngine {
 
 #[async_trait]
 impl BrowserPage for MemoryBrowserPage {
-    async fn invalid_selector(&self, _selectors: &[&str]) -> BrowseResult<Option<usize>> {
-        Ok(None)
+    async fn invalid_selector(&self, selectors: &[&str]) -> BrowseResult<Option<usize>> {
+        self.require_open()?;
+        Ok(selectors
+            .iter()
+            .position(|selector| Selector::parse(selector).is_err()))
     }
 
     async fn goto(&self, address: &WebAddress) -> BrowseResult<Landing> {
+        self.require_open()?;
         yield_now().await;
         self.note(format!("goto {address}"));
         let Some(script) = self.script_by_address.get(address.as_str()) else {
@@ -171,6 +191,7 @@ impl BrowserPage for MemoryBrowserPage {
     }
 
     async fn address(&self) -> BrowseResult<Option<WebAddress>> {
+        self.require_open()?;
         Ok(self
             .state
             .lock()
@@ -180,6 +201,7 @@ impl BrowserPage for MemoryBrowserPage {
     }
 
     async fn content(&self) -> BrowseResult<String> {
+        self.require_open()?;
         let script = self.script()?;
         let has_acted = self
             .state
@@ -194,6 +216,7 @@ impl BrowserPage for MemoryBrowserPage {
     }
 
     async fn evaluate(&self, script: &str, argument: &Value) -> BrowseResult<Value> {
+        self.require_open()?;
         yield_now().await;
         self.note(format!(
             "evaluate {}",
@@ -209,6 +232,7 @@ impl BrowserPage for MemoryBrowserPage {
     }
 
     async fn perform(&self, action: &PageAction) -> BrowseResult<()> {
+        self.require_open()?;
         yield_now().await;
         self.note(format!(
             "perform {}",
@@ -230,11 +254,13 @@ impl BrowserPage for MemoryBrowserPage {
     }
 
     async fn screenshot(&self, should_capture_full_page: bool) -> BrowseResult<Bytes> {
+        self.require_open()?;
         self.note(format!("screenshot full_page={should_capture_full_page}"));
         Ok(Bytes::from_static(b"png"))
     }
 
     async fn accessibility(&self) -> BrowseResult<Vec<AccessibleNode>> {
+        self.require_open()?;
         Ok(vec![AccessibleNode {
             role: "document".to_owned(),
             name: None,
@@ -268,6 +294,7 @@ impl BrowserPage for MemoryBrowserPage {
     }
 
     async fn cookies(&self) -> BrowseResult<Vec<BrowserCookie>> {
+        self.require_open()?;
         Ok(self
             .state
             .lock()
