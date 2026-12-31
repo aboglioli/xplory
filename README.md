@@ -228,13 +228,19 @@ rules. `Xplory::start(settings)` uses the implementations that come with it, and
 let xplory = Xplory::builder(XplorySettings::default())
     .page_source(Arc::new(MyArchive))
     .web_searcher(Arc::new(MySearcher))
+    .read_heuristic(Arc::new(MyDynamicSites))
     .start()
     .await?;
 let answer = xplory.reading.read_page(caller, request).await?;
 ```
 
-Your own page source, browser engine or searcher makes its own connections, so the public-address policy does not cover them: check the
-addresses yourself. A page source is held to `fetch.max_bytes` and to what the request asked for: a larger page is refused, and anything else it
+A `ReadHeuristic` gives an opinion about a page: whether to open a browser before reading it, and whether what was read is enough. Yours are asked
+first, in the order they were added, and what they leave open is decided by the site rules and the general rules. A list of sites, a model or data
+you learned all fit, and `FirstOpinionReadHeuristic` combines several into one. `document_extractor` and `document_fetcher` replace the HTML
+extractor and the plain HTTP client.
+
+Your own page source, document fetcher, browser engine or searcher makes its own connections, so the public-address policy does not cover them: check
+the addresses yourself. An own fetcher also decides `robots.txt`, for the browser too. A page source is held to `fetch.max_bytes` and to what the request asked for: a larger page is refused, and anything else it
 gives is dropped. `crates/xplory/tests/embedding.rs` is a complete example.
 
 ## Run it

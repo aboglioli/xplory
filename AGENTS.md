@@ -55,15 +55,24 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
 - What a caller sends belongs to one origin, the home of the read (`OriginScope`): the address asked for, or the start of
   a batch with `follow`. `accept`, `accept-language` and `user-agent` are the only headers that leave it, in every adapter.
 - Caller headers in a browser page are written by request interception (`ScopedHeaders`), never by a page-wide extra-headers setting, which would send them to every third party.
-- A read request has five groups (`request`, `page`, `scope`, `select`, `limits`) and `ReadStep` owns the table of what
-  each way can do (`answers`, `drives_a_page`, `reads_the_body`). `ReadPlan::for_request` combines `ReadNeeds`, `page.render`, site
-  preferences, the address and the sources available to the caller. The same ordered plan determines the budget and the attempts.
-  A new option declares which ways honour it in that table, and `GET /v1/capabilities` publishes it through `DescribeWays`.
+- A read request has five groups (`request`, `page`, `scope`, `select`, `limits`). `Part::profile` is the one table of the parts: the name, the
+  ways that answer it and its traits. `ReadStep` says what each way does (`drives_a_page`, `reads_the_body`).
+  `ReadPlan::for_request` combines `ReadNeeds`, `page.render`, the preference of the heuristic and the sources available to the caller. The same
+  ordered plan determines the budget and the attempts, and `GET /v1/capabilities` publishes the ways through `DescribeWays`.
+- Whether a page needs a browser is the opinion of a `ReadHeuristic`: `preferred_render` before reading, from the address, and `verdict` after
+  it, from what was extracted. `None` is no opinion. `FirstOpinionReadHeuristic` asks several in order and can hold another of itself. The builder
+  asks an application's own first, then `SiteRules`, then `SignalReadHeuristic`, which holds the general rules and their limits. A heuristic
+  never waits: one that learns answers from what it already holds in memory.
+- A heuristic advises and `ReadPlan` decides. No opinion overrides an explicit `page.render`, opens a browser the caller may not use, sends a
+  document that is not a page to one, or doubts what a browser read. A changed verdict reaches a cached answer only when it expires.
 - A way to get a page is a `PageSource`: `FetchPageSource` for the plain request, `LocalBrowserPageSource` for the browser. `ReadPage`
   walks the plan and never knows which one answers; the first source that takes a step gets it, and an application's own come first. A source
   is trusted: it keeps the destination policy and `robots.txt` itself, because `PageSources` cannot check a connection it does not see.
-  `PageSources` refuses an error status, a page larger than the limit and a page without something the request asked for, and drops what the
+  `PageSources` refuses a page larger than the limit and a page without something the request asked for, and drops what the
   request did not ask for, whoever got it. A request without `timeout` leaves the time to the source.
+- An `AcquiredPage` starts with `landed`, which refuses an error status, and its document always has the address that answered. Nobody may reuse
+  it until the source says who can (`reusable_by`).
+- Opening a page fails with a `RenderFailure`, which keeps the kind of the failure up to `reading`. Never read the kind from the text of an error.
 - `PageAllowance` is the one limit on the size of a page: `limits.max_bytes` can lower `fetch.max_bytes`, never raise it, and every source receives
   the result. It holds the file as it was sent, or the document when a source gives only that. The text decoded from a sent file may be up to four
   times `fetch.max_bytes`, because a page in another encoding, a feed or a PDF legitimately grows when it becomes UTF-8 text.
@@ -81,6 +90,10 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   one caller only (`Reuse::SameCaller`), its key. `ReadPlan::reuse_of` refuses a short answer when a later step could improve it,
   even if that step failed or ran out of time or budget. Do not put the budget in the cache key. Raise `ANSWER_FORM` when the stored form or meaning of
   an answer changes, so older answers are read again; they stay available by id.
+- What is stored has its own types, apart from the answers of the API. `stored_answer.rs` names every field, so a field added to an answer does
+  not compile until someone decides how it is stored. A stored watch keeps the request its owner sent beside the number of its form. A form this
+  version does not know is refused, never guessed. A test holds one stored example of each: when it fails, raise the form and keep
+  opening the older one.
 - `limits.snapshot_chars` opts into a bounded prefix of each selected textual representation after extraction. A snapshot lives
   inside the stored answer, not in another cache. `GetRead` checks ownership before slicing it. It never navigates or charges again.
   It keeps the length of the whole part beside the prefix (`RetainedText`), so every slice says when the text went on.
@@ -125,7 +138,7 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
 - An error names the exact option that was sent (`page.wait_for`, `reads[0].url`, `steps[1].url`), never its group. Its `reason` is one of
   `InvalidReason`, and a conflict names the other option in `conflicts_with`. A key written twice in one object is refused (`api/unique_keys.rs`).
 - A trace step says why it did not answer in `reason`: a `Shortfall` or a `FailureCode`. The words are part of the contract; `detail` is not.
-- An empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content. So does an empty
+- For `SignalReadHeuristic`, an empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content. So does an empty
   area named in `scope` (`has_unfilled_scope`). A short text that says it is loading counts as empty; a page without scripts never does.
 - A partial site description is never reused. The site is not asked when that would leave too little to read the required page.
 - `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
@@ -179,6 +192,21 @@ The surface is 24 operations on 14 paths, and a test counts them. Before adding 
 A new path is for a new kind of thing with a life of its own. Work that outlives a request would be the first: a `jobs` resource that takes the
 body of a batch or a run.
 
+### Adding a part of a page
+
+1. Add the key to `SelectOptions` and to `ReadContentDto`, and its variant to `Part` and `PartDto`.
+2. Give it a row in `Part::profile`. The plan, the capabilities, `scope`, snapshots and sessions follow from that row.
+3. Take it from the page in a file of its own, `html_<part>.rs`, and call it from `HtmlDocumentExtractor`; a live part comes from `BrowserPage`.
+4. Say how it is stored in `stored_answer.rs`.
+
+The compiler names every place that is missing, except the row being right: the tests of `requested_parts.rs` check what they can.
+
+### Changing when a browser is opened
+
+`crates/xplory/tests/fixtures/pages` holds pages written by hand, in `needs_a_browser` and `complete`. `page_corpus.rs` reads all of them and
+lists the ones decided wrong in `KNOWN_MISSES`. Add the page that went wrong first, then change the heuristic. The list may only shrink, or the
+pull request says what was traded for what.
+
 ## Naming
 
 - An abstraction ends in its role: `ProgramRepository`, `SiteMetadataResolver`, `DocumentFetcher`.
@@ -209,7 +237,8 @@ body of a batch or a run.
 - Domain: unit tests beside the code, with inline fakes.
 - Application: use cases against `Memory` implementations.
 - Infrastructure: real dependencies in containers on rootless Podman; no mocks of the database.
-- One conformance suite per port, run against every implementation of it.
+- One conformance suite per port, run against every implementation of it. A new `BrowserEngine`, `WebSearcher` or `PageSource` starts by passing
+  the suite of its port (`conformance.rs`, `page_source_tests.rs`).
 - No live site in a test. Pages come from fixtures.
 - Test names read as sentences. No shared test helper files.
 
