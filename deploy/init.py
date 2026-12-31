@@ -1,3 +1,4 @@
+import argparse
 import os
 from pathlib import Path
 import secrets
@@ -22,4 +23,6 @@ def initialize(directory):
 
 
 if __name__ == "__main__":
-    initialize(Path(sys.argv[1]) if len(sys.argv) == 2 else Path.home() / ".config/xplory")
+    parser = argparse.ArgumentParser(description="Generate private credentials for a new xplory installation")
+    parser.add_argument("directory", nargs="?", type=Path, default=Path.home() / ".config/xplory")
+    initialize(parser.parse_args().directory)

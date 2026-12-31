@@ -3,8 +3,14 @@ use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::Path;
+use axum::routing::post;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use tokio::net::TcpListener as AsyncListener;
+use tokio::sync::mpsc::unbounded_channel;
 use xplory::postgres::TestDatabase;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_xplory");
@@ -140,12 +146,24 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
     assert_eq!(text(&listed.stdout).trim(), "shop");
     std::fs::remove_dir_all(&data).unwrap();
 
+    let collector = AsyncListener::bind("127.0.0.1:0").await.unwrap();
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
+    let endpoint = format!("http://{}", collector.local_addr().unwrap());
+    let (sender, mut signals) = unbounded_channel();
+    let routes = Router::new().route(
+        "/v1/{signal}",
+        post(move |Path(signal): Path<String>, body: Bytes| async move {
+            sender.send((signal, body)).unwrap();
+            StatusCode::OK
+        }),
+    );
+    let receiver = tokio::spawn(async move { axum::serve(collector, routes).await.unwrap() });
     let server = xplory(url, &["serve"])
+        .env("XPLORY_SERVER_OTLP_ENDPOINT", endpoint)
         .env("XPLORY_SERVER_LISTEN", format!("127.0.0.1:{port}"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -225,4 +243,16 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
     let logs = text(&stopped.stdout);
     assert!(logs.contains("listening"), "{logs}");
     assert!(logs.contains("stopped"), "{logs}");
+    assert!(!logs.contains(&token));
+    assert!(!text(&stopped.stderr).contains(&token));
+    receiver.abort();
+    let mut received = Vec::new();
+    while let Ok((signal, body)) = signals.try_recv() {
+        assert!(!body.is_empty());
+        assert!(!text(&body).contains(&token));
+        received.push(signal);
+    }
+    received.sort();
+    received.dedup();
+    assert_eq!(received, ["metrics", "traces"]);
 }
