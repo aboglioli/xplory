@@ -20,10 +20,19 @@ See the [installation guide](deploy/README.md) and [remaining validation](RELEAS
 ### Distribution
 
 - `ci` checks pull requests, including the dependency audit and both packaged images. `build` publishes verified images to GHCR only for semantic version tags and published GitHub releases, including prereleases.
+- The release tree check requires the exact reviewed tree, the latest successful pull request CI run for the reviewed head and the `check`, `audit` and `images` jobs. Fixture tests cover squash merges, failed runs, API errors and SHA-256 repositories.
 - Chromium now requires sandbox support. Live view is off by default. To enable it, [configure a VNC secret](deploy/README.md#interactive-chromium) before setting `LIVE_VIEW=on`.
 
 ### Reading
 
+- An own document extractor is held to the selection: unselected outputs are dropped, a requested part it leaves out fails as
+  `unsupported_content`, and no unselected text reaches the answer, cache or snapshot. Stored answers have a new form; older stored
+  answers stay available by id and are not reused by the cache.
+- Only a 2xx final status is a page, for plain requests, custom sources and rendered browser pages alike; `AcquiredPage::landed` refuses
+  every other status before content is decoded or stored.
+- A page with a complete article is no longer sent to a browser only because comments or another area ask for scripting. An empty
+  list or table in the main area beside scripts still needs one; an empty list inside an article, an aside or on a script-free page
+  does not.
 - What decides whether a page needs a browser is a `ReadHeuristic`. An embedding application adds its own with
   `XploryBuilder::read_heuristic`, and several combine with `FirstOpinionReadHeuristic`. Each step of `trace` names
   the one that decided, in `judged_by` and `chosen_by`.

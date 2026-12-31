@@ -73,9 +73,10 @@ Record actual results, skips and failures. A local fixture does not establish re
 - **Integrations:** with explicit authorization, test a real search, an upstream proxy, OTLP collector, ntfy and signed webhook
   delivery. Exercise temporary failure, retry after restart and coalescing. Inspect redacted logs and metrics. The offline test
   checks SearXNG availability, not external search results. Use test accounts and disposable notification destinations only.
-- **Operations:** verify a fresh installation from published images, backup, restore, forward migration from the last candidate,
-  restart, key revocation, rollback from matching backups, retention and deletion. Document all known limitations. No outstanding
-  critical security issue, data-loss regression or unbounded resource growth in tested workloads is acceptable.
+- **Operations:** verify a fresh installation from published images on a clean rootless systemd user account, boot and reboot
+  ordering, authenticated restore on separate storage, upgrade from the last published candidate (none exists before the first
+  stable candidate), restart, key revocation, rollback from matching backups, retention and deletion. Document all known
+  limitations. No outstanding critical security issue, data-loss regression or unbounded resource growth in tested workloads is acceptable.
 
 For `0.1.0`, repeat the release process with the final workspace version, new immutable images and a non-prerelease GitHub release.
 A stable 0.x release is a supported snapshot of the documented behavior, not a promise that the API is frozen through 1.0.

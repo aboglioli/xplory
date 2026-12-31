@@ -60,7 +60,7 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   `ReadPlan::for_request` combines `ReadNeeds`, `page.render`, the preference of the heuristic and the sources available to the caller. The same
   ordered plan determines the budget and the attempts, and `GET /v1/capabilities` publishes the ways through `DescribeWays`.
 - Whether a page needs a browser is the opinion of a `ReadHeuristic`: `preferred_render` before reading, from the address, and `verdict` after
-  it, from what was extracted. `None` is no opinion. An `Opinion` says whose it is, and the trace of the read shows it as `chosen_by` and `judged_by`. `FirstOpinionReadHeuristic` asks several in order and can hold another of itself. The builder
+  it, from what was extracted. `None` is no opinion. An `Opinion` says whose it is in a trusted static identifier, and the trace of the read shows it as `chosen_by` and `judged_by`; a blank or control-bearing identifier is omitted. `FirstOpinionReadHeuristic` asks several in order and can hold another of itself. The builder
   asks an application's own first, then `SiteRules`, then `SignalReadHeuristic`, which holds the general rules and their limits. A heuristic
   never waits: one that learns answers from what it already holds in memory.
 - `PageSignals` describe the document and `SelectionEvidence` what the selection found in it. An extractor that gives no signals does not turn the
@@ -72,8 +72,9 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   is trusted: it keeps the destination policy and `robots.txt` itself, because `PageSources` cannot check a connection it does not see.
   `PageSources` refuses a page larger than the limit and a page without something the request asked for, and drops what the
   request did not ask for, whoever got it. A request without `timeout` leaves the time to the source.
-- An `AcquiredPage` starts with `landed`, which refuses an error status, and its document always has the address that answered. Nobody may reuse
+- An `AcquiredPage` starts with `landed`, which refuses any status outside 2xx, and its document always has the address that answered. `FetchedDocument::is_success` uses the same definition. Nobody may reuse
   it until the source says who can (`reusable_by`).
+- An extractor's output is admitted once by `ExtractionRequest::admit` before verdict, gate, metadata combination, snapshots or storage: only requested document parts survive, a requested part the extractor leaves out fails as `unsupported_content`, and unrequested notes, evidence and trail are dropped. Live parts (`http`, `file`, `screenshot`, `network`, `accessibility`) stay on the source and selection paths. A missing `PageSignals` is inspected; supplied signals are kept.
 - Opening a page fails with a `RenderFailure`, which keeps the kind of the failure up to `reading`. Never read the kind from the text of an error.
 - `PageAllowance` is the one limit on the size of a page: `limits.max_bytes` can lower `fetch.max_bytes`, never raise it, and every source receives
   the result. It holds the file as it was sent, or the document when a source gives only that. The text decoded from a sent file may be up to four
@@ -140,8 +141,8 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
 - An error names the exact option that was sent (`page.wait_for`, `reads[0].url`, `steps[1].url`), never its group. Its `reason` is one of
   `InvalidReason`, and a conflict names the other option in `conflicts_with`. A key written twice in one object is refused (`api/unique_keys.rs`).
 - A trace step says why it did not answer in `reason`: a `Shortfall` or a `FailureCode`. The words are part of the contract; `detail` is not.
-- For `SignalReadHeuristic`, an empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content. So does an empty
-  area named in `scope` (`has_unfilled_region`). A short text that says it is loading counts as empty; a page without scripts never does.
+- For `SignalReadHeuristic`, an empty main area or empty list or table in the main area sends a page with scripts to the browser (`PageSignals::has_empty_main`, `has_empty_list`): a long menu is not content. So does an empty
+  area named in `scope` (`has_unfilled_region`). A short text that says it is loading counts as empty; a page without scripts never does. A complete article is not sent to a browser only because a separate area asks for scripting.
 - A partial site description is never reused. The site is not asked when that would leave too little to read the required page.
 - `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
   watch takes it as a failed check.
