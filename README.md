@@ -254,6 +254,7 @@ Every setting can also come from the environment as `XPLORY_<SECTION>__<NAME>`.
 Sites can have rules of their own (`[[sites]]`: pause, concurrency, whether to render, and proxy), and a read can go through a
 named HTTP proxy (`[[proxies]]`, then `"request": {"proxy": "name"}`). The address rules above still apply: a
 destination is checked before the proxy is asked for it, although the proxy resolves the name itself.
+`render = true` for a site is a preference: when there is no browser, or the key may not use it, the site gets a plain request.
 
 Set `server.otlp_endpoint` to send traces and metrics to an OpenTelemetry collector; `/metrics` serves the same
 counters to Prometheus.

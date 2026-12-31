@@ -11,6 +11,7 @@ The first version. Nothing has been released yet.
   `max_chars` on `GET /v1/reads/{id}` to read another slice for free. A slice says how long the whole part was, so a kept prefix is never
   taken for all of it. Existing HTTP requests need no change. Rust struct literals
   for `LimitOptions`, `GetReadQuery` and `ReadNoteDto` gain `snapshot_chars`, `snapshot` and `retained_chars` respectively.
+- A site rule with `render = true` is a preference: without a browser, the site is read with a plain request.
 - An own page source that leaves out what the request asked for, or gives more bytes than the limit, did not answer: the next way is tried.
   `Xplory::can_render` tells whether pages can be opened in a browser, and an own browser engine works behind the policy proxy in any build.
 - The description served at `/openapi.json` declares every parameter where it is sent, and publishes no default that a request cannot send.
