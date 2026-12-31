@@ -11,6 +11,12 @@ The first version. Nothing has been released yet.
 
 ### Reading
 
+- What decides whether a page needs a browser is a `ReadHeuristic`. An embedding application adds its own with
+  `XploryBuilder::read_heuristic`, and several combine with `FirstOpinionReadHeuristic`. The answers of the HTTP API do not change.
+- `XploryBuilder::document_extractor` and `XploryBuilder::document_fetcher` replace the HTML extractor and the HTTP client.
+- Rust: an own `PageSource` builds its `AcquiredPage` with `AcquiredPage::landed` and its `with_…` methods, `BrowsingFacade::render_page` fails with a
+  `RenderFailure`, and `BrowseFailure` moved to `browsing::contract`.
+- Stored answers and watches carry the number of their form. Rows and bodies stored before still open; one from a newer version is refused.
 - An insufficient answer cannot be reused if a later source in the plan was skipped or failed. It remains available by id.
 - `limits.snapshot_chars` opts into bounded, immutable prefixes of selected text, Markdown and HTML. Use `part`, `offset` and
   `max_chars` on `GET /v1/reads/{id}` to read another slice for free. A slice says how long the whole part was, so a kept prefix is never

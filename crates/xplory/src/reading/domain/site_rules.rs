@@ -1,7 +1,10 @@
 use std::time::Duration;
 
+use xplory_address::WebAddress;
+
 use crate::kernel::{DomainError, Result};
 
+use super::read_heuristic::ReadHeuristic;
 use super::read_plan::RenderPolicy;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +47,14 @@ impl SiteRule {
     }
 }
 
+impl ReadHeuristic for SiteRules {
+    fn preferred_render(&self, address: &WebAddress) -> Option<RenderPolicy> {
+        self.for_host(address.host())
+            .map(|rule| rule.render)
+            .filter(|render| *render != RenderPolicy::Automatic)
+    }
+}
+
 impl SiteRules {
     pub fn new(mut rules: Vec<SiteRule>) -> Self {
         rules.sort_by_key(|rule| std::cmp::Reverse(rule.host.len()));
@@ -71,5 +82,19 @@ mod tests {
         assert_eq!(closest("eu.shop.example.com"), Some("shop.example.com"));
         assert_eq!(closest("notexample.com"), None);
         assert!(SiteRule::new("https://example.com/x").is_err());
+    }
+
+    #[test]
+    fn a_rule_has_an_opinion_only_about_the_sites_it_names_and_only_when_it_says_so() {
+        let mut dynamic = SiteRule::new("app.example").unwrap();
+        dynamic.render = RenderPolicy::Required;
+        let rules = SiteRules::new(vec![dynamic, SiteRule::new("slow.example").unwrap()]);
+        let opinion = |url: &str| rules.preferred_render(&WebAddress::new(url).unwrap());
+        assert_eq!(
+            opinion("https://www.app.example/"),
+            Some(RenderPolicy::Required)
+        );
+        assert_eq!(opinion("https://slow.example/"), None);
+        assert_eq!(opinion("https://other.example/"), None);
     }
 }

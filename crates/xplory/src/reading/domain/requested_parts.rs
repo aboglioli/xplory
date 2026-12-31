@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::{DomainError, Result};
 
+use super::read_plan::ReadStep;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
@@ -23,6 +25,21 @@ pub enum Part {
     Network,
     Accessibility,
     File,
+}
+
+struct PartProfile {
+    name: &'static str,
+    ways: &'static [ReadStep],
+    traits: &'static [PartTrait],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartTrait {
+    Document,
+    OpenPage,
+    Content,
+    Scoped,
+    Snapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -46,27 +63,67 @@ impl Part {
         Self::File,
     ];
 
+    fn profile(self) -> PartProfile {
+        use PartTrait::{Content, Document, OpenPage, Scoped, Snapshot};
+
+        const LIVE: &[ReadStep] = &[ReadStep::Browser];
+        const PAGE: &[ReadStep] = &[ReadStep::Fetch, ReadStep::Browser];
+        const HEAD: &[ReadStep] = &[ReadStep::Partial, ReadStep::Fetch, ReadStep::Browser];
+        const SENT: &[ReadStep] = &[ReadStep::Fetch];
+
+        let (name, ways, traits): (_, _, &'static [PartTrait]) = match self {
+            Self::Metadata => ("metadata", &ReadStep::ALL as _, &[Document, OpenPage]),
+            Self::Text => (
+                "text",
+                PAGE,
+                &[Document, OpenPage, Content, Scoped, Snapshot],
+            ),
+            Self::Markdown => (
+                "markdown",
+                PAGE,
+                &[Document, OpenPage, Content, Scoped, Snapshot],
+            ),
+            Self::Html => ("html", PAGE, &[Document, OpenPage, Scoped, Snapshot]),
+            Self::Links => ("links", PAGE, &[Document, OpenPage, Content, Scoped]),
+            Self::Data => ("data", PAGE, &[Document, OpenPage]),
+            Self::Assets => ("assets", PAGE, &[Document, OpenPage, Scoped]),
+            Self::Http => ("http", HEAD, &[]),
+            Self::Matches => ("matches", PAGE, &[Document, OpenPage, Content, Scoped]),
+            Self::Fields => ("fields", PAGE, &[Document, OpenPage, Content]),
+            Self::Screenshot => ("screenshot", LIVE, &[Document, OpenPage]),
+            Self::Network => ("network", LIVE, &[Document]),
+            Self::Accessibility => ("accessibility", LIVE, &[Document]),
+            Self::File => ("file", SENT, &[]),
+        };
+        PartProfile { name, ways, traits }
+    }
+
     pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Metadata => "metadata",
-            Self::Text => "text",
-            Self::Markdown => "markdown",
-            Self::Html => "html",
-            Self::Links => "links",
-            Self::Data => "data",
-            Self::Assets => "assets",
-            Self::Http => "http",
-            Self::Matches => "matches",
-            Self::Fields => "fields",
-            Self::Screenshot => "screenshot",
-            Self::Network => "network",
-            Self::Accessibility => "accessibility",
-            Self::File => "file",
-        }
+        self.profile().name
+    }
+
+    pub fn is_answered_by(&self, step: ReadStep) -> bool {
+        self.profile().ways.contains(&step)
     }
 
     pub fn needs_browser(&self) -> bool {
-        matches!(self, Self::Screenshot | Self::Network | Self::Accessibility)
+        self.profile().ways.iter().all(ReadStep::drives_a_page)
+    }
+
+    pub fn is_content(&self) -> bool {
+        self.has(PartTrait::Content)
+    }
+
+    pub fn is_scoped(&self) -> bool {
+        self.has(PartTrait::Scoped)
+    }
+
+    pub fn is_answered_by_an_open_page(&self) -> bool {
+        self.has(PartTrait::OpenPage)
+    }
+
+    fn has(self, wanted: PartTrait) -> bool {
+        self.profile().traits.contains(&wanted)
     }
 }
 
@@ -104,7 +161,7 @@ impl RequestedParts {
     }
 
     pub fn snapshot_limit(&self, chars: usize, maximum: usize) -> Result<NonZeroUsize> {
-        if !self.contains_any(&[Part::Text, Part::Markdown, Part::Html]) {
+        if !self.iter().any(|part| part.has(PartTrait::Snapshot)) {
             return Err(DomainError::validation(
                 "limits.snapshot_chars",
                 "requires text, markdown or html",
@@ -128,18 +185,12 @@ impl RequestedParts {
         self.0.iter().copied()
     }
 
-    pub fn contains_any(&self, parts: &[Part]) -> bool {
-        parts.iter().any(|part| self.contains(*part))
-    }
-
     pub fn needs_browser(&self) -> bool {
         self.0.iter().any(Part::needs_browser)
     }
 
     pub fn is_answered_without_reading_the_page(&self) -> bool {
-        self.0
-            .iter()
-            .all(|part| matches!(part, Part::File | Part::Http))
+        !self.iter().any(|part| part.has(PartTrait::Document))
     }
 }
 
@@ -153,6 +204,22 @@ mod tests {
             assert_eq!(part.as_str().parse::<Part>().unwrap(), part);
         }
         assert!("everything".parse::<Part>().is_err());
+    }
+
+    #[test]
+    fn a_part_that_a_scope_cuts_or_that_holds_content_is_taken_from_the_document() {
+        for part in Part::ALL {
+            let is_from_the_document =
+                !RequestedParts::only(part).is_answered_without_reading_the_page();
+            assert!(!part.is_scoped() || is_from_the_document, "{part:?}");
+            assert!(!part.is_content() || is_from_the_document, "{part:?}");
+            assert!(
+                ReadStep::ALL
+                    .into_iter()
+                    .any(|step| part.is_answered_by(step)),
+                "{part:?}"
+            );
+        }
     }
 
     #[test]

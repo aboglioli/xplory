@@ -205,23 +205,18 @@ fn page_scope(
         include: scope.include,
         exclude: scope.exclude,
     };
-    let scoped = [
-        Part::Text,
-        Part::Markdown,
-        Part::Html,
-        Part::Links,
-        Part::Assets,
-        Part::Matches,
-    ];
     if scope.is_whole_page()
-        || parts.contains_any(&scoped)
+        || parts.iter().any(|part| part.is_scoped())
         || fields.is_some_and(FieldRules::reads_elements)
     {
         return Ok(scope);
     }
+    let scoped = names(Part::ALL.into_iter().filter(Part::is_scoped)).join(", ");
     Err(DomainError::validation(
         "scope",
-        "applies to text, markdown, html, links, assets, matches and the fields taken with a CSS selector, and select asks for none of them",
+        format!(
+            "applies to {scoped} and the fields taken with a CSS selector, and select asks for none of them"
+        ),
     ))
 }
 

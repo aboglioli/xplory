@@ -14,8 +14,10 @@ use xplory::kernel::{DomainError, Result};
 use xplory::reading::application::{GetAttachmentQuery, GetReadQuery, SnapshotQuery};
 use xplory::reading::contract::{FailureCodeDto, ReadDto, ReadPageRequest, ReadingFacade};
 use xplory::reading::domain::{
-    AcquiredPage, BodyDigest, BodyStore, DocumentKind, NetworkExchange, PageDocument, PageRequest,
-    PageSource, ReadFailure, ReadStep, Reuse, StaleBodies,
+    AcquiredPage, BodyDigest, BodyStore, DocumentExtractor, DocumentFetcher, DocumentKind,
+    DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode, FetchedDocument,
+    NetworkExchange, PageDocument, PageRequest, PageSource, ReadFailure, ReadHeuristic, ReadStep,
+    ReadVerdict, Reading, RenderPolicy, Reuse, RobotsRule, StaleBodies,
 };
 use xplory::reading::infrastructure::{MemoryBodyStore, MemoryReadRecordRepository};
 use xplory::search::contract::{SearchFacade, SearchWebRequest};
@@ -50,25 +52,9 @@ impl PageSource for ArchivePageSource {
             .lock()
             .unwrap()
             .push(request.address.as_str().to_owned());
-        Ok(AcquiredPage {
-            final_address: request.address.clone(),
-            status: 200,
-            headers: Vec::new(),
-            redirects: 0,
-            elapsed: Duration::ZERO,
-            reuse: Reuse::Anyone,
-            document: Some(PageDocument {
-                address: request.address.clone(),
-                content: PAGE.to_owned(),
-                kind: DocumentKind::Markup,
-            }),
-            is_document_cut: false,
-            is_truncated: false,
-            sent: None,
-            screenshot: None,
-            network: None,
-            accessibility: None,
-        })
+        Ok(AcquiredPage::landed(request.address.clone(), 200)?
+            .reusable_by(Reuse::Anyone)
+            .with_document(DocumentKind::Markup, PAGE))
     }
 }
 
@@ -183,33 +169,22 @@ fn settings() -> XplorySettings {
 }
 
 fn own_page(content: &str) -> AcquiredPage {
-    let address = WebAddress::new("https://shop.example/p/1").unwrap();
-    AcquiredPage {
-        final_address: address.clone(),
-        status: 200,
-        headers: vec![("content-type".to_owned(), "text/html".to_owned())],
-        redirects: 0,
-        elapsed: Duration::ZERO,
-        reuse: Reuse::Anyone,
-        document: Some(PageDocument {
-            address,
-            content: content.to_owned(),
-            kind: DocumentKind::Markup,
-        }),
-        is_document_cut: false,
-        is_truncated: false,
-        sent: None,
-        screenshot: None,
-        network: None,
-        accessibility: None,
-    }
+    AcquiredPage::landed(WebAddress::new("https://shop.example/p/1").unwrap(), 200)
+        .unwrap()
+        .answering(
+            vec![("content-type".to_owned(), "text/html".to_owned())],
+            0,
+            Duration::ZERO,
+        )
+        .reusable_by(Reuse::Anyone)
+        .with_document(DocumentKind::Markup, content)
 }
 
 fn a_page_with_everything() -> AcquiredPage {
-    AcquiredPage {
-        sent: Some(Bytes::from_static(b"the file")),
-        screenshot: Some(Bytes::from_static(b"the picture")),
-        network: Some(vec![NetworkExchange {
+    own_page(PAGE)
+        .with_what_was_sent(Bytes::from_static(b"the file"))
+        .with_screenshot(Bytes::from_static(b"the picture"))
+        .with_network(vec![NetworkExchange {
             address: "https://shop.example/api".to_owned(),
             method: "GET".to_owned(),
             status: Some(200),
@@ -217,10 +192,8 @@ fn a_page_with_everything() -> AcquiredPage {
             content_type: None,
             body: None,
             is_truncated: false,
-        }]),
-        accessibility: Some(Vec::new()),
-        ..own_page(PAGE)
-    }
+        }])
+        .with_accessibility(Vec::new())
 }
 
 async fn reading_through(source: &Arc<OwnPageSource>, max_bytes: u64) -> Xplory {
@@ -314,6 +287,158 @@ async fn an_application_brings_its_own_browser() {
     assert!(xplory.browser_traffic().is_some());
 }
 
+struct StaticListReadHeuristic {
+    dynamic: &'static [&'static str],
+    complete: &'static [&'static str],
+}
+
+impl ReadHeuristic for StaticListReadHeuristic {
+    fn preferred_render(&self, address: &WebAddress) -> Option<RenderPolicy> {
+        self.dynamic
+            .contains(&address.host())
+            .then_some(RenderPolicy::Required)
+    }
+
+    fn verdict(&self, reading: &Reading<'_>) -> Option<ReadVerdict> {
+        self.complete
+            .contains(&reading.address.host())
+            .then_some(ReadVerdict::Enough)
+    }
+}
+
+#[tokio::test]
+async fn an_application_adds_its_own_heuristic_before_the_ones_that_come_with_it() {
+    const SHELL: &str = "<title>Shop</title><div id=root></div><script src=a.js></script>";
+    let source = OwnPageSource::giving(own_page(SHELL));
+    let xplory = Xplory::builder(settings())
+        .page_source(Arc::clone(&source) as _)
+        .read_heuristic(Arc::new(StaticListReadHeuristic {
+            dynamic: &["app.example"],
+            complete: &["shop.example"],
+        }))
+        .start()
+        .await
+        .unwrap();
+    let ways = async |request: Value| {
+        let read = read(&xplory, request).await;
+        let steps = read.trace.into_iter().map(|step| step.step);
+        steps
+            .map(|step| step.split(':').next().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let text = json!({ "text": true });
+    assert_eq!(
+        ways(json!({ "url": "https://app.example/", "select": text })).await,
+        ["browser"]
+    );
+    assert_eq!(
+        ways(json!({ "url": "https://shop.example/", "select": text })).await,
+        ["fetch"]
+    );
+    let never =
+        json!({ "url": "https://app.example/", "select": text, "page": { "render": false } });
+    assert_eq!(
+        ways(never).await,
+        ["fetch"],
+        "the request has the last word"
+    );
+}
+
+#[tokio::test]
+async fn the_ones_that_come_with_it_still_decide_what_an_own_heuristic_leaves_open() {
+    const SHELL: &str = "<title>Shop</title><div id=root></div><script src=a.js></script>";
+    let source = OwnPageSource::giving(own_page(SHELL));
+    let xplory = Xplory::builder(settings())
+        .page_source(Arc::clone(&source) as _)
+        .read_heuristic(Arc::new(StaticListReadHeuristic {
+            dynamic: &[],
+            complete: &[],
+        }))
+        .start()
+        .await
+        .unwrap();
+    let request = json!({ "url": "https://shop.example/", "select": { "text": true } });
+    assert_eq!(read(&xplory, request).await.trace.len(), 2);
+}
+
+struct ShoutingExtractor;
+
+#[async_trait]
+impl DocumentExtractor for ShoutingExtractor {
+    fn check(&self, _request: &ExtractionRequest) -> Result<()> {
+        Ok(())
+    }
+
+    async fn extract(
+        &self,
+        document: &PageDocument,
+        _request: &ExtractionRequest,
+    ) -> std::result::Result<ExtractedParts, ReadFailure> {
+        Ok(ExtractedParts {
+            text: Some(document.content.to_uppercase()),
+            ..ExtractedParts::default()
+        })
+    }
+}
+
+struct ShelfFetcher;
+
+#[async_trait]
+impl DocumentFetcher for ShelfFetcher {
+    async fn fetch(
+        &self,
+        request: &DocumentRequest,
+    ) -> std::result::Result<FetchedDocument, ReadFailure> {
+        self.admit(&request.address, request.robots).await?;
+        Ok(FetchedDocument {
+            final_address: request.address.clone(),
+            status: 200,
+            headers: vec![("content-type".to_owned(), "text/html".to_owned())],
+            body: Bytes::from_static(b"from the shelf"),
+            redirects: 0,
+            elapsed: Duration::ZERO,
+            is_truncated: false,
+            reuse: Reuse::Nobody,
+        })
+    }
+
+    async fn admit(
+        &self,
+        address: &WebAddress,
+        _robots: RobotsRule,
+    ) -> std::result::Result<(), ReadFailure> {
+        match address.host() {
+            "shelf.example" => Ok(()),
+            _ => Err(ReadFailure::new(
+                FailureCode::BlockedAddress,
+                "not on the shelf",
+            )),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_application_brings_its_own_fetcher_and_extractor() {
+    let xplory = Xplory::builder(settings())
+        .document_fetcher(Arc::new(ShelfFetcher))
+        .document_extractor(Arc::new(ShoutingExtractor))
+        .start()
+        .await
+        .unwrap();
+    let request = |url: &str| json!({ "url": url, "select": { "text": true } });
+    let found = read(&xplory, request("https://shelf.example/a")).await;
+    assert_eq!(found.via.as_deref(), Some("fetch"));
+    assert_eq!(
+        found.content.unwrap().text.as_deref(),
+        Some("FROM THE SHELF")
+    );
+    let refused = read(&xplory, request("https://other.example/a")).await;
+    assert_eq!(
+        refused.failure.map(|failure| failure.code),
+        Some(FailureCodeDto::BlockedAddress)
+    );
+}
+
 #[test]
 fn a_watch_the_api_would_refuse_cannot_be_built_by_an_application() {
     for (request, refused) in [
@@ -354,26 +479,17 @@ async fn an_own_source_never_gives_more_than_the_operator_allows() {
         (own_page("page66"), None, false),
         (own_page("añ€"), None, false),
         (
-            AcquiredPage {
-                sent: Some(Bytes::from_static(b"tiny")),
-                ..own_page(PAGE)
-            },
+            own_page(PAGE).with_what_was_sent(Bytes::from_static(b"tiny")),
             None,
             false,
         ),
         (
-            AcquiredPage {
-                sent: Some(Bytes::from_static(b"six six")),
-                ..own_page("page")
-            },
+            own_page("page").with_what_was_sent(Bytes::from_static(b"six six")),
             None,
             false,
         ),
         (
-            AcquiredPage {
-                sent: Some(Bytes::from_static(b"a\xf1o")),
-                ..own_page("año")
-            },
+            own_page("año").with_what_was_sent(Bytes::from_static(b"a\xf1o")),
             Some(3),
             true,
         ),

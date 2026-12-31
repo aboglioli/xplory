@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use async_trait::async_trait;
 use xplory_address::WebAddress;
 
-use super::browser_engine::BrowseResult;
+use crate::browsing::contract::BrowseResult;
 
 #[async_trait]
 pub trait DestinationGuard: Send + Sync {

@@ -1,9 +1,11 @@
+use std::result::Result as StdResult;
+
 use async_trait::async_trait;
 
 use crate::access::contract::Caller;
 use crate::browsing::contract::{
-    BrowsingFacade, OpenedSessionDto, RenderPageCommand, RenderedPageDto, RunSessionCommand,
-    SessionRunDto, SessionStepCommand, SessionStepDto, Viewport,
+    BrowsingFacade, OpenedSessionDto, RenderFailure, RenderPageCommand, RenderedPageDto,
+    RunSessionCommand, SessionRunDto, SessionStepCommand, SessionStepDto, Viewport,
 };
 use crate::kernel::Result;
 
@@ -19,7 +21,10 @@ impl BrowsingFacade for BrowsingApplication {
         self.render_page.engine()
     }
 
-    async fn render_page(&self, command: RenderPageCommand) -> Result<RenderedPageDto> {
+    async fn render_page(
+        &self,
+        command: RenderPageCommand,
+    ) -> StdResult<RenderedPageDto, RenderFailure> {
         self.render_page.execute(command).await
     }
 

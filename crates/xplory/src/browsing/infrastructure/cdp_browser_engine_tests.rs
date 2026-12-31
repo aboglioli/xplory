@@ -15,13 +15,16 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{BlockedResource, NetworkFilter, PageAction, Viewport};
+use crate::browsing::contract::{
+    BlockedResource, BrowseFailure, BrowseFailureKind, BrowseResult, NetworkFilter, PageAction,
+    Viewport,
+};
 use crate::browsing::domain::{
-    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    DestinationGuard, PageOptions, ScopedHeaders,
+    BrowserCookie, BrowserEngine, BrowserPage, DestinationGuard, PageOptions, ScopedHeaders,
 };
 use crate::kernel::OriginScope;
 
+use super::conformance::browser_engine_scenarios;
 use super::{CdpBrowserEngine, CdpSettings, PolicyForwardProxy, TestChromium};
 
 const APP: &str = r#"<!doctype html><html><head><title>Shop</title></head><body>
@@ -301,6 +304,13 @@ async fn text_of(page: &dyn BrowserPage, selector: &str) -> Value {
     )
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn the_cdp_browser_engine_conforms() {
+    let stage = stage().await;
+    let home = WebAddress::new(&format!("http://site.test:{}/", stage.origin_port)).unwrap();
+    browser_engine_scenarios(&stage.engine, &home).await;
 }
 
 #[tokio::test]

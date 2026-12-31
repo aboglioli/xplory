@@ -8,10 +8,11 @@ use tokio::sync::watch;
 use tokio::task::yield_now;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{AccessibleNode, NetworkFilter, PageAction};
+use crate::browsing::contract::{
+    AccessibleNode, BrowseFailure, BrowseFailureKind, BrowseResult, NetworkFilter, PageAction,
+};
 use crate::browsing::domain::{
-    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    Landing, PageExchange, PageOptions,
+    BrowserCookie, BrowserEngine, BrowserPage, Landing, PageExchange, PageOptions,
 };
 
 #[derive(Debug, Clone, Default)]

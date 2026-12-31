@@ -1,3 +1,4 @@
+use std::result::Result as StdResult;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,13 +8,13 @@ use tokio::time::{Instant, timeout_at};
 use xplory_address::WebAddress;
 
 use crate::browsing::contract::{
-    PageAction, PageExchangeDto, RenderPageCommand, RenderedPageDto, selector_parts,
+    BrowseFailure, BrowseFailureKind, BrowseResult, PageAction, PageExchangeDto, RenderFailure,
+    RenderPageCommand, RenderedPageDto, selector_parts,
 };
 use crate::browsing::domain::{
-    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, DestinationGuard, PageExchange,
-    PageOptions, ProfileName, ScopedHeaders,
+    BrowserCookie, DestinationGuard, PageExchange, PageOptions, ProfileName, ScopedHeaders,
 };
-use crate::kernel::{DomainError, OriginScope, Result};
+use crate::kernel::{DomainError, OriginScope};
 
 use super::browsing_settings::BrowsingSettings;
 use super::kept_text::KeptText;
@@ -50,7 +51,10 @@ impl RenderPage {
         self.pool.engine_name()
     }
 
-    pub async fn execute(&self, command: RenderPageCommand) -> Result<RenderedPageDto> {
+    pub async fn execute(
+        &self,
+        command: RenderPageCommand,
+    ) -> StdResult<RenderedPageDto, RenderFailure> {
         let address = WebAddress::new(&command.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?;
         let scope = OriginScope::new(
@@ -77,8 +81,7 @@ impl RenderPage {
                 .admit_navigation(&address, command.should_obey_robots),
         )
         .await
-        .unwrap_or_else(|_| Err(took_too_long()))
-        .map_err(browse_error)?;
+        .unwrap_or_else(|_| Err(took_too_long()))?;
         let cookies = command
             .cookies
             .iter()
@@ -110,8 +113,7 @@ impl RenderPage {
                 profile,
                 deadline.saturating_duration_since(Instant::now()),
             )
-            .await
-            .map_err(browse_error)?;
+            .await?;
         let outcome = timeout_at(deadline, async {
             let waiting = command
                 .wait_for
@@ -127,15 +129,13 @@ impl RenderPage {
                         .map(|selector| (format!("page.actions[{index}].selector"), selector))
                 });
             preflight(&open, waiting.into_iter().chain(actions)).await?;
-            self.drive(&open, &address, &command)
-                .await
-                .map_err(browse_error)
+            Ok::<_, RenderFailure>(self.drive(&open, &address, &command).await?)
         })
         .await
-        .unwrap_or_else(|_| Err(browse_error(took_too_long())));
+        .unwrap_or_else(|_| Err(took_too_long().into()));
         let closed = open.close().await;
         let mut rendered = outcome?;
-        closed.map_err(browse_error)?;
+        closed?;
         rendered.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok(rendered)
     }
@@ -194,7 +194,7 @@ impl RenderPage {
 pub(super) async fn preflight<'a>(
     open: &OpenPage,
     selectors: impl Iterator<Item = (String, &'a str)>,
-) -> Result<()> {
+) -> StdResult<(), RenderFailure> {
     let mut fields = Vec::new();
     let mut parts = Vec::new();
     for (field, selector) in selectors {
@@ -206,12 +206,11 @@ pub(super) async fn preflight<'a>(
     if parts.is_empty() {
         return Ok(());
     }
-    let page = open.page().map_err(browse_error)?;
-    if let Some(index) = page.invalid_selector(&parts).await.map_err(browse_error)? {
-        return Err(DomainError::validation(
-            &fields[index],
-            "is not a valid CSS selector",
-        ));
+    let page = open.page()?;
+    if let Some(index) = page.invalid_selector(&parts).await? {
+        return Err(RenderFailure::InvalidSelector {
+            option: fields.swap_remove(index),
+        });
     }
     Ok(())
 }
@@ -225,20 +224,5 @@ fn shown(exchange: PageExchange) -> PageExchangeDto {
         content_type: exchange.content_type,
         body: exchange.body,
         is_truncated: exchange.is_truncated,
-    }
-}
-
-pub(crate) fn browse_error(failure: BrowseFailure) -> DomainError {
-    let message = failure.to_string();
-    match failure.kind() {
-        BrowseFailureKind::Unavailable => DomainError::unavailable(message),
-        BrowseFailureKind::BlockedAddress | BrowseFailureKind::RobotsDisallowed => {
-            DomainError::forbidden(message)
-        }
-        BrowseFailureKind::ProfileBusy => DomainError::conflict(message),
-        BrowseFailureKind::Timeout => DomainError::unavailable(message),
-        BrowseFailureKind::Navigation
-        | BrowseFailureKind::ElementNotFound
-        | BrowseFailureKind::Script => DomainError::validation("page", message),
     }
 }

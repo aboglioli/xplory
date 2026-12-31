@@ -24,8 +24,9 @@ use crate::kernel::{Clock, DomainError, IdGenerator, Result, SystemClock, UuidV7
 use crate::postgres::PostgresDatabase;
 use crate::reading::application::{AdmitDestination, ReadPageDeps, ReadingApplication};
 use crate::reading::domain::{
-    BodyStore, DocumentFetcher, HostResolver, PageAllowance, PageSource, PageSources,
-    ReadRecordRepository, SiteMetadataResolver, SiteRules,
+    BodyStore, DocumentExtractor, DocumentFetcher, FirstOpinionReadHeuristic, HostResolver,
+    PageAllowance, PageSource, PageSources, ReadHeuristic, ReadRecordRepository,
+    SignalReadHeuristic, SiteMetadataResolver, SiteRules,
 };
 use crate::reading::infrastructure::{
     DiskBodyStore, EncodingDocumentDecoder, FeedDocumentDecoder, FetchPageSource,
@@ -56,6 +57,9 @@ pub struct XploryBuilder {
     settings: XplorySettings,
     page_sources: Vec<Arc<dyn PageSource>>,
     site_metadata_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
+    read_heuristics: Vec<Arc<dyn ReadHeuristic>>,
+    document_extractor: Option<Arc<dyn DocumentExtractor>>,
+    document_fetcher: Option<Arc<dyn DocumentFetcher>>,
     change_notifiers: Vec<Arc<dyn ChangeNotifier>>,
     clock: Option<Arc<dyn Clock>>,
     ids: Option<Arc<dyn IdGenerator>>,
@@ -87,6 +91,9 @@ impl XploryBuilder {
             settings,
             page_sources: Vec::new(),
             site_metadata_resolvers: Vec::new(),
+            read_heuristics: Vec::new(),
+            document_extractor: None,
+            document_fetcher: None,
             change_notifiers: Vec::new(),
             clock: None,
             ids: None,
@@ -112,6 +119,24 @@ impl XploryBuilder {
     #[must_use]
     pub fn site_metadata_resolver(mut self, resolver: Arc<dyn SiteMetadataResolver>) -> Self {
         self.site_metadata_resolvers.push(resolver);
+        self
+    }
+
+    #[must_use]
+    pub fn read_heuristic(mut self, heuristic: Arc<dyn ReadHeuristic>) -> Self {
+        self.read_heuristics.push(heuristic);
+        self
+    }
+
+    #[must_use]
+    pub fn document_extractor(mut self, extractor: Arc<dyn DocumentExtractor>) -> Self {
+        self.document_extractor = Some(extractor);
+        self
+    }
+
+    #[must_use]
+    pub fn document_fetcher(mut self, fetcher: Arc<dyn DocumentFetcher>) -> Self {
+        self.document_fetcher = Some(fetcher);
         self
     }
 
@@ -237,11 +262,14 @@ impl XploryBuilder {
         let admission = Arc::new(AdmitDestination::new(
             Arc::clone(&policy),
             Arc::clone(&resolver),
-            Arc::new(ReqwestDocumentFetcher::new(
-                Arc::clone(&policy),
-                Arc::clone(&resolver),
-                fetch.clone(),
-            )?),
+            match &self.document_fetcher {
+                Some(fetcher) => Arc::clone(fetcher),
+                None => Arc::new(ReqwestDocumentFetcher::new(
+                    Arc::clone(&policy),
+                    Arc::clone(&resolver),
+                    fetch.clone(),
+                )?),
+            },
             max_dns_answers,
         ));
         let guard = Arc::new(LocalDestinationGuard::new(admission));
@@ -256,8 +284,10 @@ impl XploryBuilder {
                 .insert(upstream.name().to_owned(), proxy.local_address());
             named_proxies.push(proxy);
         }
-        let fetcher: Arc<dyn DocumentFetcher> =
-            Arc::new(ReqwestDocumentFetcher::new(policy, resolver, fetch)?);
+        let fetcher = match self.document_fetcher {
+            Some(fetcher) => fetcher,
+            None => Arc::new(ReqwestDocumentFetcher::new(policy, resolver, fetch)?),
+        };
         let mut read_settings = settings.read;
         read_settings.sites = sites;
         let proxy_names: Vec<String> = settings
@@ -325,6 +355,9 @@ impl XploryBuilder {
             read_settings.render_timeout,
         )));
         let sources = PageSources::new(page_sources);
+        let mut heuristics = self.read_heuristics;
+        heuristics.push(Arc::new(read_settings.sites.clone()));
+        heuristics.push(Arc::new(SignalReadHeuristic));
         let mut resolvers = self.site_metadata_resolvers;
         resolvers.extend(site_resolvers(
             settings.should_ask_sites_for_metadata,
@@ -334,8 +367,11 @@ impl XploryBuilder {
         let reading = Arc::new(ReadingApplication::new(
             ReadPageDeps {
                 sources,
-                extractor: Arc::new(HtmlDocumentExtractor),
+                extractor: self
+                    .document_extractor
+                    .unwrap_or_else(|| Arc::new(HtmlDocumentExtractor)),
                 picker: Arc::new(HtmlDocumentExtractor),
+                heuristic: Arc::new(FirstOpinionReadHeuristic::new(heuristics)),
                 budget: access.budget.clone(),
                 site_resolvers: resolvers,
                 records: self.read_records.unwrap_or(stores.records),

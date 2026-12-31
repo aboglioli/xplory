@@ -1,3 +1,5 @@
+use std::result::Result as StdResult;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -5,6 +7,7 @@ use serde_json::Value;
 use crate::access::contract::Caller;
 use crate::kernel::Result;
 
+use super::browse_failure::RenderFailure;
 use super::network_filter::NetworkFilter;
 use super::page_action::{BlockedResource, PageAction, Viewport};
 
@@ -12,7 +15,10 @@ use super::page_action::{BlockedResource, PageAction, Viewport};
 pub trait BrowsingFacade: Send + Sync {
     fn can_render(&self) -> bool;
     fn engine(&self) -> Option<String>;
-    async fn render_page(&self, command: RenderPageCommand) -> Result<RenderedPageDto>;
+    async fn render_page(
+        &self,
+        command: RenderPageCommand,
+    ) -> StdResult<RenderedPageDto, RenderFailure>;
     async fn open_session(
         &self,
         caller: Caller,

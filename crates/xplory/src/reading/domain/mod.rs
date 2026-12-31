@@ -1,3 +1,4 @@
+mod acquired_page;
 mod body_store;
 mod content_allowance;
 mod crawl_frontier;
@@ -14,14 +15,17 @@ mod page_gate;
 mod page_source;
 mod passage_search;
 mod read_failure;
+mod read_heuristic;
 mod read_plan;
 mod read_record;
 mod request_fingerprinter;
 mod requested_parts;
+mod signal_read_heuristic;
 mod site_metadata_resolver;
 mod site_rules;
 mod text_window;
 
+pub use acquired_page::{AcquiredPage, NetworkExchange, PageCut};
 pub use body_store::{BodyDigest, BodyStore, StaleBodies};
 pub use content_allowance::ContentAllowance;
 pub use crawl_frontier::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
@@ -44,14 +48,12 @@ pub use page::{
 };
 pub use page_allowance::PageAllowance;
 pub use page_gate::stands_before_the_content;
-pub use page_source::{
-    AcquiredPage, DocumentNeed, LivePage, NetworkExchange, PageRequest, PageSource, PageSources,
-};
+pub use page_source::{DocumentNeed, LivePage, PageRequest, PageSource, PageSources};
 pub use passage_search::{FoundPassages, MAX_QUERIES, PassageQueries, PassageQuery, PassageSearch};
 pub use read_failure::{FailureCode, ReadFailure};
+pub use read_heuristic::{FirstOpinionReadHeuristic, ReadHeuristic, ReadVerdict, Reading};
 pub use read_plan::{
-    BrowserUse, DescriptionRole, ReadNeeds, ReadPlan, ReadSources, ReadStep, ReadWay, RenderPolicy,
-    Shortfall, shortfall_of,
+    DescriptionRole, ReadNeeds, ReadPlan, ReadSources, ReadStep, ReadWay, RenderPolicy, Shortfall,
 };
 pub use read_record::{
     ReadEffort, ReadIntent, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository,
@@ -60,6 +62,7 @@ pub use read_record::{
 };
 pub use request_fingerprinter::RequestFingerprinter;
 pub use requested_parts::{Part, RequestedParts};
+pub use signal_read_heuristic::SignalReadHeuristic;
 pub use site_metadata_resolver::SiteMetadataResolver;
 pub use site_rules::{SiteRule, SiteRules};
 pub use text_window::{RetainedText, TextCut, TextWindow};

@@ -16,12 +16,12 @@ use crate::reading::contract::{
     FileDto, HeaderDto, HttpDto, MetadataDto, PageOptions, ReadDto, ScreenshotDto,
 };
 use crate::reading::domain::{
-    BodyStore, DataPicker, DocumentExtractor, DocumentNeed, ExtractedParts, FailureCode, LivePage,
-    OpenPageReader, PageAllowance, PageMetadata, PageRequest, PageSources, Part, ReadEffort,
-    ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadSources,
-    ReadStep, ReadWay, RenderPolicy, RequestCookie, RequestFingerprinter, RequestHash,
-    RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall, SiteMetadataResolver, StepReason,
-    StoredContent, TraceOutcome, TraceStep,
+    AcquiredPage, BodyStore, DataPicker, DocumentExtractor, DocumentNeed, ExtractedParts,
+    FailureCode, LivePage, OpenPageReader, PageAllowance, PageMetadata, PageRequest, PageSources,
+    Part, ReadEffort, ReadFailure, ReadHeuristic, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
+    ReadRecordRepository, ReadSources, ReadStep, ReadWay, RenderPolicy, RequestCookie,
+    RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall,
+    SiteMetadataResolver, StepReason, StoredContent, TraceOutcome, TraceStep,
 };
 
 use super::content_archive::{ContentArchive, KeptContent};
@@ -29,14 +29,15 @@ use super::read_dto::ReadAnswer;
 use super::read_page_command::ReadPageCommand;
 use super::read_settings::ReadSettings;
 use super::selection::{Selection, SelectionRules};
+use super::stored_answer::ANSWER_FORM;
 
 pub(super) const MAX_ACTIONS: usize = 50;
-const ANSWER_FORM: u32 = 2;
 
 pub struct ReadPageDeps {
     pub sources: PageSources,
     pub extractor: Arc<dyn DocumentExtractor>,
     pub picker: Arc<dyn DataPicker>,
+    pub heuristic: Arc<dyn ReadHeuristic>,
     pub budget: Budget,
     pub site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
     pub records: Arc<dyn ReadRecordRepository>,
@@ -103,18 +104,12 @@ impl ParsedRead {
             && !self.max_age.is_zero()
     }
 
-    fn response(
-        &self,
-        headers: &[(String, String)],
-        redirects: u32,
-        elapsed: Duration,
-        truncated: bool,
-    ) -> Option<HttpDto> {
+    fn response(&self, page: &AcquiredPage) -> Option<HttpDto> {
         self.wants(Part::Http).then(|| HttpDto {
-            headers: self.shown_headers(headers),
-            redirects,
-            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-            truncated,
+            headers: self.shown_headers(page.headers()),
+            redirects: page.redirects(),
+            elapsed_ms: u64::try_from(page.elapsed().as_millis()).unwrap_or(u64::MAX),
+            truncated: page.is_truncated(),
         })
     }
 
@@ -328,7 +323,7 @@ impl ReadPage {
             &address,
             &needs,
             RenderPolicy::asked(page.render),
-            site,
+            &*self.deps.heuristic,
             ReadSources {
                 has_browser: self.deps.sources.can_take(ReadStep::Browser),
                 can_render: caller.can(Capability::Render),
@@ -622,69 +617,56 @@ impl ReadPage {
                 },
             )
             .await?;
-        let http = read.response(
-            &page.headers,
-            page.redirects,
-            page.elapsed,
-            page.is_truncated,
-        );
-        let file = page
-            .sent
-            .as_ref()
-            .filter(|_| read.wants(Part::File))
-            .map(|sent| file_of(&page.final_address, &page.headers, sent));
-        let extracted = match &page.document {
+        let extracted = match page.document() {
             Some(document) => {
                 read.selection
-                    .extract(&*self.deps.extractor, document, page.is_document_cut)
+                    .extract(&*self.deps.extractor, document, page.is_document_cut())
                     .await?
             }
             None => ExtractedParts::default(),
         };
-        let mut answer = self.answer(
-            read,
-            page.final_address,
-            page.status,
-            extracted,
-            step,
-            page.reuse,
-        );
+        let mut answer = self.answer(read, &page, extracted, step);
         if let Some(network) = &read.selection.network {
-            let exchanges = page.network.as_deref().unwrap_or_default();
+            let exchanges = page.network().unwrap_or_default();
             let shown = network
                 .show(exchanges, &*self.deps.picker, &mut answer.answer)
                 .await;
             answer.answer.content_mut().network = Some(shown);
         }
         let content = answer.answer.content_mut();
-        content.http = http;
-        content.file = file;
-        content.screenshot = page.screenshot.map(ScreenshotDto::png);
-        content.accessibility = page.accessibility;
+        content.http = read.response(&page);
+        content.file = page
+            .sent()
+            .filter(|_| read.wants(Part::File))
+            .map(|sent| file_of(page.final_address(), page.headers(), sent));
+        content.screenshot = page.screenshot().map(ScreenshotDto::png);
+        content.accessibility = page.accessibility().map(<[_]>::to_vec);
         Ok(answer)
     }
 
     fn answer(
         &self,
         read: &ParsedRead,
-        final_address: WebAddress,
-        status: u16,
-        extracted: ExtractedParts,
+        page: &AcquiredPage,
+        mut extracted: ExtractedParts,
         step: ReadStep,
-        reuse: Reuse,
     ) -> StepAnswer {
-        let shortfall = read.plan.shortfall(step, &extracted);
-        let mut extracted = extracted;
+        let shortfall = read.plan.shortfall(
+            step,
+            page.final_address(),
+            &extracted,
+            &*self.deps.heuristic,
+        );
         let metadata = extracted.metadata.take();
         let answer = read
             .selection
-            .answer(&read.page.address, &final_address, extracted);
+            .answer(&read.page.address, page.final_address(), extracted);
         StepAnswer {
-            final_address,
-            status,
+            final_address: page.final_address().clone(),
+            status: page.status(),
             metadata,
             answer,
-            reuse,
+            reuse: page.reuse(),
             shortfall,
         }
     }

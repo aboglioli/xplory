@@ -4,7 +4,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use xplory_address::WebAddress;
 
-use crate::browsing::domain::{BrowseFailure, BrowseFailureKind, BrowseResult, DestinationGuard};
+use crate::browsing::contract::{BrowseFailure, BrowseFailureKind, BrowseResult};
+use crate::browsing::domain::DestinationGuard;
 use crate::reading::contract::{AdmissionRefusal, DestinationAdmission};
 
 pub struct LocalDestinationGuard {

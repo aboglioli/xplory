@@ -1,8 +1,7 @@
 use async_trait::async_trait;
 
-use crate::browsing::domain::{
-    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserEngine, BrowserPage, PageOptions,
-};
+use crate::browsing::contract::{BrowseFailure, BrowseFailureKind, BrowseResult};
+use crate::browsing::domain::{BrowserEngine, BrowserPage, PageOptions};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DisabledBrowserEngine;

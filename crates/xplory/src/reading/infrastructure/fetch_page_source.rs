@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use crate::reading::domain::{
     AcquiredPage, DocumentDecoder, DocumentExtent, DocumentFetcher, DocumentNeed, DocumentRequest,
-    PageRequest, PageSource, ReadFailure, ReadStep,
+    PageCut, PageRequest, PageSource, ReadFailure, ReadStep,
 };
 
 pub struct FetchPageSource {
@@ -59,20 +59,18 @@ impl PageSource for FetchPageSource {
             DocumentNeed::IfReadable => self.decoder.decode(&fetched).await.ok(),
             DocumentNeed::Nothing => None,
         };
-        Ok(AcquiredPage {
-            final_address: fetched.final_address,
-            status: fetched.status,
-            headers: fetched.headers,
-            redirects: fetched.redirects,
-            elapsed: fetched.elapsed,
-            reuse: fetched.reuse,
-            document,
-            is_document_cut: false,
-            is_truncated: fetched.is_truncated,
-            sent: Some(fetched.body),
-            screenshot: None,
-            network: None,
-            accessibility: None,
+        let page = AcquiredPage::landed(fetched.final_address, fetched.status)?
+            .answering(fetched.headers, fetched.redirects, fetched.elapsed)
+            .reusable_by(fetched.reuse)
+            .cut_in(if fetched.is_truncated {
+                PageCut::Answer
+            } else {
+                PageCut::Nothing
+            })
+            .with_what_was_sent(fetched.body);
+        Ok(match document {
+            Some(document) => page.with_document(document.kind, document.content),
+            None => page,
         })
     }
 }

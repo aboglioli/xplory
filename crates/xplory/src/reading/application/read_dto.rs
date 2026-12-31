@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
 
 use crate::kernel::RetryAdvice;
 use crate::reading::contract::{
@@ -19,14 +18,11 @@ use crate::reading::domain::{
 
 use super::selection::TextWindows;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct ReadAnswer {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    retained: BTreeMap<SnapshotPart, RetainedText>,
+    pub(super) retained: BTreeMap<SnapshotPart, RetainedText>,
     pub(super) content: Option<ReadContentDto>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) notes: Vec<ReadNoteDto>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) trail: Vec<String>,
 }
 

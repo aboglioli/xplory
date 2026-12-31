@@ -226,21 +226,37 @@ fn is_zero(number: &usize) -> bool {
 
 impl SelectOptions {
     pub fn parts(&self) -> Vec<PartDto> {
+        let Self {
+            metadata,
+            markdown,
+            text,
+            html,
+            fields,
+            matches,
+            links,
+            data,
+            assets,
+            http,
+            file,
+            screenshot,
+            network,
+            accessibility,
+        } = self;
         [
-            (PartDto::Metadata, self.metadata.is_some()),
-            (PartDto::Text, self.text.is_some()),
-            (PartDto::Markdown, self.markdown.is_some()),
-            (PartDto::Html, self.html.is_some()),
-            (PartDto::Links, self.links.is_some()),
-            (PartDto::Data, self.data.is_some()),
-            (PartDto::Assets, self.assets.is_some()),
-            (PartDto::Http, self.http.is_some()),
-            (PartDto::Matches, self.matches.is_some()),
-            (PartDto::Fields, self.fields.is_some()),
-            (PartDto::Screenshot, self.screenshot.is_some()),
-            (PartDto::Network, self.network.is_some()),
-            (PartDto::Accessibility, self.accessibility.is_some()),
-            (PartDto::File, self.file.is_some()),
+            (PartDto::Metadata, metadata.is_some()),
+            (PartDto::Text, text.is_some()),
+            (PartDto::Markdown, markdown.is_some()),
+            (PartDto::Html, html.is_some()),
+            (PartDto::Links, links.is_some()),
+            (PartDto::Data, data.is_some()),
+            (PartDto::Assets, assets.is_some()),
+            (PartDto::Http, http.is_some()),
+            (PartDto::Matches, matches.is_some()),
+            (PartDto::Fields, fields.is_some()),
+            (PartDto::Screenshot, screenshot.is_some()),
+            (PartDto::Network, network.is_some()),
+            (PartDto::Accessibility, accessibility.is_some()),
+            (PartDto::File, file.is_some()),
         ]
         .into_iter()
         .filter(|(_, is_asked)| *is_asked)

@@ -1,4 +1,3 @@
-use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -8,12 +7,10 @@ use serde_json::Value;
 use xplory_address::WebAddress;
 
 use crate::browsing::contract::{
-    AccessibleNode, BlockedResource, NetworkFilter, PageAction, Viewport,
+    AccessibleNode, BlockedResource, BrowseResult, NetworkFilter, PageAction, Viewport,
 };
 
 use super::scoped_headers::ScopedHeaders;
-
-pub type BrowseResult<T> = Result<T, BrowseFailure>;
 
 #[async_trait]
 pub trait BrowserEngine: Send + Sync {
@@ -92,64 +89,6 @@ pub struct PageExchange {
     pub body: Option<String>,
     pub is_truncated: bool,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BrowseFailureKind {
-    Unavailable,
-    BlockedAddress,
-    RobotsDisallowed,
-    Timeout,
-    Navigation,
-    ElementNotFound,
-    Script,
-    ProfileBusy,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BrowseFailure {
-    kind: BrowseFailureKind,
-    detail: String,
-}
-
-impl BrowseFailure {
-    pub fn new(kind: BrowseFailureKind, detail: impl Into<String>) -> Self {
-        Self {
-            kind,
-            detail: detail.into(),
-        }
-    }
-
-    pub fn kind(&self) -> BrowseFailureKind {
-        self.kind
-    }
-
-    pub fn detail(&self) -> &str {
-        &self.detail
-    }
-}
-
-impl BrowseFailureKind {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Unavailable => "render_unavailable",
-            Self::BlockedAddress => "blocked_address",
-            Self::RobotsDisallowed => "robots_disallowed",
-            Self::Timeout => "timeout",
-            Self::Navigation => "navigation_failed",
-            Self::ElementNotFound => "element_not_found",
-            Self::Script => "script_failed",
-            Self::ProfileBusy => "profile_busy",
-        }
-    }
-}
-
-impl fmt::Display for BrowseFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.kind.as_str(), self.detail)
-    }
-}
-
-impl std::error::Error for BrowseFailure {}
 
 fn root_path() -> String {
     "/".to_owned()

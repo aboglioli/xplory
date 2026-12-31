@@ -17,6 +17,7 @@ mod read_page_command;
 mod read_pages;
 mod read_settings;
 mod selection;
+mod stored_answer;
 
 #[cfg(test)]
 mod read_page_tests;

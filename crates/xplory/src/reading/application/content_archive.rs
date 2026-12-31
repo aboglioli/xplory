@@ -6,6 +6,7 @@ use crate::kernel::{Clock, DomainError, Result};
 use crate::reading::domain::{BodyDigest, BodyStore, StoredContent};
 
 use super::read_dto::ReadAnswer;
+use super::stored_answer::{decoded, encoded};
 
 pub(super) struct ContentArchive {
     bodies: Arc<dyn BodyStore>,
@@ -23,8 +24,7 @@ impl ContentArchive {
     }
 
     pub(super) async fn keep(&self, answer: &ReadAnswer) -> Result<KeptContent> {
-        let body = serde_json::to_vec(answer)
-            .map_err(|_| DomainError::unavailable("the read content could not be stored"))?;
+        let body = encoded(answer)?;
         let bytes = body.len() as u64;
         let digest = self.bodies.put(Bytes::from(body), self.clock.now()).await?;
         Ok(KeptContent { digest, bytes })
@@ -39,7 +39,6 @@ impl ContentArchive {
         let body = self.bodies.get(&stored.digest).await?.ok_or_else(|| {
             DomainError::unavailable("the stored content of this read is missing")
         })?;
-        serde_json::from_slice(&body)
-            .map_err(|_| DomainError::unavailable("the stored content of this read is damaged"))
+        decoded(&body)
     }
 }
