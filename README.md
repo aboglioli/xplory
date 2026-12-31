@@ -322,7 +322,7 @@ including database migration, an interactive session fixture, a stored profile, 
 
 Use `just version 0.1.0-rc.1` to prepare a version and `just version-check` to check it. Follow the [release checklist](RELEASING.md).
 A maintainer can push a `v`-prefixed semantic version tag **or** publish a GitHub release with that tag. The commit must be
-on `main` and the tag must match the Cargo workspace version. The [build workflow](.github/workflows/build.yml)
+on `main`, its tree must match a merged PR with successful CI, and the tag must match the Cargo workspace version. The [build workflow](.github/workflows/build.yml)
 checks GHCR first. If both images already name the same revision it skips the build. Otherwise it runs the same packaging checks
 as CI and publishes only missing images from the scanned archives. It refuses a version already pointing at a different commit.
 Draft releases alone do not trigger publication. Pushing their tag does. The workflow never creates a release or deploys.

@@ -30,14 +30,19 @@ is not an endorsement of every deployment. Record the candidate, commit, Docker-
 
 ## Publish
 
-After all checks pass and the candidate is merged, use a clean, up-to-date `main`. Verify the reviewed commit and tag name.
+Update the candidate branch with `main` before merging. The release must have the same tree as the reviewed PR head,
+with a successful `check`, `audit` and `images` run on that head. If the base changes or conflicts are resolved at merge,
+prepare a new PR and test the actual release tree. After merging, use a clean, up-to-date `main` and verify the tag name.
 The tag itself triggers publication, even if a release is still a draft.
 
 ```bash
-git fetch origin
-test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" && just version-check
-git tag -s v0.1.0-rc.1 -m 'v0.1.0-rc.1'
-git push origin refs/tags/v0.1.0-rc.1
+git fetch origin &&
+  test -z "$(git status --porcelain)" &&
+  test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" &&
+  GITHUB_REPOSITORY=aboglioli/xplory bash .github/build/reviewed.sh &&
+  python3 .github/build/version.py --tag v0.1.0-rc.1 &&
+  git tag -s v0.1.0-rc.1 -m 'v0.1.0-rc.1' &&
+  git push origin refs/tags/v0.1.0-rc.1
 ```
 
 - `build` requires a commit reachable from `main` and an exact match to the workspace version. It scans the archives it publishes.

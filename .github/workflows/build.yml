@@ -19,8 +19,10 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       packages: read
+      pull-requests: read
     outputs:
       version: ${{ steps.tag.outputs.version }}
       pending: ${{ steps.registry.outputs.pending }}
@@ -29,8 +31,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Require a revision from main
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Verify the released tree passed pull request CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/build/reviewed.sh
       - id: tag
         env:
           TAG: ${{ github.event.release.tag_name || github.ref_name }}
