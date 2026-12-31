@@ -36,6 +36,10 @@ struct TraceRow {
     outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chosen_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    judged_by: Option<String>,
     detail: String,
     elapsed_ms: u64,
     cost: u64,
@@ -129,6 +133,8 @@ impl ReadRecordRepository for PostgresReadRecordRepository {
                 step: step.step.clone(),
                 outcome: step.outcome.as_str().to_owned(),
                 reason: step.reason.map(|reason| reason.as_str().to_owned()),
+                chosen_by: step.chosen_by.clone(),
+                judged_by: step.judged_by.clone(),
                 detail: step.detail.clone(),
                 elapsed_ms: step.elapsed_ms,
                 cost: step.cost.units(),
@@ -292,6 +298,8 @@ fn record_from_row(row: &PgRow) -> Result<ReadRecord> {
                         step: step.step,
                         outcome: TraceOutcome::new(&step.outcome)?,
                         reason: step.reason.as_deref().map(StepReason::new).transpose()?,
+                        chosen_by: step.chosen_by,
+                        judged_by: step.judged_by,
                         detail: step.detail,
                         elapsed_ms: step.elapsed_ms,
                         cost: Cost::new(step.cost),

@@ -60,9 +60,11 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   `ReadPlan::for_request` combines `ReadNeeds`, `page.render`, the preference of the heuristic and the sources available to the caller. The same
   ordered plan determines the budget and the attempts, and `GET /v1/capabilities` publishes the ways through `DescribeWays`.
 - Whether a page needs a browser is the opinion of a `ReadHeuristic`: `preferred_render` before reading, from the address, and `verdict` after
-  it, from what was extracted. `None` is no opinion. `FirstOpinionReadHeuristic` asks several in order and can hold another of itself. The builder
+  it, from what was extracted. `None` is no opinion. An `Opinion` says whose it is, and the trace of the read shows it as `chosen_by` and `judged_by`. `FirstOpinionReadHeuristic` asks several in order and can hold another of itself. The builder
   asks an application's own first, then `SiteRules`, then `SignalReadHeuristic`, which holds the general rules and their limits. A heuristic
   never waits: one that learns answers from what it already holds in memory.
+- `PageSignals` describe the document and `SelectionEvidence` what the selection found in it. An extractor that gives no signals does not turn the
+  rules off: `Selection::extract` asks the `PageInspector` for them. `HtmlDocumentExtractor` gives them, so a page is parsed once.
 - A heuristic advises and `ReadPlan` decides. No opinion overrides an explicit `page.render`, opens a browser the caller may not use, sends a
   document that is not a page to one, or doubts what a browser read. A changed verdict reaches a cached answer only when it expires.
 - A way to get a page is a `PageSource`: `FetchPageSource` for the plain request, `LocalBrowserPageSource` for the browser. `ReadPage`
@@ -139,7 +141,7 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   `InvalidReason`, and a conflict names the other option in `conflicts_with`. A key written twice in one object is refused (`api/unique_keys.rs`).
 - A trace step says why it did not answer in `reason`: a `Shortfall` or a `FailureCode`. The words are part of the contract; `detail` is not.
 - For `SignalReadHeuristic`, an empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content. So does an empty
-  area named in `scope` (`has_unfilled_scope`). A short text that says it is loading counts as empty; a page without scripts never does.
+  area named in `scope` (`has_unfilled_region`). A short text that says it is loading counts as empty; a page without scripts never does.
 - A partial site description is never reused. The site is not asked when that would leave too little to read the required page.
 - `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
   watch takes it as a failed check.

@@ -16,8 +16,8 @@ use xplory::reading::contract::{FailureCodeDto, ReadDto, ReadPageRequest, Readin
 use xplory::reading::domain::{
     AcquiredPage, BodyDigest, BodyStore, DocumentExtractor, DocumentFetcher, DocumentKind,
     DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode, FetchedDocument,
-    NetworkExchange, PageDocument, PageRequest, PageSource, ReadFailure, ReadHeuristic, ReadStep,
-    ReadVerdict, Reading, RenderPolicy, Reuse, RobotsRule, StaleBodies,
+    NetworkExchange, Opinion, PageDocument, PageRequest, PageSource, ReadFailure, ReadHeuristic,
+    ReadStep, ReadVerdict, Reading, RenderPolicy, Reuse, RobotsRule, StaleBodies,
 };
 use xplory::reading::infrastructure::{MemoryBodyStore, MemoryReadRecordRepository};
 use xplory::search::contract::{SearchFacade, SearchWebRequest};
@@ -293,16 +293,16 @@ struct StaticListReadHeuristic {
 }
 
 impl ReadHeuristic for StaticListReadHeuristic {
-    fn preferred_render(&self, address: &WebAddress) -> Option<RenderPolicy> {
+    fn preferred_render(&self, address: &WebAddress) -> Option<Opinion<RenderPolicy>> {
         self.dynamic
             .contains(&address.host())
-            .then_some(RenderPolicy::Required)
+            .then_some(Opinion::new("own_list", RenderPolicy::Required))
     }
 
-    fn verdict(&self, reading: &Reading<'_>) -> Option<ReadVerdict> {
+    fn verdict(&self, reading: &Reading<'_>) -> Option<Opinion<ReadVerdict>> {
         self.complete
             .contains(&reading.address.host())
-            .then_some(ReadVerdict::Enough)
+            .then_some(Opinion::new("own_list", ReadVerdict::Enough))
     }
 }
 
@@ -335,6 +335,14 @@ async fn an_application_adds_its_own_heuristic_before_the_ones_that_come_with_it
         ways(json!({ "url": "https://shop.example/", "select": text })).await,
         ["fetch"]
     );
+    let decided = async |url: &str| {
+        let read = read(&xplory, json!({ "url": url, "select": text })).await;
+        let step = read.trace.into_iter().next().unwrap();
+        (step.chosen_by, step.judged_by)
+    };
+    let own = || Some("own_list".to_owned());
+    assert_eq!(decided("https://app.example/2").await, (own(), None));
+    assert_eq!(decided("https://shop.example/2").await, (None, own()));
     let never =
         json!({ "url": "https://app.example/", "select": text, "page": { "render": false } });
     assert_eq!(
@@ -358,7 +366,10 @@ async fn the_ones_that_come_with_it_still_decide_what_an_own_heuristic_leaves_op
         .await
         .unwrap();
     let request = json!({ "url": "https://shop.example/", "select": { "text": true } });
-    assert_eq!(read(&xplory, request).await.trace.len(), 2);
+    let trace = read(&xplory, request).await.trace;
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0].judged_by.as_deref(), Some("signals"));
+    assert_eq!(trace[1].judged_by, None);
 }
 
 struct ShoutingExtractor;
@@ -437,6 +448,22 @@ async fn an_application_brings_its_own_fetcher_and_extractor() {
         refused.failure.map(|failure| failure.code),
         Some(FailureCodeDto::BlockedAddress)
     );
+}
+
+#[tokio::test]
+async fn a_page_an_own_extractor_says_nothing_about_still_reaches_the_browser() {
+    const SHELL: &str = "<title>Shop</title><div id=root></div><script src=a.js></script>";
+    let source = OwnPageSource::giving(own_page(SHELL));
+    let xplory = Xplory::builder(settings())
+        .page_source(Arc::clone(&source) as _)
+        .document_extractor(Arc::new(ShoutingExtractor))
+        .start()
+        .await
+        .unwrap();
+    let request = json!({ "url": "https://shop.example/", "select": { "text": true } });
+    let trace = read(&xplory, request).await.trace;
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0].judged_by.as_deref(), Some("signals"));
 }
 
 #[test]

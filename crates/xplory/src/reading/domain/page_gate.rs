@@ -27,13 +27,16 @@ pub fn stands_before_the_content(
     if names_a_gate(landed) {
         return true;
     }
-    let PageSignals {
+    let Some(PageSignals {
         text_length,
         has_password_field,
         has_consent_form,
         ..
-    } = page.signals;
-    let found_what_was_asked = page.signals.has_matched_field && !page.is_missing_a_selection();
+    }) = page.signals
+    else {
+        return false;
+    };
+    let found_what_was_asked = page.evidence.has_matched_field && !page.is_missing_a_selection();
     (has_password_field || has_consent_form) && text_length < MAX_GATE_TEXT && !found_what_was_asked
 }
 
@@ -64,11 +67,11 @@ mod tests {
 
     fn page(text_length: usize, has_password_field: bool) -> ExtractedParts {
         ExtractedParts {
-            signals: PageSignals {
+            signals: Some(PageSignals {
                 text_length,
                 has_password_field,
                 ..PageSignals::default()
-            },
+            }),
             ..ExtractedParts::default()
         }
     }
@@ -125,7 +128,7 @@ mod tests {
         let mut found = page(120, true);
         found.fields = Some(json!({ "state": null }));
         assert!(stands_before_the_content(&asked, &asked, &found));
-        found.signals.has_matched_field = true;
+        found.evidence.has_matched_field = true;
         assert!(!stands_before_the_content(&asked, &asked, &found));
     }
 }

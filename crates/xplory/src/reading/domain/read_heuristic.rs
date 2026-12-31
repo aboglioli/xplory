@@ -2,18 +2,24 @@ use std::sync::Arc;
 
 use xplory_address::WebAddress;
 
-use super::page::ExtractedParts;
+use super::page::{ExtractedParts, PageSignals};
 use super::read_plan::{ReadStep, RenderPolicy, Shortfall};
 use super::requested_parts::RequestedParts;
 
 pub trait ReadHeuristic: Send + Sync {
-    fn preferred_render(&self, _address: &WebAddress) -> Option<RenderPolicy> {
+    fn preferred_render(&self, _address: &WebAddress) -> Option<Opinion<RenderPolicy>> {
         None
     }
 
-    fn verdict(&self, _reading: &Reading<'_>) -> Option<ReadVerdict> {
+    fn verdict(&self, _reading: &Reading<'_>) -> Option<Opinion<ReadVerdict>> {
         None
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opinion<T> {
+    pub by: &'static str,
+    pub value: T,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +27,7 @@ pub struct Reading<'a> {
     pub address: &'a WebAddress,
     pub step: ReadStep,
     pub parts: &'a RequestedParts,
+    pub signals: &'a PageSignals,
     pub extracted: &'a ExtractedParts,
 }
 
@@ -31,6 +38,12 @@ pub enum ReadVerdict {
 }
 
 pub struct FirstOpinionReadHeuristic(Vec<Arc<dyn ReadHeuristic>>);
+
+impl<T> Opinion<T> {
+    pub fn new(by: &'static str, value: T) -> Self {
+        Self { by, value }
+    }
+}
 
 impl ReadVerdict {
     pub fn shortfall(self) -> Option<Shortfall> {
@@ -48,13 +61,13 @@ impl FirstOpinionReadHeuristic {
 }
 
 impl ReadHeuristic for FirstOpinionReadHeuristic {
-    fn preferred_render(&self, address: &WebAddress) -> Option<RenderPolicy> {
+    fn preferred_render(&self, address: &WebAddress) -> Option<Opinion<RenderPolicy>> {
         self.0
             .iter()
             .find_map(|heuristic| heuristic.preferred_render(address))
     }
 
-    fn verdict(&self, reading: &Reading<'_>) -> Option<ReadVerdict> {
+    fn verdict(&self, reading: &Reading<'_>) -> Option<Opinion<ReadVerdict>> {
         self.0
             .iter()
             .find_map(|heuristic| heuristic.verdict(reading))
@@ -67,31 +80,32 @@ mod tests {
 
     use super::*;
 
-    struct Fixed(Option<RenderPolicy>, Option<ReadVerdict>);
+    struct Fixed(&'static str, Option<RenderPolicy>, Option<ReadVerdict>);
 
     struct Silent;
 
     impl ReadHeuristic for Silent {}
 
     impl ReadHeuristic for Fixed {
-        fn preferred_render(&self, _address: &WebAddress) -> Option<RenderPolicy> {
-            self.0
+        fn preferred_render(&self, _address: &WebAddress) -> Option<Opinion<RenderPolicy>> {
+            self.1.map(|render| Opinion::new(self.0, render))
         }
 
-        fn verdict(&self, _reading: &Reading<'_>) -> Option<ReadVerdict> {
-            self.1
+        fn verdict(&self, _reading: &Reading<'_>) -> Option<Opinion<ReadVerdict>> {
+            self.2.map(|verdict| Opinion::new(self.0, verdict))
         }
     }
 
     fn opinions(
         heuristics: Vec<Arc<dyn ReadHeuristic>>,
-    ) -> (Option<RenderPolicy>, Option<ReadVerdict>) {
+    ) -> (Option<Opinion<RenderPolicy>>, Option<Opinion<ReadVerdict>>) {
         let address = WebAddress::new("https://shop.example/").unwrap();
         let together = FirstOpinionReadHeuristic::new(heuristics);
         let reading = Reading {
             address: &address,
             step: ReadStep::Fetch,
             parts: &RequestedParts::only(Part::Text),
+            signals: &PageSignals::default(),
             extracted: &ExtractedParts::default(),
         };
         (
@@ -106,11 +120,14 @@ mod tests {
         assert_eq!(
             opinions(vec![
                 Arc::new(Silent),
-                Arc::new(Fixed(Some(RenderPolicy::Never), None)),
-                Arc::new(Fixed(Some(RenderPolicy::Required), Some(short))),
-                Arc::new(Fixed(None, Some(ReadVerdict::Enough))),
+                Arc::new(Fixed("never", Some(RenderPolicy::Never), None)),
+                Arc::new(Fixed("short", Some(RenderPolicy::Required), Some(short))),
+                Arc::new(Fixed("enough", None, Some(ReadVerdict::Enough))),
             ]),
-            (Some(RenderPolicy::Never), Some(short))
+            (
+                Some(Opinion::new("never", RenderPolicy::Never)),
+                Some(Opinion::new("short", short))
+            )
         );
         assert_eq!(opinions(vec![Arc::new(Silent)]), (None, None));
         assert_eq!(opinions(Vec::new()), (None, None));
@@ -120,14 +137,17 @@ mod tests {
     fn heuristics_combine_inside_others() {
         let inner = FirstOpinionReadHeuristic::new(vec![
             Arc::new(Silent),
-            Arc::new(Fixed(None, Some(ReadVerdict::Enough))),
+            Arc::new(Fixed("enough", None, Some(ReadVerdict::Enough))),
         ]);
         assert_eq!(
             opinions(vec![
                 Arc::new(inner),
-                Arc::new(Fixed(Some(RenderPolicy::Required), None)),
+                Arc::new(Fixed("dynamic", Some(RenderPolicy::Required), None)),
             ]),
-            (Some(RenderPolicy::Required), Some(ReadVerdict::Enough))
+            (
+                Some(Opinion::new("dynamic", RenderPolicy::Required)),
+                Some(Opinion::new("enough", ReadVerdict::Enough))
+            )
         );
     }
 }

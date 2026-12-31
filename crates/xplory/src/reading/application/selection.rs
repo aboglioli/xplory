@@ -10,8 +10,9 @@ use crate::reading::contract::{
 };
 use crate::reading::domain::{
     DataPicker, DocumentExtractor, ExtractedParts, ExtractionRequest, FieldRules, PageDocument,
-    PagePicture, PageScope, PageTrail, Part, PassageQueries, PassageQuery, PassageSearch,
-    ReadFailure, RequestedParts, SelectionGap, TextWindow, stands_before_the_content,
+    PageInspector, PagePicture, PageScope, PageTrail, Part, PassageQueries, PassageQuery,
+    PassageSearch, ReadFailure, RequestedParts, SelectionGap, TextWindow,
+    stands_before_the_content,
 };
 
 use super::field_rules_parser::field_rules;
@@ -124,10 +125,14 @@ impl Selection {
     pub(super) async fn extract(
         &self,
         extractor: &dyn DocumentExtractor,
+        inspector: &dyn PageInspector,
         document: &PageDocument,
         is_truncated: bool,
     ) -> StdResult<ExtractedParts, ReadFailure> {
         let mut parts = extractor.extract(document, &self.extraction).await?;
+        if parts.signals.is_none() {
+            parts.signals = Some(inspector.inspect(document).await?);
+        }
         if is_truncated {
             parts.note_the_page_was_cut();
         }

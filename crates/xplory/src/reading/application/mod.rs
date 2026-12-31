@@ -62,6 +62,7 @@ impl ReadingApplication {
         let read_open_page = ReadOpenPage::new(
             Arc::clone(&deps.open_pages),
             Arc::clone(&deps.extractor),
+            Arc::clone(&deps.inspector),
             Arc::clone(&deps.picker),
             deps.settings.clone(),
         );

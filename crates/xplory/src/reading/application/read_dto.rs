@@ -177,6 +177,8 @@ impl From<&TraceStep> for TraceStepDto {
                 TraceOutcome::Skipped => StepOutcomeDto::Skipped,
             },
             reason: step.reason.map(StepReasonDto::from),
+            chosen_by: step.chosen_by.clone(),
+            judged_by: step.judged_by.clone(),
             detail: step.detail.clone(),
             elapsed_ms: step.elapsed_ms,
             cost: step.cost.units(),

@@ -7,7 +7,7 @@ use crate::kernel::{DomainError, Result};
 
 use super::document_fetcher::Reuse;
 use super::page::{ExtractedParts, PageMetadata};
-use super::read_heuristic::{ReadHeuristic, ReadVerdict, Reading};
+use super::read_heuristic::{Opinion, ReadHeuristic, ReadVerdict, Reading};
 use super::requested_parts::{Part, RequestedParts};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -52,6 +52,7 @@ pub struct ReadPlan {
     steps: Vec<ReadStep>,
     render: RenderPolicy,
     can_render: bool,
+    chosen_by: Option<&'static str>,
     needs: ReadNeeds,
 }
 
@@ -295,8 +296,14 @@ impl ReadPlan {
         let preferred = (asked == RenderPolicy::Automatic)
             .then(|| heuristic.preferred_render(address))
             .flatten()
-            .filter(|render| *render != RenderPolicy::Required || can_render)
-            .and_then(|render| Self::new(render, needs, can_render).ok());
+            .filter(|opinion| opinion.value != RenderPolicy::Required || can_render)
+            .and_then(|opinion| {
+                let plan = Self::new(opinion.value, needs, can_render).ok()?;
+                Some(Self {
+                    chosen_by: Some(opinion.by),
+                    ..plan
+                })
+            });
         let mut plan = match preferred {
             Some(plan) => plan,
             None => Self::new(asked, needs, can_render)?,
@@ -323,6 +330,7 @@ impl ReadPlan {
             steps: if possible.is_empty() { able } else { possible },
             render,
             can_render,
+            chosen_by: None,
             needs: needs.clone(),
         })
     }
@@ -344,6 +352,10 @@ impl ReadPlan {
 
     pub fn render(&self) -> RenderPolicy {
         self.render
+    }
+
+    pub fn chosen_by(&self) -> Option<&'static str> {
+        self.chosen_by
     }
 
     pub fn needs(&self) -> &ReadNeeds {
@@ -374,24 +386,24 @@ impl ReadPlan {
         allowed
     }
 
-    pub fn shortfall(
+    pub fn verdict(
         &self,
         step: ReadStep,
         address: &WebAddress,
         extracted: &ExtractedParts,
         heuristic: &dyn ReadHeuristic,
-    ) -> Option<Shortfall> {
-        if step.drives_a_page() || extracted.signals.is_plain_text {
+    ) -> Option<Opinion<ReadVerdict>> {
+        let signals = extracted.signals.as_ref()?;
+        if step.drives_a_page() || signals.is_plain_text {
             return None;
         }
-        heuristic
-            .verdict(&Reading {
-                address,
-                step,
-                parts: &self.needs.parts,
-                extracted,
-            })
-            .and_then(ReadVerdict::shortfall)
+        heuristic.verdict(&Reading {
+            address,
+            step,
+            parts: &self.needs.parts,
+            signals,
+            extracted,
+        })
     }
 }
 
@@ -498,8 +510,11 @@ mod tests {
         struct NeverEnough;
 
         impl ReadHeuristic for NeverEnough {
-            fn verdict(&self, _reading: &Reading<'_>) -> Option<ReadVerdict> {
-                Some(ReadVerdict::Short(Shortfall::Text))
+            fn verdict(&self, _reading: &Reading<'_>) -> Option<Opinion<ReadVerdict>> {
+                Some(Opinion::new(
+                    "never_enough",
+                    ReadVerdict::Short(Shortfall::Text),
+                ))
             }
         }
 
@@ -507,13 +522,14 @@ mod tests {
         let plan = ReadPlan::new(RenderPolicy::Automatic, &wanting(&[Part::Text]), true).unwrap();
         let read = |step, is_plain_text| {
             let extracted = ExtractedParts {
-                signals: PageSignals {
+                signals: Some(PageSignals {
                     is_plain_text,
                     ..PageSignals::default()
-                },
+                }),
                 ..ExtractedParts::default()
             };
-            plan.shortfall(step, &address, &extracted, &NeverEnough)
+            plan.verdict(step, &address, &extracted, &NeverEnough)
+                .and_then(|opinion| opinion.value.shortfall())
         };
         assert_eq!(read(ReadStep::Fetch, false), Some(Shortfall::Text));
         assert_eq!(read(ReadStep::Fetch, true), None);
