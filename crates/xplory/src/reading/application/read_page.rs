@@ -10,18 +10,16 @@ use tracing::warn;
 use xplory_address::WebAddress;
 
 use crate::access::contract::{Budget, Caller, Capability, Cost, CostHold};
-use crate::browsing::contract::{BlockedResource, check_selector};
-use crate::kernel::{Clock, DomainError, IdGenerator, OriginScope, Result};
-use crate::reading::contract::{
-    FileDto, HeaderDto, HttpDto, MetadataDto, PageOptions, ReadDto, ScreenshotDto,
-};
+use crate::browsing::contract::BlockedResource;
+use crate::kernel::{Clock, DomainError, IdGenerator, Result};
+use crate::reading::contract::{FileDto, HeaderDto, HttpDto, MetadataDto, ReadDto, ScreenshotDto};
 use crate::reading::domain::{
-    AcquiredPage, BodyStore, DataPicker, DocumentExtractor, DocumentNeed, ExtractedParts,
-    FailureCode, LivePage, OpenPageReader, PageAllowance, PageInspector, PageMetadata, PageRequest,
-    PageSources, Part, ReadEffort, ReadFailure, ReadHeuristic, ReadIntent, ReadNeeds, ReadPlan,
-    ReadRecord, ReadRecordRepository, ReadSources, ReadStep, ReadWay, RenderPolicy, RequestCookie,
-    RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall,
-    SiteMetadataResolver, StepReason, StoredContent, TraceOutcome, TraceStep,
+    AcquiredPage, AskedRead, BodyStore, DataPicker, DocumentExtractor, ExtractedParts, FailureCode,
+    OpenPageReader, PageAllowance, PageInspector, PageMetadata, PageRequest, PageSources, Part,
+    PreparedRead, ReadConditions, ReadEffort, ReadFailure, ReadHeuristic, ReadIntent, ReadPlan,
+    ReadRecord, ReadRecordRepository, ReadStep, ReadWay, RequestFingerprinter, RequestHash, Reuse,
+    RobotsRule, SelectionGap, Shortfall, SiteMetadataResolver, StepReason, StoredContent,
+    TraceOutcome, TraceStep,
 };
 
 use super::content_archive::{ContentArchive, KeptContent};
@@ -30,8 +28,6 @@ use super::read_page_command::ReadPageCommand;
 use super::read_settings::ReadSettings;
 use super::selection::{Selection, SelectionRules};
 use super::stored_answer::ANSWER_FORM;
-
-pub(super) const MAX_ACTIONS: usize = 50;
 
 pub struct ReadPageDeps {
     pub sources: PageSources,
@@ -58,11 +54,8 @@ pub struct ReadPage {
 
 struct ParsedRead {
     caller: Caller,
-    page: PageRequest,
     selection: Selection,
-    plan: ReadPlan,
-    max_age: Duration,
-    max_cost: Option<Cost>,
+    prepared: PreparedRead,
 }
 
 struct RequestHashes {
@@ -96,14 +89,16 @@ struct StepAnswer {
 }
 
 impl ParsedRead {
-    fn wants(&self, part: Part) -> bool {
-        self.selection.parts().contains(part)
+    fn page(&self) -> &PageRequest {
+        self.prepared.page()
     }
 
-    fn is_cacheable(&self) -> bool {
-        !self.page.carries_credentials()
-            && self.page.live.actions.is_empty()
-            && !self.max_age.is_zero()
+    fn plan(&self) -> &ReadPlan {
+        self.prepared.plan()
+    }
+
+    fn wants(&self, part: Part) -> bool {
+        self.selection.parts().contains(part)
     }
 
     fn response(&self, page: &AcquiredPage) -> Option<HttpDto> {
@@ -120,7 +115,7 @@ impl ParsedRead {
             .iter()
             .map(|(name, value)| {
                 let is_secret =
-                    name.eq_ignore_ascii_case("set-cookie") && self.page.carries_credentials();
+                    name.eq_ignore_ascii_case("set-cookie") && self.page().carries_credentials();
                 let shown = if is_secret { "[redacted]" } else { value };
                 HeaderDto {
                     name: name.to_ascii_lowercase(),
@@ -132,21 +127,21 @@ impl ParsedRead {
 
     fn canonical(&self) -> String {
         json!({
-            "address": self.page.address.as_str(),
-            "can_render": self.plan.can_render(),
+            "address": self.page().address.as_str(),
+            "can_render": self.plan().can_render(),
             "answer_form": ANSWER_FORM,
-            "page_bytes": self.page.allowance.page_bytes(),
-            "text_bytes": self.page.allowance.text_bytes(),
-            "render": self.plan.render().as_str(),
+            "page_bytes": self.page().allowance.page_bytes(),
+            "text_bytes": self.page().allowance.text_bytes(),
+            "render": self.plan().render().as_str(),
             "selection": self.selection.canonical(),
-            "headers": self.page.headers.iter().map(|header| (header.name(), header.value())).collect::<Vec<_>>(),
-            "robots": self.page.robots == RobotsRule::Obey,
-            "page": self.plan.needs().needs_a_page(),
-            "wait_for": self.page.live.wait_for,
-            "viewport": [self.page.live.viewport.width, self.page.live.viewport.height],
-            "block": self.page.live.blocked.iter().map(BlockedResource::as_str).collect::<Vec<_>>(),
-            "frames": self.page.live.should_include_frames,
-            "proxy": self.page.proxy,
+            "headers": self.page().headers.iter().map(|header| (header.name(), header.value())).collect::<Vec<_>>(),
+            "robots": self.page().robots == RobotsRule::Obey,
+            "page": self.plan().needs().needs_a_page(),
+            "wait_for": self.page().live.wait_for,
+            "viewport": [self.page().live.viewport.width, self.page().live.viewport.height],
+            "block": self.page().live.blocked.iter().map(BlockedResource::as_str).collect::<Vec<_>>(),
+            "frames": self.page().live.should_include_frames,
+            "proxy": self.page().proxy,
         })
         .to_string()
     }
@@ -162,11 +157,11 @@ impl ReadPage {
 
     pub async fn execute(&self, command: ReadPageCommand) -> Result<ReadDto> {
         let read = self.parse(command)?;
-        let deadline = read.page.timeout.map(|allowed| Instant::now() + allowed);
-        let hashes = read.is_cacheable().then(|| self.hashes_of(&read));
+        let deadline = read.page().timeout.map(|allowed| Instant::now() + allowed);
+        let hashes = read.prepared.is_cacheable().then(|| self.hashes_of(&read));
         let mut intent = ReadIntent {
             key_id: read.caller.key_id(),
-            address: read.page.address.clone(),
+            address: read.page().address.clone(),
             parts: read.selection.parts().clone(),
             request_hash: hashes.as_ref().map(|hashes| hashes.for_anyone.clone()),
         };
@@ -185,7 +180,7 @@ impl ReadPage {
             failure: None,
             site_metadata: None,
         };
-        for step in read.plan.steps() {
+        for step in read.plan().steps() {
             if progress
                 .answer
                 .as_ref()
@@ -222,7 +217,7 @@ impl ReadPage {
             shortfall,
             ..
         } = taken;
-        let reuse = read.plan.reuse_of(step.step(), shortfall, reuse);
+        let reuse = read.plan().reuse_of(step.step(), shortfall, reuse);
         let content = answer.content_mut();
         content.metadata = metadata.map(MetadataDto::from);
         let inlined = content
@@ -261,14 +256,14 @@ impl ReadPage {
     }
 
     async fn hold_the_cost_of(&self, read: &ParsedRead) -> Result<CostHold> {
-        let steps = read.plan.steps().iter().copied();
-        let costs: Vec<Cost> = steps.map(|step| self.deps.settings.cost_of(step)).collect();
-        let cheapest = costs.iter().copied().min().unwrap_or(Cost::FREE);
-        let every_way = costs
-            .into_iter()
-            .fold(Cost::FREE, |total, cost| total + cost);
-        let most = read.max_cost.map_or(every_way, |max| every_way.min(max));
-        self.deps.budget.hold(&read.caller, cheapest, most).await
+        let cost = read.plan().cost(
+            |step| self.deps.settings.cost_of(step),
+            read.prepared.max_cost(),
+        );
+        self.deps
+            .budget
+            .hold(&read.caller, cost.least, cost.most)
+            .await
     }
 
     fn parse(&self, command: ReadPageCommand) -> Result<ParsedRead> {
@@ -278,135 +273,54 @@ impl ReadPage {
             home,
             trail,
         } = command;
-        let (asked, page, limits) = (request.request, request.page, request.limits);
         caller.require(Capability::Read)?;
         let address = WebAddress::new(&request.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?;
-        let scope = OriginScope::new(home.unwrap_or_else(|| address.clone()));
-        let allowance = self.deps.allowance.asked(limits.max_bytes)?;
-        if limits.timeout_ms == Some(0) {
-            return Err(DomainError::validation(
-                "limits.timeout_ms",
-                "must be at least 1",
-            ));
-        }
-        check_page(&page)?;
+        let settings = &self.deps.settings;
         let mut selection = SelectionRules {
             extractor: &*self.deps.extractor,
             picker: &*self.deps.picker,
-            max_part_chars: self.deps.settings.max_part_chars,
+            max_part_chars: settings.max_part_chars,
         }
         .parse(request.scope, &request.select, trail)?;
-        selection.windows.snapshot_chars = limits
+        selection.windows.snapshot_chars = request
+            .limits
             .snapshot_chars
             .map(|chars| {
                 selection
                     .parts()
-                    .snapshot_limit(chars, self.deps.settings.max_part_chars)
+                    .snapshot_limit(chars, settings.max_part_chars)
             })
             .transpose()?;
-        let needs = ReadNeeds::new(
-            selection.parts().clone(),
-            page.live_option(),
-            selection.body_option(),
-        );
-        let site = self.deps.settings.sites.for_host(address.host());
-        let proxy = asked
-            .proxy
-            .or_else(|| site.and_then(|site| site.proxy.clone()));
-        if let Some(name) = &proxy
-            && !self.deps.settings.proxies.contains(name)
-        {
-            return Err(DomainError::validation(
-                "request.proxy",
-                format!("this server has no proxy named {name}"),
-            ));
-        }
-        let plan = ReadPlan::for_request(
-            &address,
-            &needs,
-            RenderPolicy::asked(page.render),
-            &*self.deps.heuristic,
-            ReadSources {
+        let prepared = PreparedRead::new(
+            AskedRead {
+                caller: &caller,
+                address,
+                home,
+                request: request.request,
+                page: request.page,
+                limits: request.limits,
+                extraction: &selection.extraction,
+                network: selection
+                    .network
+                    .as_ref()
+                    .map(|network| network.filter.clone()),
+                picture: selection.picture,
+            },
+            &ReadConditions {
+                heuristic: &*self.deps.heuristic,
+                sites: &settings.sites,
+                proxies: &settings.proxies,
                 has_browser: self.deps.sources.can_take(ReadStep::Browser),
-                can_render: caller.can(Capability::Render),
                 has_site_resolver: !self.deps.site_resolvers.is_empty(),
+                allowance: self.deps.allowance,
+                default_max_age: settings.default_max_age,
             },
         )?;
-        let address = if plan.only_drives_a_page() {
-            caller.require(Capability::Render)?;
-            address
-        } else {
-            address.without_fragment()
-        };
-        if asked.ignore_robots {
-            caller.require(Capability::IgnoreRobots)?;
-        }
-        if let Some(profile) = &page.profile {
-            caller.require_profile(profile)?;
-        }
-        let headers = asked
-            .headers
-            .iter()
-            .map(|(name, value)| RequestHeader::new(name, value))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .filter(|header| scope.admits_header(header.name(), &address))
-            .collect();
-        let cookies = asked
-            .cookies
-            .iter()
-            .map(|(name, value)| RequestCookie::new(name, value))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .filter(|_| scope.is_home(&address))
-            .collect();
-        let document = if !selection.parts().is_answered_without_reading_the_page() {
-            DocumentNeed::Required
-        } else if selection.extraction.trail.is_some() {
-            DocumentNeed::IfReadable
-        } else {
-            DocumentNeed::Nothing
-        };
-        let live = LivePage {
-            wait_for: page.wait_for,
-            actions: page.actions,
-            viewport: page.viewport.unwrap_or_default(),
-            profile: page.profile,
-            blocked: page.block,
-            network: selection
-                .network
-                .as_ref()
-                .map(|network| network.filter.clone()),
-            picture: selection.picture,
-            should_include_frames: page.include_frames,
-            should_capture_accessibility: selection.parts().contains(Part::Accessibility),
-        };
         Ok(ParsedRead {
             caller,
-            page: PageRequest {
-                address,
-                scope,
-                headers,
-                cookies,
-                timeout: limits.timeout_ms.map(Duration::from_millis),
-                allowance,
-                robots: if asked.ignore_robots {
-                    RobotsRule::Ignore
-                } else {
-                    RobotsRule::Obey
-                },
-                proxy,
-                document,
-                should_keep_what_was_sent: selection.parts().contains(Part::File),
-                live,
-            },
             selection,
-            plan,
-            max_age: limits
-                .max_age_seconds
-                .map_or(self.deps.settings.default_max_age, Duration::from_secs),
-            max_cost: limits.max_cost.map(Cost::new),
+            prepared,
         })
     }
 
@@ -416,7 +330,7 @@ impl ReadPage {
         intent: &ReadIntent,
         hashes: &RequestHashes,
     ) -> Result<Option<ReadDto>> {
-        let not_before = self.deps.clock.before_now(read.max_age);
+        let not_before = self.deps.clock.before_now(read.prepared.max_age());
         let records = &self.deps.records;
         let found = match records
             .find_fresh(&hashes.for_the_same_caller, not_before)
@@ -462,9 +376,9 @@ impl ReadPage {
 
     async fn ask_the_site(&self, read: &ParsedRead, progress: &mut Progress) {
         let cost = self.deps.settings.cost_of(ReadStep::Site);
-        let role = read.plan.description_role();
+        let role = read.plan().description_role();
         let cost_of_the_page = read
-            .plan
+            .plan()
             .page_to_reserve()
             .map_or(Cost::FREE, |step| self.deps.settings.cost_of(step));
         if !progress.hold.can_spend(cost + cost_of_the_page) {
@@ -474,7 +388,7 @@ impl ReadPage {
         for resolver in &self.deps.site_resolvers {
             let way = ReadWay::by(ReadStep::Site, Some(resolver.name()));
             let started = self.deps.clock.now();
-            let outcome = within(progress.deadline, resolver.resolve(&read.page.address)).await;
+            let outcome = within(progress.deadline, resolver.resolve(&read.page().address)).await;
             let elapsed_ms =
                 u64::try_from((self.deps.clock.now() - started).num_milliseconds()).unwrap_or(0);
             let metadata = match outcome {
@@ -500,7 +414,7 @@ impl ReadPage {
                 return;
             };
             let mut answer = ReadAnswer::default();
-            for part in read.plan.needs().beyond_a_description() {
+            for part in read.plan().needs().beyond_a_description() {
                 answer.note(
                     &format!("select.{}", part.as_str()),
                     SelectionGap::Unavailable,
@@ -509,7 +423,7 @@ impl ReadPage {
             progress.answer = Some((
                 way,
                 StepAnswer {
-                    final_address: read.page.address.clone(),
+                    final_address: read.page().address.clone(),
                     status: 200,
                     metadata: Some(metadata),
                     answer,
@@ -557,14 +471,14 @@ impl ReadPage {
         }
         let cost = self.deps.settings.cost_of(step);
         if !progress.hold.can_spend(cost) {
-            Self::skip(&read.plan, progress, step, Skipped::TooExpensive);
+            Self::skip(read.plan(), progress, step, Skipped::TooExpensive);
             return false;
         }
         let time_left = progress
             .deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         if time_left.is_some_and(|left| left.is_zero()) {
-            Self::skip(&read.plan, progress, step, Skipped::OutOfTime);
+            Self::skip(read.plan(), progress, step, Skipped::OutOfTime);
             return false;
         }
         progress.hold.spend(cost);
@@ -579,7 +493,7 @@ impl ReadPage {
                     answer.metadata = answer
                         .metadata
                         .take()
-                        .map(|found| read.plan.description_role().combined(described, found));
+                        .map(|found| read.plan().description_role().combined(described, found));
                 }
                 let taken = TraceStep::read(
                     &way,
@@ -590,7 +504,7 @@ impl ReadPage {
                 );
                 progress.trace.push(
                     taken
-                        .chosen_by(read.plan.chosen_by())
+                        .chosen_by(read.plan().chosen_by())
                         .judged_by(answer.judged_by),
                 );
                 progress.answer = Some((way, answer));
@@ -600,7 +514,7 @@ impl ReadPage {
                 let is_final = failure.is_final();
                 progress.trace.push(
                     TraceStep::failed(&way, &failure, elapsed_ms, cost)
-                        .chosen_by(read.plan.chosen_by()),
+                        .chosen_by(read.plan().chosen_by()),
                 );
                 let answered_by = progress.answer.as_ref().map(|(way, _)| way.step());
                 if failure.supersedes(answered_by, progress.failure.as_ref()) {
@@ -625,7 +539,7 @@ impl ReadPage {
                 step,
                 &PageRequest {
                     timeout: time_left,
-                    ..read.page.clone()
+                    ..read.page().clone()
                 },
             )
             .await?;
@@ -668,7 +582,7 @@ impl ReadPage {
         mut extracted: ExtractedParts,
         step: ReadStep,
     ) -> StepAnswer {
-        let opinion = read.plan.verdict(
+        let opinion = read.plan().verdict(
             step,
             page.final_address(),
             &extracted,
@@ -677,7 +591,7 @@ impl ReadPage {
         let metadata = extracted.metadata.take();
         let answer = read
             .selection
-            .answer(&read.page.address, page.final_address(), extracted);
+            .answer(&read.page().address, page.final_address(), extracted);
         StepAnswer {
             final_address: page.final_address().clone(),
             status: page.status(),
@@ -688,26 +602,6 @@ impl ReadPage {
             judged_by: opinion.map(|opinion| opinion.by),
         }
     }
-}
-
-fn check_page(page: &PageOptions) -> Result<()> {
-    if let Some(selector) = &page.wait_for {
-        check_selector("page.wait_for", selector)?;
-    }
-    if page.actions.len() > MAX_ACTIONS {
-        return Err(DomainError::validation(
-            "page.actions",
-            format!("must be at most {MAX_ACTIONS} actions"),
-        ));
-    }
-    page.actions
-        .iter()
-        .enumerate()
-        .try_for_each(|(index, action)| {
-            action
-                .check()
-                .map_err(|error| error.within(&format!("page.actions[{index}]")))
-        })
 }
 
 async fn within<T>(

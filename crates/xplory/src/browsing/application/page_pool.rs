@@ -7,8 +7,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 use tracing::warn;
 
+use crate::access::contract::ProfileName;
 use crate::browsing::contract::{BrowseFailure, BrowseFailureKind, BrowseResult};
-use crate::browsing::domain::{BrowserEngine, BrowserPage, PageOptions, ProfileName, ProfileStore};
+use crate::browsing::domain::{BrowserEngine, BrowserPage, PageOptions, ProfileStore};
 use crate::kernel::DomainError;
 
 pub struct PagePool {

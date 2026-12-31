@@ -6,7 +6,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
-use xplory::access::contract::Caller;
+use xplory::access::contract::{Caller, ProfileName};
 use xplory::browsing::contract::{PageAction, SessionDto, SessionStep, Viewport};
 use xplory::kernel::Listed;
 use xplory::reading::contract::{
@@ -41,11 +41,16 @@ pub(crate) async fn open_session(
     Extension(caller): Extension<Caller>,
     ApiJson(request): ApiJson<OpenSessionRequest>,
 ) -> ApiResult<Response> {
+    let profile = request
+        .profile
+        .as_deref()
+        .map(ProfileName::new)
+        .transpose()?;
     let session = state
         .xplory
         .browsing
         .open_session
-        .execute(caller, request.profile, request.viewport)
+        .execute(caller, profile, request.viewport)
         .await?;
     Ok(charged(
         StatusCode::CREATED,

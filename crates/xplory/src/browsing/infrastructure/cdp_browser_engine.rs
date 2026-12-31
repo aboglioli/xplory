@@ -1008,7 +1008,7 @@ async fn record_exchanges(
             exchanges: recorded,
             due_bodies,
         } = recording;
-        let mut body_shares = BodyShares::new(MAX_CAPTURED_BODIES, filter.bodies_of.clone());
+        let mut body_shares = BodyShares::new(MAX_CAPTURED_BODIES, filter.bodies_of().to_vec());
         loop {
             let ready = tokio::select! {
                 biased;

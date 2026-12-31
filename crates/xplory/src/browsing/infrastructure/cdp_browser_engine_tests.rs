@@ -596,10 +596,12 @@ async fn a_real_browser_renders_acts_and_stays_behind_the_destination_policy() {
         .engine
         .open(&PageOptions {
             blocked: vec![BlockedResource::Image],
-            network: Some(NetworkFilter {
-                url_contains: vec!["/data.json".to_owned()],
-                bodies_of: vec![vec!["/data.json".to_owned()]],
-            }),
+            network: Some(
+                NetworkFilter::matching(&["/data.json".to_owned()])
+                    .unwrap()
+                    .with_bodies()
+                    .unwrap(),
+            ),
             ..options(&home, Vec::new(), false)
         })
         .await

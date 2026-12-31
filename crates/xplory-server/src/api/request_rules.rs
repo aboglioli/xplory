@@ -1,9 +1,7 @@
 use serde_json::{Map, Value, json};
+use xplory::browsing::contract::NetworkFilter;
+use xplory::reading::domain::{MAX_FIELDS, MAX_LABEL_CHARS, MAX_QUERIES, MAX_QUERY_CHARS};
 
-const LONGEST_NAME: u64 = 64;
-const LONGEST_QUERY: u64 = 500;
-const MOST_QUERIES: u64 = 10;
-const MOST_FIELDS: u64 = 40;
 const NOT_BLANK: &str = "\\S";
 
 pub(super) fn describe_request_rules(document: &mut Value) {
@@ -18,16 +16,16 @@ pub(super) fn describe_request_rules(document: &mut Value) {
 }
 
 fn rules() -> Vec<(&'static str, Value)> {
-    let name = json!({ "minLength": 1, "maxLength": LONGEST_NAME, "pattern": NOT_BLANK });
+    let name = json!({ "minLength": 1, "maxLength": MAX_LABEL_CHARS, "pattern": NOT_BLANK });
     let fields = json!({
         "minProperties": 1,
-        "maxProperties": MOST_FIELDS,
+        "maxProperties": MAX_FIELDS,
         "propertyNames": name
     });
     let query = json!({
         "type": "string",
         "minLength": 1,
-        "maxLength": LONGEST_QUERY,
+        "maxLength": MAX_QUERY_CHARS,
         "pattern": NOT_BLANK
     });
     let text_options = json!({ "main_content": false, "max_chars": null, "offset": 0 });
@@ -51,7 +49,7 @@ fn rules() -> Vec<(&'static str, Value)> {
             "select":{"not":{"anyOf":[{"required":["text"]},{"required":["markdown"]},{"required":["html"]}]}}
         }}
     ]}});
-    let substring = json!({"maxLength":200,"pattern":NOT_BLANK});
+    let substring = json!({"maxLength":NetworkFilter::LONGEST_TEXT,"pattern":NOT_BLANK});
     let scope = json!({"pattern":NOT_BLANK});
     vec![
         ("ReadPageRequest", combination.clone()),
@@ -114,7 +112,7 @@ fn rules() -> Vec<(&'static str, Value)> {
         ),
         (
             "AskedWith_NetworkOptions/oneOf/1/properties/filters",
-            json!({"minProperties":1,"maxProperties":10,"propertyNames":name}),
+            json!({"minProperties":1,"maxProperties":NetworkFilter::MOST_TOGETHER,"propertyNames":name}),
         ),
         (
             "AskedWith_NetworkOptions/oneOf/1/properties/url_contains/items",
@@ -178,7 +176,7 @@ fn rules() -> Vec<(&'static str, Value)> {
                     "type": "object",
                     "additionalProperties": query,
                     "minProperties": 1,
-                    "maxProperties": MOST_QUERIES,
+                    "maxProperties": MAX_QUERIES,
                     "propertyNames": name
                 }]
             }),
@@ -203,8 +201,79 @@ fn only(defaults: &Value, beside: &[&str]) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use xplory::reading::application::{DescribeLimits, ReadSettings};
+
     use super::super::meta::DESCRIPTION;
     use super::*;
+
+    const SET_BY_THE_SERVER: [&str; 5] = [
+        "limits.snapshot_chars",
+        "reads.content.bytes",
+        "select.html.max_chars",
+        "select.markdown.max_chars",
+        "select.text.max_chars",
+    ];
+    const SAID_ONLY_IN_THE_ANSWER: [&str; 1] = ["select.network.bytes"];
+
+    #[test]
+    fn the_description_states_every_fixed_limit_the_library_keeps() {
+        let places = BTreeMap::from([
+            (
+                "follow.max_depth",
+                "AskedWith_FollowOptions/oneOf/1/properties/max_depth/maximum",
+            ),
+            (
+                "follow.max_pages",
+                "AskedWith_FollowOptions/oneOf/1/properties/max_pages/maximum",
+            ),
+            (
+                "limits.max_seconds",
+                "BatchLimits/properties/max_seconds/maximum",
+            ),
+            ("page.actions", "PageOptions/properties/actions/maxItems"),
+            ("reads", "ReadPagesRequest/properties/reads/maxItems"),
+            (
+                "select.fields",
+                "SelectOptions/properties/fields/maxProperties",
+            ),
+            (
+                "select.fields.max_chars",
+                "FieldRuleSpec/properties/max_chars/maximum",
+            ),
+            (
+                "select.matches.limit",
+                "MatchesOptions/properties/limit/maximum",
+            ),
+            (
+                "select.matches.max_chars",
+                "MatchesOptions/properties/max_chars/maximum",
+            ),
+            ("select.matches.query", "QuerySpec/oneOf/1/maxProperties"),
+            (
+                "select.network.filters",
+                "AskedWith_NetworkOptions/oneOf/1/properties/filters/maxProperties",
+            ),
+            (
+                "select.network.url_contains",
+                "AskedWith_NetworkOptions/oneOf/1/properties/url_contains/maxItems",
+            ),
+        ]);
+        let limits = DescribeLimits::new(ReadSettings::default());
+        for (option, most) in limits.of_a_read().into_iter().chain(limits.of_a_batch()) {
+            if SET_BY_THE_SERVER.contains(&option) || SAID_ONLY_IN_THE_ANSWER.contains(&option) {
+                continue;
+            }
+            let place = places
+                .get(option)
+                .unwrap_or_else(|| panic!("no place in the description is known for {option}"));
+            let stated = DESCRIPTION
+                .pointer(&format!("/components/schemas/{place}"))
+                .and_then(Value::as_u64);
+            assert_eq!(stated, Some(most), "{option} at {place}");
+        }
+    }
 
     #[test]
     fn every_rule_is_in_the_description_as_served() {

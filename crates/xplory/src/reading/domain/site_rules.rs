@@ -62,6 +62,27 @@ impl SiteRules {
         Self(rules)
     }
 
+    pub fn proxy_for(
+        &self,
+        address: &WebAddress,
+        asked: Option<String>,
+        available: &[String],
+    ) -> Result<Option<String>> {
+        let proxy = asked.or_else(|| {
+            self.for_host(address.host())
+                .and_then(|site| site.proxy.clone())
+        });
+        if let Some(name) = &proxy
+            && !available.contains(name)
+        {
+            return Err(DomainError::validation(
+                "request.proxy",
+                format!("this server has no proxy named {name}"),
+            ));
+        }
+        Ok(proxy)
+    }
+
     pub fn for_host(&self, host: &str) -> Option<&SiteRule> {
         self.0.iter().find(|rule| rule.covers(host))
     }

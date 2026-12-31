@@ -6,9 +6,10 @@ use chrono::{DateTime, Utc};
 use eventuary::AggregateVersion;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
+use tracing::warn;
 use uuid::Uuid;
 
-use crate::access::contract::{Capability, KeyId};
+use crate::access::contract::{Capability, KeyId, ProfileName};
 use crate::access::domain::{
     Key, KeyLimits, KeyName, KeyPrefix, KeyRepository, KeyTokenHash, RestoreKey,
 };
@@ -83,7 +84,7 @@ impl KeyRepository for PostgresKeyRepository {
             .iter()
             .map(|c| c.as_str().to_owned())
             .collect();
-        let profiles: Vec<String> = key.profiles().iter().cloned().collect();
+        let profiles: Vec<String> = key.profiles().iter().map(ToString::to_string).collect();
         let written = match changes.expected() {
             None => sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO access.keys ({COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
@@ -135,8 +136,9 @@ fn key_from_row(row: &PgRow) -> Result<Key> {
     let concurrent_requests: i32 = row.try_get("concurrent_requests").map_err(database_error)?;
     let daily_cost: i64 = row.try_get("daily_cost").map_err(database_error)?;
     let version: i64 = row.try_get("version").map_err(database_error)?;
+    let id = KeyId::new(row.try_get::<Uuid, _>("id").map_err(database_error)?);
     Key::new(RestoreKey {
-        id: KeyId::new(row.try_get::<Uuid, _>("id").map_err(database_error)?),
+        id,
         name: KeyName::new(row.try_get::<&str, _>("name").map_err(database_error)?)?,
         prefix: KeyPrefix::new(row.try_get::<&str, _>("prefix").map_err(database_error)?)
             .map_err(|_| corrupt("prefix"))?,
@@ -148,7 +150,16 @@ fn key_from_row(row: &PgRow) -> Result<Key> {
             .iter()
             .map(|text| Capability::from_str(text))
             .collect::<Result<_>>()?,
-        profiles: profiles.into_iter().collect(),
+        profiles: profiles
+            .iter()
+            .filter_map(|name| match ProfileName::new(name) {
+                Ok(name) => Some(name),
+                Err(_) => {
+                    warn!(%id, "a stored key grants a profile no profile can be named");
+                    None
+                }
+            })
+            .collect(),
         limits: KeyLimits::new(
             u32::try_from(requests_per_minute).map_err(|_| corrupt("requests_per_minute"))?,
             u32::try_from(concurrent_requests).map_err(|_| corrupt("concurrent_requests"))?,

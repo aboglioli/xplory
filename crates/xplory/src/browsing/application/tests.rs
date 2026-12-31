@@ -10,14 +10,14 @@ use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 use xplory_address::WebAddress;
 
-use crate::access::contract::{Budget, Caller, Capability, KeyId};
+use crate::access::contract::{Budget, Caller, Capability, KeyId, ProfileName};
 use crate::access::infrastructure::MemoryBudgetKeeper;
 use crate::browsing::contract::{
     BrowseFailure, BrowseFailureKind, BrowseResult, NetworkFilter, PageAction, RenderFailure,
     RenderPageCommand, RenderedPageDto, RunSessionCommand, SessionStep, SessionStepCommand,
     SessionView, Viewport,
 };
-use crate::browsing::domain::{BrowserCookie, DestinationGuard, ProfileName, ProfileStore};
+use crate::browsing::domain::{BrowserCookie, DestinationGuard, ProfileStore};
 use crate::browsing::infrastructure::{MemoryBrowserEngine, MemoryPageScript, MemoryProfileStore};
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 
@@ -116,6 +116,10 @@ fn fixture() -> Fixture {
     }
 }
 
+fn profile(name: &str) -> ProfileName {
+    ProfileName::new(name).unwrap()
+}
+
 fn caller(key: u128, capabilities: &[Capability], profiles: &[&str]) -> Caller {
     Caller::new(
         KeyId::new(Uuid::from_u128(key)),
@@ -123,7 +127,7 @@ fn caller(key: u128, capabilities: &[Capability], profiles: &[&str]) -> Caller {
         capabilities.iter().copied().collect(),
         profiles
             .iter()
-            .map(|name| (*name).to_owned())
+            .map(|name| profile(name))
             .collect::<BTreeSet<_>>(),
     )
 }
@@ -237,14 +241,14 @@ async fn a_failed_action_still_closes_the_tab() {
 #[tokio::test]
 async fn a_profile_lends_its_cookies_and_keeps_the_ones_the_page_set() {
     let fixture = fixture();
-    let name = ProfileName::new("shop").unwrap();
+    let name = profile("shop");
     fixture
         .profiles
         .save(&name, &[cookie("remembered")])
         .await
         .unwrap();
     let mut command = render(PAGE);
-    command.profile = Some("shop".to_owned());
+    command.profile = Some(profile("shop"));
     fixture
         .application
         .render_page
@@ -256,7 +260,7 @@ async fn a_profile_lends_its_cookies_and_keeps_the_ones_the_page_set() {
     let names: Vec<&str> = stored.iter().map(|cookie| cookie.name.as_str()).collect();
     assert_eq!(names, ["remembered", "session"]);
     let mut unknown = render(PAGE);
-    unknown.profile = Some("nobody".to_owned());
+    unknown.profile = Some(profile("nobody"));
     let unknown = fixture.application.render_page.execute(unknown).await;
     assert_eq!(kind_of(unknown), BrowseFailureKind::Unavailable);
 }
@@ -266,18 +270,18 @@ async fn a_profile_serves_one_page_at_a_time() {
     let fixture = fixture();
     fixture
         .profiles
-        .save(&ProfileName::new("shop").unwrap(), &[cookie("remembered")])
+        .save(&profile("shop"), &[cookie("remembered")])
         .await
         .unwrap();
     let owner = caller(1, &[Capability::Render, Capability::Profile], &["shop"]);
     let session = fixture
         .application
         .open_session
-        .execute(owner.clone(), Some("shop".to_owned()), None)
+        .execute(owner.clone(), Some(profile("shop")), None)
         .await
         .unwrap();
     let mut command = render(PAGE);
-    command.profile = Some("shop".to_owned());
+    command.profile = Some(profile("shop"));
     let busy = fixture
         .application
         .render_page
@@ -305,7 +309,7 @@ async fn an_opening_nobody_waits_for_frees_its_profile_and_its_tab() {
     let fixture = fixture();
     fixture
         .profiles
-        .save(&ProfileName::new("shop").unwrap(), &[cookie("remembered")])
+        .save(&profile("shop"), &[cookie("remembered")])
         .await
         .unwrap();
     let owner = caller(1, &[Capability::Render, Capability::Profile], &["shop"]);
@@ -315,13 +319,13 @@ async fn an_opening_nobody_waits_for_frees_its_profile_and_its_tab() {
         fixture
             .application
             .open_session
-            .execute(owner, Some("shop".to_owned()), None),
+            .execute(owner, Some(profile("shop")), None),
     )
     .await;
     assert!(abandoned.is_err());
     fixture.engine.let_openings_through();
     let mut command = render(PAGE);
-    command.profile = Some("shop".to_owned());
+    command.profile = Some(profile("shop"));
     let mut is_free = false;
     for _ in 0..100 {
         let outcome = fixture
@@ -593,7 +597,7 @@ async fn sessions_belong_to_their_key_and_are_limited_per_key() {
         fixture
             .application
             .open_session
-            .execute(stranger, Some("shop".to_owned()), None)
+            .execute(stranger, Some(profile("shop")), None)
             .await
             .unwrap_err()
             .code(),

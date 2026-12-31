@@ -8,17 +8,16 @@ use crate::reading::contract::{
     AskedWith, ExchangeDto, NetworkBodyOptions, NetworkDto, NetworkOptions,
 };
 use crate::reading::domain::{
-    ContentAllowance, DataPicker, FieldRules, NetworkExchange, Picked, SelectionGap,
+    ContentAllowance, DataPicker, FieldRules, MAX_LABEL_CHARS, NetworkExchange, Picked,
+    SelectionGap, is_label,
 };
 
 use super::encoded_size::encoded_size;
 use super::field_rules_parser::field_rules;
 use super::read_dto::ReadAnswer;
 
-pub(super) const MAX_ADDRESS_TEXTS: usize = 10;
-pub(super) const MAX_FILTERS: usize = 10;
 pub(super) const MAX_NETWORK_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ADDRESS_TEXT_CHARS: usize = 200;
+const MOST_FILTERS: usize = NetworkFilter::MOST_TOGETHER;
 const FILTERS: &str = "select.network.filters";
 
 pub(super) struct NetworkSelection {
@@ -71,20 +70,19 @@ impl NetworkSelection {
                 "put the options inside each named filter",
             ));
         }
-        if !(1..=MAX_FILTERS).contains(&filters.len()) {
+        if !(1..=MOST_FILTERS).contains(&filters.len()) {
             return Err(DomainError::validation(
                 FILTERS,
-                format!("must name between 1 and {MAX_FILTERS} filters"),
+                format!("must name between 1 and {MOST_FILTERS} filters"),
             ));
         }
         let mut named = BTreeMap::new();
-        let mut combined = NetworkFilter::everything();
         let mut has_overview = false;
         for (label, asked) in filters {
-            if label.trim().is_empty() || label.chars().count() > 64 {
+            if !is_label(label) {
                 return Err(DomainError::validation(
                     FILTERS,
-                    "each name must have 1 to 64 nonblank characters",
+                    format!("each name must have 1 to {MAX_LABEL_CHARS} nonblank characters"),
                 ));
             }
             let path = format!("{FILTERS}.{label}");
@@ -104,19 +102,10 @@ impl NetworkSelection {
                     }
                 }
             };
-            combined
-                .url_contains
-                .extend_from_slice(&output.filter.url_contains);
-            combined
-                .bodies_of
-                .extend_from_slice(&output.filter.bodies_of);
             named.insert(label.clone(), output);
         }
-        if has_overview {
-            combined.url_contains.clear();
-        }
         Ok(Self {
-            filter: combined,
+            filter: NetworkFilter::any_of(named.values().map(|output| &output.filter)),
             outputs: NetworkOutputs::Named(named),
         })
     }
@@ -235,27 +224,12 @@ fn projection(
     body: Option<&AskedWith<NetworkBodyOptions>>,
     picker: &dyn DataPicker,
 ) -> Result<NetworkProjection> {
-    if addresses.len() > MAX_ADDRESS_TEXTS {
-        return Err(DomainError::validation(
-            format!("{path}.url_contains"),
-            format!("takes at most {MAX_ADDRESS_TEXTS} texts"),
-        ));
-    }
-    if let Some(index) = addresses
-        .iter()
-        .position(|text| text.trim().is_empty() || text.chars().count() > MAX_ADDRESS_TEXT_CHARS)
-    {
-        return Err(DomainError::validation(
-            format!("{path}.url_contains[{index}]"),
-            format!("must hold 1 to {MAX_ADDRESS_TEXT_CHARS} characters of an address"),
-        ));
-    }
-    if body.is_some() && addresses.is_empty() {
-        return Err(DomainError::validation(
-            format!("{path}.body"),
-            "needs url_contains: say which addresses to keep the bodies of",
-        ));
-    }
+    let filter = NetworkFilter::matching(addresses)
+        .and_then(|filter| match body {
+            Some(_) => filter.with_bodies(),
+            None => Ok(filter),
+        })
+        .map_err(|error| error.within(path))?;
     let field_path = format!("{path}.body.fields");
     let fields = body
         .and_then(AskedWith::options)
@@ -264,11 +238,5 @@ fn projection(
     if let Some(rules) = &fields {
         picker.check_rules(&field_path, rules)?;
     }
-    Ok(NetworkProjection {
-        filter: NetworkFilter {
-            url_contains: addresses.to_vec(),
-            bodies_of: body.iter().map(|_| addresses.to_vec()).collect(),
-        },
-        fields,
-    })
+    Ok(NetworkProjection { filter, fields })
 }

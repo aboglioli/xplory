@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use eventuary::{AggregateVersion, Changes, EventCollector, OrganizationId};
 
-use crate::access::contract::{Caller, Capability, KeyId, KeyIssued, KeyRevoked};
+use crate::access::contract::{Caller, Capability, KeyId, KeyIssued, KeyRevoked, ProfileName};
 use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 
 use super::key_limits::KeyLimits;
@@ -16,7 +16,7 @@ pub struct Key {
     prefix: KeyPrefix,
     token_hash: KeyTokenHash,
     capabilities: BTreeSet<Capability>,
-    profiles: BTreeSet<String>,
+    profiles: BTreeSet<ProfileName>,
     limits: KeyLimits,
     expires_at: Option<DateTime<Utc>>,
     issued_at: DateTime<Utc>,
@@ -30,7 +30,7 @@ pub struct RestoreKey {
     pub prefix: KeyPrefix,
     pub token_hash: KeyTokenHash,
     pub capabilities: BTreeSet<Capability>,
-    pub profiles: BTreeSet<String>,
+    pub profiles: BTreeSet<ProfileName>,
     pub limits: KeyLimits,
     pub expires_at: Option<DateTime<Utc>>,
     pub issued_at: DateTime<Utc>,
@@ -43,7 +43,7 @@ pub struct KeyGrant {
     pub prefix: KeyPrefix,
     pub token_hash: KeyTokenHash,
     pub capabilities: BTreeSet<Capability>,
-    pub profiles: BTreeSet<String>,
+    pub profiles: BTreeSet<ProfileName>,
     pub limits: KeyLimits,
     pub expires_at: Option<DateTime<Utc>>,
 }
@@ -77,7 +77,7 @@ impl Key {
                 name: grant.name.as_str().to_owned(),
                 prefix: grant.prefix.as_str().to_owned(),
                 capabilities: grant.capabilities.iter().copied().collect(),
-                profiles: grant.profiles.iter().cloned().collect(),
+                profiles: grant.profiles.iter().map(ToString::to_string).collect(),
                 requests_per_minute: grant.limits.requests_per_minute(),
                 concurrent_requests: grant.limits.concurrent_requests(),
                 daily_cost: grant.limits.daily_cost(),
@@ -187,7 +187,7 @@ impl Key {
         &self.capabilities
     }
 
-    pub fn profiles(&self) -> &BTreeSet<String> {
+    pub fn profiles(&self) -> &BTreeSet<ProfileName> {
         &self.profiles
     }
 
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn profiles_need_the_profile_capability() {
         let mut with_profiles = grant(&[Capability::Read]);
-        with_profiles.profiles = BTreeSet::from(["shop".to_owned()]);
+        with_profiles.profiles = BTreeSet::from([ProfileName::new("shop").unwrap()]);
         assert!(Key::issue(with_profiles, &MemoryIdGenerator::new(), &clock()).is_err());
     }
 

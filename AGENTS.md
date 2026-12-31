@@ -67,6 +67,12 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   rules off: `Selection::extract` asks the `PageInspector` for them. `HtmlDocumentExtractor` gives them, so a page is parsed once.
 - A heuristic advises and `ReadPlan` decides. No opinion overrides an explicit `page.render`, opens a browser the caller may not use, sends a
   document that is not a page to one, or doubts what a browser read. A changed verdict reaches a cached answer only when it expires.
+- `PreparedRead::new` is the only way to turn a request into a page request, a plan and a cost. It holds the rules between the options and what the
+  caller may do, so `ReadPage` only parses the selection and walks the plan. A rule about a new option goes there, or in the value it is about.
+- A limit is written once, beside the rule that enforces it: the value it is about or, for the size of a batch or of an answer, the use case. `DescribeLimits` publishes it and `request_rules.rs` states it in the API description;
+  a test fails when a fixed limit is not stated or differs.
+- A profile is a `ProfileName` (`access::contract`) from the key to the page. Text becomes one where it enters. A stored key that names one no
+  profile can have still works, without it.
 - A way to get a page is a `PageSource`: `FetchPageSource` for the plain request, `LocalBrowserPageSource` for the browser. `ReadPage`
   walks the plan and never knows which one answers; the first source that takes a step gets it, and an application's own come first. A source
   is trusted: it keeps the destination policy and `robots.txt` itself, because `PageSources` cannot check a connection it does not see.
@@ -221,7 +227,7 @@ pull request says what was traded for what.
 
 ## Code style
 
-- **No comments.** Names, types and tests carry the meaning. No TODOs.
+- **No comments.** Names, types and tests carry the meaning. No TODOs. `just arch` refuses them in production code; `///` is only for what the API description or the command help says.
 - Return early; no `else` after `return`.
 - A lint exception is `#[expect(lint, reason = "…")]`, never a bare `#[allow]`.
 - Import types and use the short name. Order: std, external crates, workspace crates, `crate::`.
