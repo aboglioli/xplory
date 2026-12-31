@@ -40,6 +40,35 @@ impl PostgresWatchRepository {
     }
 }
 
+impl PostgresWatchRepository {
+    async fn first_readable(
+        &self,
+        condition: &'static str,
+        now: Option<DateTime<Utc>>,
+        limit: usize,
+    ) -> Result<Vec<Watch>> {
+        let mut unreadable = 0;
+        loop {
+            let asked = limit.saturating_add(unreadable);
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {COLUMNS} FROM watching.watches \
+                 WHERE removed_at IS NULL AND {condition} ORDER BY next_check_at, id LIMIT $1"
+            )))
+            .bind(row_limit(asked))
+            .bind(now)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(database_error)?;
+            let mut watches: Vec<Watch> = rows.iter().filter_map(readable_watch).collect();
+            if watches.len() >= limit || rows.len() < asked {
+                watches.truncate(limit);
+                return Ok(watches);
+            }
+            unreadable = rows.len() - watches.len();
+        }
+    }
+}
+
 #[async_trait]
 impl WatchRepository for PostgresWatchRepository {
     async fn find(&self, id: &WatchId) -> Result<Option<Watch>> {
@@ -56,43 +85,33 @@ impl WatchRepository for PostgresWatchRepository {
     }
 
     async fn list(&self, owner: Option<KeyId>) -> Result<Vec<Watch>> {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM watching.watches \
              WHERE removed_at IS NULL AND ($1::uuid IS NULL OR owner = $1) ORDER BY created_at, id"
         )))
         .bind(owner.map(|owner| owner.as_uuid()))
         .fetch_all(&self.pool)
         .await
-        .map_err(database_error)?
-        .iter()
-        .map(watch_from_row)
-        .collect()
+        .map_err(database_error)?;
+        Ok(rows.iter().filter_map(readable_watch).collect())
     }
 
     async fn due(&self, now: DateTime<Utc>, limit: usize) -> Result<Vec<Watch>> {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM watching.watches \
-             WHERE removed_at IS NULL AND paused_because IS NULL AND next_check_at <= $1 \
-             ORDER BY next_check_at, id LIMIT $2"
-        )))
-        .bind(now)
-        .bind(row_limit(limit))
-        .fetch_all(&self.pool)
+        self.first_readable(
+            "paused_because IS NULL AND next_check_at <= $2",
+            Some(now),
+            limit,
+        )
         .await
-        .map_err(database_error)?;
-        Ok(rows.iter().filter_map(readable_watch).collect())
     }
 
     async fn with_a_due_notice(&self, limit: usize) -> Result<Vec<Watch>> {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM watching.watches \
-             WHERE removed_at IS NULL AND due_notice IS NOT NULL ORDER BY next_check_at, id LIMIT $1"
-        )))
-        .bind(row_limit(limit))
-        .fetch_all(&self.pool)
+        self.first_readable(
+            "due_notice IS NOT NULL AND $2::timestamptz IS NULL",
+            None,
+            limit,
+        )
         .await
-        .map_err(database_error)?;
-        Ok(rows.iter().filter_map(readable_watch).collect())
     }
 
     async fn checks(
@@ -229,7 +248,7 @@ fn readable_watch(row: &PgRow) -> Option<Watch> {
     watch_from_row(row)
         .inspect_err(|error| {
             let id = row.try_get::<Uuid, _>("id").ok();
-            tracing::error!(watch = ?id, %error, "a stored watch cannot be restored and is not checked");
+            tracing::error!(watch = ?id, %error, "a stored watch cannot be restored and is left out");
         })
         .ok()
 }

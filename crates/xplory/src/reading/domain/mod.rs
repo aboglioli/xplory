@@ -60,4 +60,4 @@ pub use request_fingerprinter::RequestFingerprinter;
 pub use requested_parts::{Part, RequestedParts};
 pub use site_metadata_resolver::SiteMetadataResolver;
 pub use site_rules::{SiteRule, SiteRules};
-pub use text_window::TextWindow;
+pub use text_window::{RetainedText, TextCut, TextWindow};

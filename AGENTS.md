@@ -62,7 +62,8 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
 - A way to get a page is a `PageSource`: `FetchPageSource` for the plain request, `LocalBrowserPageSource` for the browser. `ReadPage`
   walks the plan and never knows which one answers; the first source that takes a step gets it, and an application's own come first. A source
   is trusted: it keeps the destination policy and `robots.txt` itself, because `PageSources` cannot check a connection it does not see.
-  `PageSources` refuses an error status and a page larger than the limit, whoever got it.
+  `PageSources` refuses an error status, a page larger than the limit and a page without something the request asked for, whoever got it. A request
+  without `timeout` leaves the time to the source.
 - Direct reads, batches, link traversal, script reads and page watches use the same `ReadPage`; other contexts reach it through `ReadingFacade`.
   A watch asks for fresh content and decides what to compare, never how to acquire it. An open session already has a page: it uses the same `Selection` to extract and assess it
   without navigating again.
@@ -78,6 +79,7 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   even if that step failed or ran out of time or budget. Do not put the budget in the cache key.
 - `limits.snapshot_chars` opts into a bounded prefix of each selected textual representation after extraction. A snapshot lives
   inside the stored answer, not in another cache. `GetRead` checks ownership before slicing it. It never navigates or charges again.
+  It keeps the length of the whole part beside the prefix (`RetainedText`), so every slice says when the text went on.
 - `timeout_ms` is one deadline for the whole read. A way that has no time left is skipped, and a thinner answer already
   found is kept.
 - The daily cost ledger and the request limiter are counters, not aggregates, and record no events. The
@@ -134,8 +136,8 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
 - A session has one call: the whole request is checked, then its steps run, then the page is read, all under one lease of the session, so
   two calls never mix.
 - `WatchedRead` is what a watch may ask of a page, checked when it is built and again when a row is restored. `WatchedSourceReader` only says what
-  the source answered; `WatchedSource::observation_in` decides whether that can be compared. A row that cannot be restored is logged and skipped,
-  so one watch never stops the others.
+  the source answered; `WatchedSource::observation_in` decides whether that can be compared. A row that cannot be restored is logged and left out
+  of lists and checks, and never takes the place of another, so one watch never stops the others.
 - `WatchedSource::without_secrets` is what leaves a watch, in its answers and in its events. Each option group hides its own secrets by naming every
   field, so a new option does not compile until someone decides.
 - A watch compares exactly one thing: one part of `read.select`, or what the program in `run` returns. It never answers the values of headers,

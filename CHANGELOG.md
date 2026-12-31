@@ -8,8 +8,13 @@ The first version. Nothing has been released yet.
 
 - An insufficient answer cannot be reused if a later source in the plan was skipped or failed. It remains available by id.
 - `limits.snapshot_chars` opts into bounded, immutable prefixes of selected text, Markdown and HTML. Use `part`, `offset` and
-  `max_chars` on `GET /v1/reads/{id}` to read another slice for free. Existing HTTP requests need no change. Rust struct literals
+  `max_chars` on `GET /v1/reads/{id}` to read another slice for free. A slice says how long the whole part was, so a kept prefix is never
+  taken for all of it. Existing HTTP requests need no change. Rust struct literals
   for `LimitOptions`, `GetReadQuery` and `ReadNoteDto` gain `snapshot_chars`, `snapshot` and `retained_chars` respectively.
+- A site rule with `render = true` is a preference: without a browser, the site is read with a plain request.
+- An own page source that leaves out what the request asked for, or gives more bytes than the limit, did not answer: the next way is tried.
+  `Xplory::can_render` tells whether pages can be opened in a browser, and an own browser engine works behind the policy proxy in any build.
+- The description served at `/openapi.json` declares every parameter where it is sent, and publishes no default that a request cannot send.
 - `/metrics` reports available browser slots, expired reads, removed bodies, retention errors and idle session cleanup outcomes.
 
 - `POST /v1/reads` reads one page the cheapest way that can answer: the site's own description (oEmbed), the start of
@@ -35,7 +40,7 @@ The first version. Nothing has been released yet.
   read, including a scripted route in a URL fragment, or spend the budget needed for that page.
 - Session selections report the same loading and sign-in signals as reads of the same content without reopening the page.
 - A sign-in or consent page gets a `gated` note. Fields, text and Markdown still showing a loading message get a `placeholder` note.
-  A watch takes both as a failed check. “Loading price...” is a loading message; headlines such as
+  A watch takes both as a failed check. “Loading price...”, “Loading 45%” and “Loading results, please wait” are loading messages; headlines such as
   “Loading dock hours” are ordinary content.
 - Chromium checks action selectors before target navigation or the first step of a session request.
 - Missing optional fields no longer count as evidence against a sign-in page. Required fields showing loading placeholders can trigger rendering.

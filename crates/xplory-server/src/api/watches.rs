@@ -85,6 +85,7 @@ pub(crate) struct ChangeWatchRequest {
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ListWatchesParams {
     /// Watches of every key; needs the admin capability.
@@ -92,6 +93,7 @@ pub(crate) struct ListWatchesParams {
 }
 
 #[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ListChecksParams {
     /// The `next_cursor` of the page before this one.
@@ -209,6 +211,7 @@ pub(crate) async fn list_watches(
     get,
     path = "/v1/watches/{id}",
     tag = "watches",
+    params(("id" = String, Path, description = "The id of a watch")),
     responses((status = 200, body = WatchDto), (status = 404, body = ProblemBody)),
     security(("key" = []))
 )]
@@ -230,6 +233,7 @@ pub(crate) async fn get_watch(
     delete,
     path = "/v1/watches/{id}",
     tag = "watches",
+    params(("id" = String, Path, description = "The id of a watch")),
     responses((status = 204), (status = 404, body = ProblemBody)),
     security(("key" = []))
 )]
@@ -251,6 +255,7 @@ pub(crate) async fn remove_watch(
     patch,
     path = "/v1/watches/{id}",
     tag = "watches",
+    params(("id" = String, Path, description = "The id of a watch")),
     request_body = ChangeWatchRequest,
     responses((status = 200, description = "A watch made active again is checked at once", body = WatchDto), (status = 404, body = ProblemBody)),
     security(("key" = []))
@@ -274,6 +279,7 @@ pub(crate) async fn change_watch(
     post,
     path = "/v1/watches/{id}/checks",
     tag = "watches",
+    params(("id" = String, Path, description = "The id of a watch")),
     responses((status = 200, description = "The watch after checking it now", body = WatchDto), (status = 404, body = ProblemBody)),
     security(("key" = []))
 )]
@@ -295,7 +301,7 @@ pub(crate) async fn check_watch(
     get,
     path = "/v1/watches/{id}/checks",
     tag = "watches",
-    params(ListChecksParams),
+    params(("id" = String, Path, description = "The id of a watch"), ListChecksParams),
     responses((status = 200, description = "What each check saw, newest first", body = Listed<WatchCheckDto>), (status = 404, body = ProblemBody)),
     security(("key" = []))
 )]

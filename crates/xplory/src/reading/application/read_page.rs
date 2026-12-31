@@ -404,6 +404,7 @@ impl ReadPage {
                 },
                 proxy,
                 document,
+                should_keep_what_was_sent: selection.parts().contains(Part::File),
                 live,
             },
             selection,

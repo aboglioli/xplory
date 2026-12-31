@@ -87,11 +87,9 @@ pub struct PageOptions {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LimitOptions {
-    #[serde(
-        default,
-        deserialize_with = "given",
-        skip_serializing_if = "Option::is_none"
-    )]
+    /// Keep up to this many characters of each `text`, `markdown` and `html` selected, to read on for free with
+    /// `GET /v1/reads/{id}?part=...`. It is kept as long as the read, and may hold more than the answer shows.
+    #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(minimum = 1, nullable = false))]
     pub snapshot_chars: Option<usize>,
     /// Accept an answer to the same request this old. 0 always asks the site again.

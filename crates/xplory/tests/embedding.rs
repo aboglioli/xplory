@@ -14,7 +14,7 @@ use xplory::reading::domain::{
 use xplory::search::contract::{SearchFacade, SearchWebRequest};
 use xplory::search::domain::{SearchRequest, SearchResult, WebSearcher};
 use xplory::watching::domain::WatchedRead;
-use xplory::{Xplory, XplorySettings};
+use xplory::{BrowserSettings, Xplory, XplorySettings};
 use xplory_address::WebAddress;
 
 const PAGE: &str = "<html><head><title>Nova</title></head><body><main><h1>Nova headphones</h1>\
@@ -129,6 +129,12 @@ async fn an_application_brings_its_own_page_source_and_searcher() {
         *archive.asked.lock().unwrap(),
         ["https://shop.example/p/1".to_owned()]
     );
+    let file = read(
+        &xplory,
+        json!({ "url": "https://shop.example/p/2", "select": { "file": true } }),
+    )
+    .await;
+    assert!(!file.ok, "the archive has no file to give");
     assert!(xplory.can_search());
     let request: SearchWebRequest = from_value(json!({ "query": "nova" })).unwrap();
     let found = xplory.search.search(caller(), request).await.unwrap();
@@ -149,12 +155,24 @@ async fn an_application_brings_its_own_browser() {
     );
     let without = Xplory::start(settings()).await.unwrap();
     assert!(!without.can_render());
-    let xplory = Xplory::builder(settings())
+    let behind_the_policy_proxy = XplorySettings {
+        browser: Some(BrowserSettings {
+            endpoint: "http://127.0.0.1:9".to_owned(),
+            proxy_listen: "127.0.0.1:0".parse().unwrap(),
+            proxy_address: None,
+            user_agent: None,
+            connect_timeout: Duration::from_secs(1),
+            command_timeout: Duration::from_secs(1),
+        }),
+        ..settings()
+    };
+    let xplory = Xplory::builder(behind_the_policy_proxy)
         .browser_engine(engine)
         .start()
         .await
         .unwrap();
     assert!(xplory.can_render());
+    assert!(xplory.browser_traffic().is_some());
 }
 
 #[test]

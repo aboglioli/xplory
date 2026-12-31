@@ -328,7 +328,9 @@ impl ReadPlan {
         let preferred = site
             .map(|site| site.render)
             .filter(|render| asked == RenderPolicy::Automatic && *render != asked)
-            .filter(|render| *render != RenderPolicy::Required || sources.can_render)
+            .filter(|render| {
+                *render != RenderPolicy::Required || browser != BrowserUse::Unavailable
+            })
             .and_then(|render| Self::new(render, needs, browser).ok());
         let mut plan = match preferred {
             Some(plan) => plan,
@@ -853,6 +855,14 @@ mod tests {
                     ..sources
                 },
             ),
+            plan(
+                metadata,
+                RenderPolicy::Automatic,
+                ReadSources {
+                    has_browser: false,
+                    ..sources
+                },
+            ),
         ] {
             assert_eq!(
                 direct.steps(),
@@ -861,6 +871,18 @@ mod tests {
             assert_eq!(direct.description_role(), DescriptionRole::Answer);
             assert_eq!(direct.page_to_reserve(), None);
         }
+        let asked_by_the_caller = plan(
+            metadata,
+            RenderPolicy::Required,
+            ReadSources {
+                has_browser: false,
+                ..sources
+            },
+        );
+        assert_eq!(
+            asked_by_the_caller.steps(),
+            &[ReadStep::Site, ReadStep::Browser]
+        );
         let fallback = plan(
             &[Part::Metadata, Part::File],
             RenderPolicy::Automatic,

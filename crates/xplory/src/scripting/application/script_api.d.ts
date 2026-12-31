@@ -188,8 +188,9 @@ interface Note {
   total_chars?: number;
   offset?: number;
   returned_chars?: number;
-  /** While it is there, there is more of the text. */
+  /** Where to read on from. While it is there, there is more of the text. */
   next_offset?: number;
+  /** How much of the part `limits.snapshot_chars` kept, from its start. */
   retained_chars?: number;
 }
 

@@ -1,7 +1,7 @@
 const MAX_PLACEHOLDER_TEXT: usize = 80;
 const MAX_LOADING_MESSAGE: usize = 40;
 const LOADING_WORDS: [&str; 3] = ["loading", "please wait", "cargando"];
-const LOADING_PHRASES: [&str; 2] = ["loading, please wait", "loading please wait"];
+const WAITING_PHRASES: [&str; 3] = ["please wait", "por favor, espere", "por favor espere"];
 
 pub fn is_loading_text(text: &str, is_busy: bool) -> bool {
     is_short(text) && (is_busy || is_message(text))
@@ -20,12 +20,30 @@ fn is_message(text: &str) -> bool {
     let phrase = text.trim().trim_end_matches(['.', '…', '!', ' ']);
     let is_whole_message = LOADING_WORDS
         .iter()
-        .chain(&LOADING_PHRASES)
+        .chain(&WAITING_PHRASES)
         .any(|message| phrase.eq_ignore_ascii_case(message));
-    let names_what_is_loading = trails_off(text)
+    let says_that_it_goes_on = trails_off(text) || asks_to_wait(phrase) || shows_progress(phrase);
+    let names_what_is_loading = says_that_it_goes_on
         && starts_with_a_loading_word(text)
         && text.trim().chars().count() <= MAX_LOADING_MESSAGE;
     is_whole_message || names_what_is_loading
+}
+
+fn asks_to_wait(phrase: &str) -> bool {
+    let phrase = phrase.to_ascii_lowercase();
+    WAITING_PHRASES
+        .iter()
+        .any(|waiting| phrase.ends_with(waiting))
+}
+
+fn shows_progress(phrase: &str) -> bool {
+    phrase.strip_suffix('%').is_some_and(|before| {
+        before
+            .trim_start_matches(char::is_alphabetic)
+            .chars()
+            .all(|c| !c.is_alphabetic())
+            && before.trim_end().ends_with(|c: char| c.is_ascii_digit())
+    })
 }
 
 fn trails_off(text: &str) -> bool {
@@ -57,6 +75,11 @@ mod tests {
             "Loading price…",
             "  Cargando el precio...  ",
             "Please wait while we check the stock...",
+            "Loading 45%",
+            "Loading... 45 %",
+            "Loading results, please wait",
+            "Por favor, espere...",
+            "Cargando precios. Por favor espere",
         ] {
             assert!(is_loading_text(text, false), "{text}");
         }
@@ -67,6 +90,10 @@ mod tests {
             "Loading dock closed for repairs until the end of March...",
             "Loadings...",
             "Please wait here",
+            "Loading capacity 45%",
+            "Loading %",
+            "45%",
+            "Doors are closing, please wait",
             "A headline…",
             "...",
         ] {

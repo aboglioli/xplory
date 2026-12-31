@@ -245,6 +245,24 @@ fn counters<const N: usize>(values: [(&str, &str, u64); N]) -> String {
         .collect()
 }
 
+fn drop_defaults_nobody_may_send(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            let is_refused = match fields.get("default") {
+                Some(Value::Null) => true,
+                Some(Value::Array(items)) => items.is_empty() && fields.contains_key("minItems"),
+                _ => false,
+            };
+            if is_refused {
+                fields.remove("default");
+            }
+            fields.values_mut().for_each(drop_defaults_nobody_may_send);
+        }
+        Value::Array(items) => items.iter_mut().for_each(drop_defaults_nobody_may_send),
+        _ => {}
+    }
+}
+
 pub(super) static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
     let mut document = serde_json::to_value(ApiDescription::openapi()).unwrap_or_default();
     let answers: BTreeSet<String> = document
@@ -305,6 +323,7 @@ pub(super) static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
         }
     }
     describe_request_rules(&mut document);
+    drop_defaults_nobody_may_send(&mut document);
     for answer in answers {
         let properties = document
             .pointer_mut(&format!("/components/schemas/{answer}/properties"))

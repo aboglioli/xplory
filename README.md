@@ -102,15 +102,17 @@ For a stable view, opt in on the first `POST /v1/reads`:
 
 The first answer returns 1,000 characters at most. `GET /v1/reads/{id}?part=markdown&offset=1000&max_chars=1000` returns just the next
 slice of that same article. Follow the `cut` note's `next_offset` while it is below `retained_chars` on the first answer, then until it
-is absent on subsequent slices. Offsets count Unicode characters. Omitting `offset` starts at zero; omitting `max_chars` reads to the end
+is absent on subsequent slices. When `retained_chars` is less than `total_chars`, the page had more text than was kept, and the rest needs a new
+read. Offsets count Unicode characters. Omitting `offset` starts at zero; omitting `max_chars` reads to the end
 of the retained part. `cost` describes the original read; the GET has `usage.cost: 0`. A GET without parameters still returns the original answer.
 
 `snapshot_chars` retains a prefix **per selected** `text`, `markdown` and `html`, after scoping but before reply offsets. It must be
-between 1 and the limit in `/v1/capabilities` (`read.max_part_chars`, normally 200,000). It may store more private text than the first reply.
+between 1 and the limit in `/v1/capabilities` (`limits.read["limits.snapshot_chars"]`, normally 200,000). It may store more private text than the first reply.
 The snapshot has the read's access rules and retention period. It is not a raw page or a new extraction source. Without opt-in, no extra text
 is kept. A missing snapshot never causes navigation: an unavailable part gives 422; an unknown, expired or inaccessible read gives 404.
 
 An insufficient answer returned because a later source was skipped or failed stays in history but cannot prevent a better attempt on retry.
+That attempt costs what it uses each time, also when the browser fails again: bound it with `limits.max_cost`.
 Complete answers still work across budgets. Use `limits.max_age_seconds: 0` to force a fresh acquisition.
 
 ## Taking values from a page
@@ -252,6 +254,7 @@ Every setting can also come from the environment as `XPLORY_<SECTION>__<NAME>`.
 Sites can have rules of their own (`[[sites]]`: pause, concurrency, whether to render, and proxy), and a read can go through a
 named HTTP proxy (`[[proxies]]`, then `"request": {"proxy": "name"}`). The address rules above still apply: a
 destination is checked before the proxy is asked for it, although the proxy resolves the name itself.
+`render = true` for a site is a preference: when there is no browser, or the key may not use it, the site gets a plain request.
 
 Set `server.otlp_endpoint` to send traces and metrics to an OpenTelemetry collector; `/metrics` serves the same
 counters to Prometheus.
