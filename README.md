@@ -307,8 +307,28 @@ rootless Podman. `AGENTS.md` holds the rules every change keeps.
 
 `just endurance` reports percentiles and, on Linux, resident and peak memory of the test process (client, fixture and server together).
 It is a regression workload, not a production memory bound. `/metrics` includes retention counts, removal errors, idle session outcomes
-and, when browsing is configured, free page slots. The `images` workflow builds and smoke-tests both local images, checks the Quadlet
-units and scans for fixable high and critical vulnerabilities. Run it manually on a release candidate. It never publishes or deploys.
+and, when browsing is configured, free page slots. [CI](.github/workflows/ci.yml) runs on pull requests and their updates.
+It runs `just check`, audits dependencies, checks Quadlet generation, builds both images, exercises them together without
+external network access, and scans for fixable high and critical vulnerabilities. It has no package write permission.
+The packaged Chromium test covers both [operator live view](deploy/README.md#interactive-chromium) and unattended use.
+
+### Publishing images
+
+Push a `v`-prefixed semantic version tag **or** publish a GitHub release with that tag. The [build workflow](.github/workflows/build.yml)
+checks GHCR first. If both images already name the same revision it skips the build. Otherwise it runs the same packaging checks
+as CI and publishes only missing images from the scanned archives. It refuses a version already pointing at a different commit.
+Draft releases alone do not trigger publication. Pushing their tag does. The workflow never creates a release or deploys.
+
+| Git tag | Image tag for both `ghcr.io/aboglioli/xplory` and `ghcr.io/aboglioli/xplory-chromium` |
+|---|---|
+| `v0.1.0` | `0.1.0` |
+| `v0.2.0-alpha.1` | `0.2.0-alpha.1` |
+| `v0.2.0-beta.2` | `0.2.0-beta.2` |
+| `v0.2.0-rc.1+build.7` | `0.2.0-rc.1_build.7` |
+
+Any SemVer prerelease identifier works. Registry tags cannot contain `+`, so `_` separates build metadata. The result must
+fit in 128 characters. There is no `latest` tag. On first publication, check the visibility of both GitHub packages before
+announcing public pulls.
 
 ## Security
 

@@ -1,0 +1,87 @@
+name: build
+
+on:
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.event_name == 'release' || !github.event.deleted
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      pending: ${{ steps.registry.outputs.pending }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: tag
+        env:
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: python3 .github/build/version.py "$TAG" >> "$GITHUB_OUTPUT"
+      - id: registry
+        name: Skip versions already published from this revision
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        shell: bash
+        run: |
+          printf '%s' "$TOKEN" | podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          bash .github/build/pending.sh >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: plan
+    if: needs.plan.outputs.pending != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash .github/build/images.sh
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-images
+          path: ${{ runner.temp }}/verified/*.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [plan, verify]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-images
+          path: images
+      - name: Publish the scanned archives
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PENDING: ${{ needs.plan.outputs.pending }}
+        shell: bash
+        run: |
+          printf '%s' "$TOKEN" | podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          read -ra images <<< "$PENDING"
+          for name in "${images[@]}"; do
+            podman load -i "images/$name.tar"
+            podman push "localhost/$name:$GITHUB_SHA" "docker://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name:$VERSION"
+          done

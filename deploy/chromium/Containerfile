@@ -10,6 +10,6 @@ RUN chmod 0755 /usr/local/bin/start-browser
 USER 10002
 ENV DISPLAY=:99 \
     BROWSER_SIZE=1440x900 \
-    LIVE_VIEW=on
+    LIVE_VIEW=off
 EXPOSE 9222 6080
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/start-browser"]

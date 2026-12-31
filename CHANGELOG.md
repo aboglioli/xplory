@@ -4,6 +4,11 @@
 
 The first version. Nothing has been released yet.
 
+### Distribution
+
+- `ci` checks pull requests, including the dependency audit and both packaged images. `build` publishes verified images to GHCR only for semantic version tags and published GitHub releases, including prereleases.
+- Chromium now requires sandbox support. Live view is off by default. To enable it, [configure a VNC secret](deploy/README.md#interactive-chromium) before setting `LIVE_VIEW=on`.
+
 ### Reading
 
 - An insufficient answer cannot be reused if a later source in the plan was skipped or failed. It remains available by id.
