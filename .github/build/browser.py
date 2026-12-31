@@ -1,4 +1,5 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
@@ -46,6 +47,9 @@ def live_view():
 
 
 class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -62,6 +66,37 @@ def request(path, body=None):
     with urllib.request.urlopen(req, timeout=35) as response:
         if body is not None:
             return json.load(response)
+
+
+def free_slots():
+    return next(int(line.split()[1]) for line in ready(API + "/metrics").decode().splitlines()
+                if line.startswith("xplory_browser_slots_free "))
+
+
+def cycle(index):
+    started = time.monotonic()
+    payload = {"url": SITE + "/", "select": {"text": True}, "limits": {"max_age_seconds": 0}}
+    for _ in range(10):
+        answer = request("/v1/reads", {**payload, "page": {"render": False}})
+        assert answer["ok"] and not answer.get("cached")
+    page = request("/v1/reads", {**payload, "page": {"render": True}})
+    assert page["ok"] and "Ready" in page["content"]["text"]
+    session = request("/v1/sessions", {})
+    request("/v1/sessions/" + session["id"])
+    script = request("/v1/run", {"source": "async (_, n) => n + 1", "input": index})
+    assert script["value"] == index + 1
+    return time.monotonic() - started
+
+
+def soak(rounds):
+    slots = free_slots()
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=min(slots, 4)) as pool:
+        durations = sorted(pool.map(cycle, range(rounds)))
+    assert free_slots() == slots, "browser permits did not return"
+    print(json.dumps({"cycles": rounds, "elapsed_s": time.monotonic() - started,
+                      "cycle_seconds": {f"p{p}": durations[(rounds - 1) * p // 100] for p in (50, 95, 99)},
+                      "free_slots": slots}))
 
 
 print(json.loads(ready(f"http://{HOST}:9222/json/version"))["Browser"])
@@ -86,6 +121,8 @@ with ThreadingHTTPServer((HOST, 8091), Fixture) as site:
     assert "Ready" in result["content"]["text"]
     assert result["content"]["screenshot"]["bytes"] > 1000
     request(path)
+    if os.environ["LIVE_VIEW"] == "off" and "SOAK_ROUNDS" in os.environ:
+        soak(int(os.environ["SOAK_ROUNDS"]))
     site.shutdown()
 metrics = ready(API + "/metrics").decode().splitlines()
 for outcome in ("forwarded", "refused"):

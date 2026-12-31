@@ -14,8 +14,8 @@ fn xplory(database_url: &str, arguments: &[&str]) -> Command {
     command
         .args(arguments)
         .env_remove("XPLORY_CONFIG")
-        .env("XPLORY_DATABASE__URL", database_url)
-        .env("XPLORY_SERVER__LOG_FORMAT", "text");
+        .env("XPLORY_DATABASE_URL", database_url)
+        .env("XPLORY_SERVER_LOG_FORMAT", "text");
     command
 }
 
@@ -25,6 +25,31 @@ fn run(database_url: &str, arguments: &[&str]) -> Output {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn only_the_first_separator_after_the_prefix_starts_a_setting_name() {
+    let check = |name: &str, value: &str| {
+        Command::new(BINARY)
+            .env_clear()
+            .env(name, value)
+            .arg("check")
+            .output()
+            .unwrap()
+    };
+    let invalid = check("XPLORY_SCRIPTING_MAX_TIMEOUT_MS", "0");
+    assert!(!invalid.status.success());
+    assert!(text(&invalid.stderr).contains("scripting.max_timeout_ms"));
+    assert!(
+        check("XPLORY_SCRIPTING_MAX_TIMEOUT_MS", "600000")
+            .status
+            .success()
+    );
+    assert!(
+        !check("XPLORY_SCRIPTING__MAX_TIMEOUT_MS", "600000")
+            .status
+            .success()
+    );
 }
 
 #[tokio::test]
@@ -44,7 +69,7 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
         text(&checked.stdout)
     );
     let refused = xplory(url, &["check"])
-        .env("XPLORY_FETCH__TIMEOUT_MS", "0")
+        .env("XPLORY_FETCH_TIMEOUT_MS", "0")
         .output()
         .unwrap();
     assert!(!refused.status.success());
@@ -60,7 +85,7 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
         text(&beside_a_client.stderr)
     );
     let mistyped = xplory(url, &["check"])
-        .env("XPLORY_SERVR__LISTEN", "127.0.0.1:1")
+        .env("XPLORY_SERVR_LISTEN", "127.0.0.1:1")
         .output()
         .unwrap();
     assert!(!mistyped.status.success());
@@ -94,7 +119,7 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
     let data = std::env::temp_dir().join(format!("xplory-profiles-{}", std::process::id()));
     let profile = |arguments: &[&str]| {
         let mut command = xplory(url, arguments);
-        command.env("XPLORY_STORAGE__DATA_DIRECTORY", &data);
+        command.env("XPLORY_STORAGE_DATA_DIRECTORY", &data);
         command
     };
     let mut importing = profile(&["profile", "import", "shop", "-"])
@@ -121,7 +146,7 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
         .unwrap()
         .port();
     let server = xplory(url, &["serve"])
-        .env("XPLORY_SERVER__LISTEN", format!("127.0.0.1:{port}"))
+        .env("XPLORY_SERVER_LISTEN", format!("127.0.0.1:{port}"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

@@ -262,7 +262,7 @@ impl Config {
         let config: Self = figment
             .merge(
                 Env::prefixed(ENVIRONMENT_PREFIX)
-                    .split("__")
+                    .map(|key| key.as_str().replacen('_', ".", 1).into())
                     .ignore(&["config", "url", "key"]),
             )
             .extract()

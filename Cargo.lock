@@ -5802,7 +5802,7 @@ dependencies = [
 
 [[package]]
 name = "xplory"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -5844,7 +5844,7 @@ dependencies = [
 
 [[package]]
 name = "xplory-address"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "psl",
  "serde",
@@ -5855,7 +5855,7 @@ dependencies = [
 
 [[package]]
 name = "xplory-server"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "axum",
  "chrono",

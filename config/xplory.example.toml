@@ -1,6 +1,6 @@
 # Copy to config/xplory.toml (ignored by git) and adjust.
-# Every value can also come from the environment: XPLORY_<SECTION>__<NAME>,
-# for example XPLORY_DATABASE__URL or XPLORY_SERVER__LISTEN. Give the variables you name in this file (url_env,
+# Every value can also come from the environment: XPLORY_<SECTION>_<NAME>,
+# for example XPLORY_DATABASE_URL or XPLORY_SERVER_REQUEST_TIMEOUT_SECONDS. Give the variables you name in this file (url_env,
 # token_env, secret_env) another prefix: an XPLORY_ name that is not a setting is refused.
 
 [server]

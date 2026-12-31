@@ -10,7 +10,13 @@ Remove real keys, cookies and private addresses from what you send.
 
 ## Supported versions
 
-There is no stable release yet. Fixes go to `main` only.
+Release candidates are for testing. There is no stable release yet. Fixes go to `main` and into the next candidate;
+we do not backport fixes to old candidates. Use the latest candidate and report its exact version and image digest.
+
+Keep the API authenticated. Restrict the data volume, PostgreSQL, environment files and backups to the operator: they can
+contain page content, private program inputs and session cookies. Use encrypted storage and backup media. VNC is an
+operator control for every window, not an isolated view for each key. Keep it disabled when not needed. See the
+[deployment guide](deploy/README.md) for secret scope, sandbox requirements and SSH forwarding.
 
 ## What matters most
 
