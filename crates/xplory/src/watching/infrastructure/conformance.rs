@@ -171,6 +171,14 @@ async fn the_postgres_repository_keeps_watches() {
         .execute(database.database.pool())
         .await
         .unwrap();
-    let due = watches.due(clock.now(), 10).await.unwrap();
-    assert_eq!(due.iter().map(Watch::id).collect::<Vec<_>>(), [sound.id()]);
+    for found in [
+        watches.due(clock.now(), 1).await.unwrap(),
+        watches.due(clock.now(), 10).await.unwrap(),
+        watches.list(None).await.unwrap(),
+    ] {
+        assert_eq!(
+            found.iter().map(Watch::id).collect::<Vec<_>>(),
+            [sound.id()]
+        );
+    }
 }
