@@ -2,4 +2,4 @@
 /.worktrees
 /config/*.toml
 !/config/*.example.toml
-.env
+*.env

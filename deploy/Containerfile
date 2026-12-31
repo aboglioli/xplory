@@ -16,8 +16,8 @@ RUN apt-get update \
     && useradd --system --uid 10001 --home-dir /var/lib/xplory --create-home xplory
 COPY --from=build /usr/local/bin/xplory /usr/local/bin/xplory
 USER 10001
-ENV XPLORY_SERVER__LISTEN=0.0.0.0:8787 \
-    XPLORY_STORAGE__DATA_DIRECTORY=/var/lib/xplory
+ENV XPLORY_SERVER_LISTEN=0.0.0.0:8787 \
+    XPLORY_STORAGE_DATA_DIRECTORY=/var/lib/xplory
 VOLUME /var/lib/xplory
 EXPOSE 8787
 ENTRYPOINT ["/usr/local/bin/xplory"]

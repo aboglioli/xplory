@@ -39,6 +39,27 @@ licences:
 serve:
     cargo run --locked -p xplory-server -- serve
 
-images version="0.1.0":
-    podman build -t ghcr.io/aboglioli/xplory:{{version}} -f deploy/Containerfile .
-    podman build -t ghcr.io/aboglioli/xplory-chromium:{{version}} deploy/chromium
+version $value:
+    python3 .github/build/version.py --set "$value"
+
+version-check:
+    python3 .github/build/version.py
+
+images:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$(python3 .github/build/version.py)
+    podman build -t "ghcr.io/aboglioli/xplory:$version" -f deploy/Containerfile .
+    podman build -t "ghcr.io/aboglioli/xplory-chromium:$version" deploy/chromium
+
+soak $rounds="10":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$(python3 .github/build/version.py)
+    SOAK_ROUNDS="$rounds" bash .github/build/smoke.sh "ghcr.io/aboglioli/xplory:$version" "ghcr.io/aboglioli/xplory-chromium:$version"
+
+rehearse:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$(python3 .github/build/version.py)
+    bash .github/build/rehearse.sh "ghcr.io/aboglioli/xplory:$version" "ghcr.io/aboglioli/xplory-chromium:$version"

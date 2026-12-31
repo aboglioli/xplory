@@ -1,5 +1,6 @@
 set -euo pipefail
 
+version=$(python3 .github/build/version.py)
 units=$(mktemp -d)
 QUADLET_UNIT_DIRS="$PWD/deploy/quadlets" /usr/lib/systemd/system-generators/podman-system-generator --user "$units"
 for name in chromium data-volume migrate pod postgres postgres-volume searxng server; do
@@ -10,12 +11,16 @@ build() {
     podman build -t "localhost/$1:$GITHUB_SHA" -f "$2" \
         --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
         --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-        --label "org.opencontainers.image.version=${VERSION:-$GITHUB_SHA}" "$3"
+        --label "org.opencontainers.image.version=$version" "$3"
 }
 
 build xplory deploy/Containerfile .
 build xplory-chromium deploy/chromium/Containerfile deploy/chromium
-bash .github/build/smoke.sh "localhost/xplory:$GITHUB_SHA" "localhost/xplory-chromium:$GITHUB_SHA"
+server="localhost/xplory:$GITHUB_SHA"
+browser="localhost/xplory-chromium:$GITHUB_SHA"
+test "$(podman run --rm --network none "$server" --version)" = "xplory ${version/_/+}"
+bash .github/build/smoke.sh "$server" "$browser"
+bash .github/build/rehearse.sh "$server" "$browser"
 
 mkdir -p "$RUNNER_TEMP/verified"
 for name in xplory xplory-chromium; do

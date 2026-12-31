@@ -1,19 +1,23 @@
 # Running xplory with rootless Podman
 
 One pod holds the server, a Chromium with a live view, PostgreSQL and SearXNG. They share the pod's loopback,
-so nothing but the API (8787) and the live view (6080) is published, both on the host's loopback.
+so nothing but the API (8787) and optional live view (6080) is published, both on the host's loopback.
+Use a Linux host with rootless Podman, Quadlet, systemd user services, Python 3.11+ and `just`. Check out the version
+being installed. The first candidate targets Linux amd64. See [upgrades](#upgrades-and-backups) before changing an existing install.
 
 ```bash
 just images                                   # skip if you pulled both pinned images below
 
 mkdir -p ~/.config/xplory/searxng ~/.config/containers/systemd
-install -m 600 deploy/xplory.example.env ~/.config/xplory/xplory.env    # then replace the values
+python3 deploy/init.py                         # first install only; creates private credentials
 cp deploy/searxng/settings.yml ~/.config/xplory/searxng/
 cp deploy/quadlets/* ~/.config/containers/systemd/
 
 systemctl --user daemon-reload
 systemctl --user start xplory-pod.service
 
+systemctl --user status xplory-server.service
+curl --fail http://127.0.0.1:8787/readyz
 podman exec xplory-server xplory key create --name me --capability read,search,run,render,programs,saved
 ```
 
@@ -21,11 +25,16 @@ For a [published version](../README.md#publishing-images), you can replace `just
 Use the same version in the server, migration and Chromium Quadlets.
 
 ```bash
-podman pull ghcr.io/aboglioli/xplory:0.1.0
-podman pull ghcr.io/aboglioli/xplory-chromium:0.1.0
+version=$(python3 .github/build/version.py)
+podman pull "ghcr.io/aboglioli/xplory:$version"
+podman pull "ghcr.io/aboglioli/xplory-chromium:$version"
 ```
 
-- `xplory-migrate` applies the migrations before the server starts, each time.
+Store the printed key securely; it is shown once. Open `http://127.0.0.1:8787/` or send a bearer token to
+`GET /v1/capabilities`. Use only the capabilities you need. For startup problems check `journalctl --user -u xplory-server
+-u xplory-migrate -u xplory-postgres` locally and redact sensitive data before sharing logs.
+
+- `xplory-migrate` applies the migrations before the server starts. A server restart alone does not rerun a completed oneshot.
 - The browser reaches the web only through the server's proxy on the pod's loopback, which applies the same
   destination rules as plain requests. Chromium is started with `PROXY_SERVER`, without the usual
   loopback exception, with QUIC off and WebRTC limited to proxied traffic, so no page, tab or live-view
@@ -34,6 +43,40 @@ podman pull ghcr.io/aboglioli/xplory-chromium:0.1.0
 - Without the browser or the search container the server still runs; rendering and search answer `503`.
 - PostgreSQL data is in the `xplory-postgres` volume and stored pages and profiles in `xplory-data`. Back up
   both.
+
+## Upgrades and backups
+
+`deploy/init.py` generates three files in `~/.config/xplory` with mode 0600. It refuses to overwrite existing credentials.
+When migrating from the previous shared environment file, copy its existing values into the following files, one variable
+per file, and rename any remaining server settings to use single underscores. Keep other server-only secrets in a separate
+file referenced by an additional `EnvironmentFile=` on the server only. Remove the shared file after validating the upgrade.
+
+| File | Variable | Containers |
+|---|---|---|
+| `postgres.env` | `POSTGRES_PASSWORD` | PostgreSQL |
+| `database.env` | `XPLORY_DATABASE_URL` | migration and server |
+| `searxng.env` | `SEARXNG_SECRET` | SearXNG |
+
+Back up to a private encrypted destination. Stop writes before copying either store. Keep the old version and image digests,
+installed Quadlets, environment and configuration files, and any separately managed secrets alongside the backup.
+
+```bash
+umask 077
+systemctl --user stop xplory-server.service
+podman exec xplory-postgres pg_dump -U xplory -Fc xplory > database.dump
+podman volume export xplory-data > data.tar
+systemctl --user start xplory-server.service
+```
+
+Test restores on a separate host with the same version, before an upgrade. Restore into an empty database and unused data
+volume, not over live state. With only PostgreSQL running, use `podman exec -i xplory-postgres pg_restore -U xplory -d xplory
+--exit-on-error < database.dump` and `podman volume import xplory-data data.tar` on the new volume. Restore the matching
+configuration and secrets. Never upgrade PostgreSQL across major versions by reusing the old volume directly.
+
+For upgrades, stop the pod, replace the server, migration and Chromium pins together, keep local overrides and credentials,
+run `systemctl --user daemon-reload` and start the pod again. Check migration logs, readiness, key access, saved reads and
+profiles. If a migration fails, stop the new deployment and recover both stores with the matching prior images; do not
+edit migration checksums. `just rehearse` tests a disposable backup and restore without using your installation.
 
 ## Interactive Chromium
 

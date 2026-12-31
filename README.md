@@ -6,7 +6,8 @@ A caller gives it an address and says what it wants back: metadata, text, Markdo
 screenshot. xplory gets it in the cheapest way that works, with one plain HTTP request when that is enough and
 a real browser when the page needs one, and it records how each answer was obtained.
 
-Status: first version in development. The API under `/v1` may still change before `1.0`.
+Status: first release candidate, not a stable release. The API under `/v1` may still change before `1.0`.
+[Install with rootless Podman](deploy/README.md) · [Changes and migration](CHANGELOG.md) · [Release checks](RELEASING.md)
 
 ## What it does
 
@@ -256,7 +257,10 @@ xplory key create --name me --capability read,search,run,render,programs,saved
 xplory serve
 ```
 
-Every setting can also come from the environment as `XPLORY_<SECTION>__<NAME>`.
+Environment settings override the TOML file. Use `XPLORY_<SECTION>_<NAME>`, for example `XPLORY_DATABASE_URL`,
+`XPLORY_SERVER_LISTEN` or `XPLORY_FETCH_PER_HOST_CONCURRENCY`. Only the first underscore after `XPLORY_` separates
+the section from the field. Old double separators are rejected. `XPLORY_CONFIG` selects the file; `XPLORY_URL` and
+`XPLORY_KEY` are reserved for clients. Keep the variables referenced by `url_env`, `token_env` and `secret_env` outside this prefix.
 
 Sites can have rules of their own (`[[sites]]`: pause, concurrency, whether to render, and proxy), and a read can go through a
 named HTTP proxy (`[[proxies]]`, then `"request": {"proxy": "name"}`). The address rules above still apply: a
@@ -318,16 +322,21 @@ and, when browsing is configured, free page slots. [CI](.github/workflows/ci.yml
 It runs `just check`, audits dependencies, checks Quadlet generation, builds both images, exercises them together without
 external network access, and scans for fixable high and critical vulnerabilities. It has no package write permission.
 The packaged Chromium test covers both [operator live view](deploy/README.md#interactive-chromium) and unattended use.
+`just images` builds local images matching Cargo. `just rehearse` uses those images to exercise the authenticated stack,
+including database migration, an interactive session fixture, a stored profile, backup and restore.
 
 ### Publishing images
 
-Push a `v`-prefixed semantic version tag **or** publish a GitHub release with that tag. The [build workflow](.github/workflows/build.yml)
+Use `just version 0.1.0-rc.1` to prepare a version and `just version-check` to check it. Follow the [release checklist](RELEASING.md).
+A maintainer can push a `v`-prefixed semantic version tag **or** publish a GitHub release with that tag. The commit must be
+on `main`, its tree must match a merged PR with successful CI, and the tag must match the Cargo workspace version. The [build workflow](.github/workflows/build.yml)
 checks GHCR first. If both images already name the same revision it skips the build. Otherwise it runs the same packaging checks
 as CI and publishes only missing images from the scanned archives. It refuses a version already pointing at a different commit.
 Draft releases alone do not trigger publication. Pushing their tag does. The workflow never creates a release or deploys.
 
 | Git tag | Image tag for both `ghcr.io/aboglioli/xplory` and `ghcr.io/aboglioli/xplory-chromium` |
 |---|---|
+| `v0.1.0-rc.1` | `0.1.0-rc.1` |
 | `v0.1.0` | `0.1.0` |
 | `v0.2.0-alpha.1` | `0.2.0-alpha.1` |
 | `v0.2.0-beta.2` | `0.2.0-beta.2` |

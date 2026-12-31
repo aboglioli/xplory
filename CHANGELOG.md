@@ -2,7 +2,20 @@
 
 ## Unreleased
 
-The first version. Nothing has been released yet.
+## 0.1.0-rc.1
+
+First candidate for self-hosted testing. Read pages over HTTP or in Chromium, select structured fields and passages,
+run sandboxed programs, search through SearXNG and watch pages for changes. The server and Chromium ship separately.
+See the [installation guide](deploy/README.md) and [remaining validation](RELEASING.md). This is not a stable release.
+
+### Moving from a development checkout
+
+- **Breaking:** use a single underscore between the section and setting in environment variables, e.g. `XPLORY_DATABASE_URL`
+  and `XPLORY_FETCH_TIMEOUT_MS`. Double separators are no longer accepted. TOML and client variables are unchanged.
+- **Breaking:** replace the combined `xplory.env` with three service-specific files. Keep the existing credentials;
+  do not regenerate a password for an existing database. Reinstall all Quadlets together.
+- Start with a fresh database for development schemas that predate the candidate. Never reset a running installation;
+  back up the database, data volume and configuration first.
 
 ### Distribution
 

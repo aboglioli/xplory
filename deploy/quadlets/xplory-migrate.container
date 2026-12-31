@@ -6,8 +6,8 @@ After=xplory-postgres.service
 [Container]
 Pod=xplory.pod
 ContainerName=xplory-migrate
-Image=ghcr.io/aboglioli/xplory:0.1.0
-EnvironmentFile=%h/.config/xplory/xplory.env
+Image=ghcr.io/aboglioli/xplory:0.1.0-rc.1
+EnvironmentFile=%h/.config/xplory/database.env
 Exec=migrate
 
 [Service]

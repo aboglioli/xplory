@@ -6,7 +6,7 @@ Pod=xplory.pod
 ContainerName=xplory-postgres
 Image=docker.io/library/postgres:18.7-alpine
 AutoUpdate=registry
-EnvironmentFile=%h/.config/xplory/xplory.env
+EnvironmentFile=%h/.config/xplory/postgres.env
 Environment=POSTGRES_USER=xplory POSTGRES_DB=xplory
 Volume=xplory-postgres.volume:/var/lib/postgresql
 HealthCmd=pg_isready --username xplory --dbname xplory

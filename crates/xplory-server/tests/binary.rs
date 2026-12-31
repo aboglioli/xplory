@@ -3,8 +3,14 @@ use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::Path;
+use axum::routing::post;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use tokio::net::TcpListener as AsyncListener;
+use tokio::sync::mpsc::unbounded_channel;
 use xplory::postgres::TestDatabase;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_xplory");
@@ -14,8 +20,8 @@ fn xplory(database_url: &str, arguments: &[&str]) -> Command {
     command
         .args(arguments)
         .env_remove("XPLORY_CONFIG")
-        .env("XPLORY_DATABASE__URL", database_url)
-        .env("XPLORY_SERVER__LOG_FORMAT", "text");
+        .env("XPLORY_DATABASE_URL", database_url)
+        .env("XPLORY_SERVER_LOG_FORMAT", "text");
     command
 }
 
@@ -25,6 +31,31 @@ fn run(database_url: &str, arguments: &[&str]) -> Output {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn only_the_first_separator_after_the_prefix_starts_a_setting_name() {
+    let check = |name: &str, value: &str| {
+        Command::new(BINARY)
+            .env_clear()
+            .env(name, value)
+            .arg("check")
+            .output()
+            .unwrap()
+    };
+    let invalid = check("XPLORY_SCRIPTING_MAX_TIMEOUT_MS", "0");
+    assert!(!invalid.status.success());
+    assert!(text(&invalid.stderr).contains("scripting.max_timeout_ms"));
+    assert!(
+        check("XPLORY_SCRIPTING_MAX_TIMEOUT_MS", "600000")
+            .status
+            .success()
+    );
+    assert!(
+        !check("XPLORY_SCRIPTING__MAX_TIMEOUT_MS", "600000")
+            .status
+            .success()
+    );
 }
 
 #[tokio::test]
@@ -44,7 +75,7 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
         text(&checked.stdout)
     );
     let refused = xplory(url, &["check"])
-        .env("XPLORY_FETCH__TIMEOUT_MS", "0")
+        .env("XPLORY_FETCH_TIMEOUT_MS", "0")
         .output()
         .unwrap();
     assert!(!refused.status.success());
@@ -60,7 +91,7 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
         text(&beside_a_client.stderr)
     );
     let mistyped = xplory(url, &["check"])
-        .env("XPLORY_SERVR__LISTEN", "127.0.0.1:1")
+        .env("XPLORY_SERVR_LISTEN", "127.0.0.1:1")
         .output()
         .unwrap();
     assert!(!mistyped.status.success());
@@ -94,7 +125,7 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
     let data = std::env::temp_dir().join(format!("xplory-profiles-{}", std::process::id()));
     let profile = |arguments: &[&str]| {
         let mut command = xplory(url, arguments);
-        command.env("XPLORY_STORAGE__DATA_DIRECTORY", &data);
+        command.env("XPLORY_STORAGE_DATA_DIRECTORY", &data);
         command
     };
     let mut importing = profile(&["profile", "import", "shop", "-"])
@@ -115,13 +146,25 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
     assert_eq!(text(&listed.stdout).trim(), "shop");
     std::fs::remove_dir_all(&data).unwrap();
 
+    let collector = AsyncListener::bind("127.0.0.1:0").await.unwrap();
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
+    let endpoint = format!("http://{}", collector.local_addr().unwrap());
+    let (sender, mut signals) = unbounded_channel();
+    let routes = Router::new().route(
+        "/v1/{signal}",
+        post(move |Path(signal): Path<String>, body: Bytes| async move {
+            sender.send((signal, body)).unwrap();
+            StatusCode::OK
+        }),
+    );
+    let receiver = tokio::spawn(async move { axum::serve(collector, routes).await.unwrap() });
     let server = xplory(url, &["serve"])
-        .env("XPLORY_SERVER__LISTEN", format!("127.0.0.1:{port}"))
+        .env("XPLORY_SERVER_OTLP_ENDPOINT", endpoint)
+        .env("XPLORY_SERVER_LISTEN", format!("127.0.0.1:{port}"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -200,4 +243,16 @@ async fn the_binary_migrates_issues_keys_serves_and_stops() {
     let logs = text(&stopped.stdout);
     assert!(logs.contains("listening"), "{logs}");
     assert!(logs.contains("stopped"), "{logs}");
+    assert!(!logs.contains(&token));
+    assert!(!text(&stopped.stderr).contains(&token));
+    receiver.abort();
+    let mut received = Vec::new();
+    while let Ok((signal, body)) = signals.try_recv() {
+        assert!(!body.is_empty());
+        assert!(!text(&body).contains(&token));
+        received.push(signal);
+    }
+    received.sort();
+    received.dedup();
+    assert_eq!(received, ["metrics", "traces"]);
 }
