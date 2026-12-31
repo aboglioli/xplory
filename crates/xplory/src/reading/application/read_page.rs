@@ -18,7 +18,7 @@ use crate::reading::contract::{
 use crate::reading::domain::{
     AcquiredPage, BodyStore, DataPicker, DocumentExtractor, DocumentNeed, ExtractedParts,
     FailureCode, LivePage, OpenPageReader, PageAllowance, PageMetadata, PageRequest, PageSources,
-    Part, ReadEffort, ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
+    Part, ReadEffort, ReadFailure, ReadHeuristic, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
     ReadRecordRepository, ReadSources, ReadStep, ReadWay, RenderPolicy, RequestCookie,
     RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall,
     SiteMetadataResolver, StepReason, StoredContent, TraceOutcome, TraceStep,
@@ -37,6 +37,7 @@ pub struct ReadPageDeps {
     pub sources: PageSources,
     pub extractor: Arc<dyn DocumentExtractor>,
     pub picker: Arc<dyn DataPicker>,
+    pub heuristic: Arc<dyn ReadHeuristic>,
     pub budget: Budget,
     pub site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
     pub records: Arc<dyn ReadRecordRepository>,
@@ -322,7 +323,7 @@ impl ReadPage {
             &address,
             &needs,
             RenderPolicy::asked(page.render),
-            site,
+            &*self.deps.heuristic,
             ReadSources {
                 has_browser: self.deps.sources.can_take(ReadStep::Browser),
                 can_render: caller.can(Capability::Render),
@@ -650,7 +651,12 @@ impl ReadPage {
         mut extracted: ExtractedParts,
         step: ReadStep,
     ) -> StepAnswer {
-        let shortfall = read.plan.shortfall(step, &extracted);
+        let shortfall = read.plan.shortfall(
+            step,
+            page.final_address(),
+            &extracted,
+            &*self.deps.heuristic,
+        );
         let metadata = extracted.metadata.take();
         let answer = read
             .selection

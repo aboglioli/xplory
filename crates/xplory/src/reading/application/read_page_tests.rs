@@ -17,9 +17,9 @@ use crate::kernel::{DomainError, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::contract::*;
 use crate::reading::domain::{
     AcquiredPage, DocumentExtent, DocumentFetcher, DocumentKind, DocumentRequest, FailureCode,
-    FetchedDocument, MetadataSource, NetworkExchange, OpenPageSnapshot, PageAllowance, PageCut,
-    PageMetadata, PagePicture, PageRequest, PageSource, PageSources, PageTrail, ReadFailure,
-    ReadStep, Reuse, SiteMetadataResolver, Sourced,
+    FetchedDocument, FirstOpinionReadHeuristic, MetadataSource, NetworkExchange, OpenPageSnapshot,
+    PageAllowance, PageCut, PageMetadata, PagePicture, PageRequest, PageSource, PageSources,
+    PageTrail, ReadFailure, ReadStep, Reuse, SignalReadHeuristic, SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
     EncodingDocumentDecoder, FetchPageSource, HtmlDocumentExtractor, MemoryBodyStore,
@@ -298,6 +298,10 @@ impl Scene {
                 ]),
                 extractor: Arc::new(HtmlDocumentExtractor),
                 picker: Arc::new(HtmlDocumentExtractor),
+                heuristic: Arc::new(FirstOpinionReadHeuristic::new(vec![
+                    Arc::new(self.settings.sites.clone()),
+                    Arc::new(SignalReadHeuristic),
+                ])),
                 site_resolvers: self.site_resolvers,
                 records: Arc::new(MemoryReadRecordRepository::new(Arc::clone(&events))),
                 bodies: Arc::<MemoryBodyStore>::clone(&bodies),

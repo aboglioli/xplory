@@ -7,7 +7,7 @@ use crate::reading::contract::{
 };
 use crate::reading::domain::{
     DataPicker, DocumentExtractor, DocumentKind, OpenPageReader, OpenPageSnapshot, PageDocument,
-    PageVisit, Part,
+    PageVisit,
 };
 
 use super::read_dto::ReadAnswer;
@@ -79,9 +79,10 @@ impl ReadOpenPage {
             max_part_chars: self.settings.max_part_chars,
         }
         .parse(scope, select, None)?;
-        if let Some(part) = [Part::Http, Part::Network, Part::Accessibility, Part::File]
-            .into_iter()
-            .find(|part| selection.parts().contains(*part))
+        if let Some(part) = selection
+            .parts()
+            .iter()
+            .find(|part| !part.is_answered_by_an_open_page())
         {
             return Err(DomainError::validation(
                 format!("select.{}", part.as_str()),
