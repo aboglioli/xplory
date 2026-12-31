@@ -11,18 +11,26 @@ use xplory::access::contract::Caller;
 use xplory::browsing::infrastructure::{MemoryBrowserEngine, MemoryPageScript};
 use xplory::event_log::MemoryEventLog;
 use xplory::kernel::{DomainError, Result};
-use xplory::reading::application::{GetAttachmentQuery, GetReadQuery, SnapshotQuery};
-use xplory::reading::contract::{FailureCodeDto, ReadDto, ReadPageRequest, ReadingFacade};
+use xplory::reading::application::{
+    GetAttachmentQuery, GetReadQuery, ReadPagesRequest, SnapshotQuery,
+};
+use xplory::reading::contract::{
+    FailureCodeDto, ReadDto, ReadPageRequest, ReadingFacade, StepOutcomeDto,
+};
 use xplory::reading::domain::{
     AcquiredPage, BodyDigest, BodyStore, DocumentExtractor, DocumentFetcher, DocumentKind,
     DocumentRequest, ExtractedParts, ExtractionRequest, FailureCode, FetchedDocument,
-    NetworkExchange, Opinion, PageDocument, PageRequest, PageSource, ReadFailure, ReadHeuristic,
-    ReadStep, ReadVerdict, Reading, RenderPolicy, Reuse, RobotsRule, StaleBodies,
+    NetworkExchange, Opinion, PageDocument, PageRequest, PageSignals, PageSource, Part,
+    ReadFailure, ReadHeuristic, ReadStep, ReadVerdict, Reading, RenderPolicy, Reuse, RobotsRule,
+    SelectionEvidence, StaleBodies,
 };
 use xplory::reading::infrastructure::{MemoryBodyStore, MemoryReadRecordRepository};
+use xplory::scripting::application::RunScriptCommand;
 use xplory::search::contract::{SearchFacade, SearchWebRequest};
 use xplory::search::domain::{SearchRequest, SearchResult, WebSearcher};
-use xplory::watching::domain::WatchedRead;
+use xplory::watching::application::CreateWatchCommand;
+use xplory::watching::contract::WatchId;
+use xplory::watching::domain::{WatchCondition, WatchedRead, WatchedSource};
 use xplory::{BrowserSettings, Xplory, XplorySettings};
 use xplory_address::WebAddress;
 
@@ -713,4 +721,449 @@ async fn a_page_an_own_source_makes_too_large_is_asked_of_the_next_way() {
     assert!(answer.ok, "{:?}", answer.failure);
     assert_eq!(archive.asked.lock().unwrap().len(), 1);
     assert_eq!(answer.content.unwrap().text.as_deref(), Some("Small page"));
+}
+
+struct CapturingBodyStore {
+    bodies: MemoryBodyStore,
+    saved: Mutex<Vec<Vec<u8>>>,
+}
+
+impl CapturingBodyStore {
+    fn new() -> Self {
+        Self {
+            bodies: MemoryBodyStore::new(),
+            saved: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn saved(&self) -> Vec<Value> {
+        self.saved
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|body| serde_json::from_slice(body).unwrap())
+            .collect()
+    }
+}
+
+#[async_trait]
+impl BodyStore for CapturingBodyStore {
+    async fn put(&self, body: Bytes, now: DateTime<Utc>) -> Result<BodyDigest> {
+        self.saved.lock().unwrap().push(body.to_vec());
+        self.bodies.put(body, now).await
+    }
+
+    async fn get(&self, digest: &BodyDigest) -> Result<Option<Bytes>> {
+        self.bodies.get(digest).await
+    }
+
+    async fn renew(&self, digest: &BodyDigest, now: DateTime<Utc>) -> Result<()> {
+        self.bodies.renew(digest, now).await
+    }
+}
+
+#[async_trait]
+impl StaleBodies for CapturingBodyStore {
+    async fn collect_stale(&self, before: DateTime<Utc>) -> Result<Vec<BodyDigest>> {
+        self.bodies.collect_stale(before).await
+    }
+
+    async fn remove_stale(&self, digest: &BodyDigest, before: DateTime<Utc>) -> Result<bool> {
+        self.bodies.remove_stale(digest, before).await
+    }
+}
+
+const GIVEN_MARKDOWN: &str = "# Año dorado\n\nTexto de prueba con acentos: áéíóú.";
+
+struct MarkdownAndExtraExtractor {
+    signals: Option<PageSignals>,
+}
+
+#[async_trait]
+impl DocumentExtractor for MarkdownAndExtraExtractor {
+    fn check(&self, _request: &ExtractionRequest) -> Result<()> {
+        Ok(())
+    }
+
+    async fn extract(
+        &self,
+        _document: &PageDocument,
+        request: &ExtractionRequest,
+    ) -> std::result::Result<ExtractedParts, ReadFailure> {
+        Ok(ExtractedParts {
+            markdown: request
+                .parts
+                .contains(Part::Markdown)
+                .then(|| GIVEN_MARKDOWN.to_owned()),
+            text: Some("private text that was not selected".to_owned()),
+            fields: Some(json!({ "private": "field that was not selected" })),
+            evidence: SelectionEvidence {
+                has_unfilled_region: true,
+                has_matched_field: true,
+                has_unfilled_field: true,
+            },
+            signals: self.signals,
+            ..ExtractedParts::default()
+        })
+    }
+}
+
+struct SignalSpy {
+    seen: Mutex<Vec<PageSignals>>,
+}
+
+impl ReadHeuristic for SignalSpy {
+    fn verdict(&self, reading: &Reading<'_>) -> Option<Opinion<ReadVerdict>> {
+        self.seen.lock().unwrap().push(*reading.signals);
+        None
+    }
+}
+
+fn snapshot(part: &str, offset: usize, max_chars: usize) -> SnapshotQuery {
+    from_value(json!({
+        "part": part,
+        "offset": offset,
+        "max_chars": max_chars,
+    }))
+    .unwrap()
+}
+
+fn keys_in(value: &Value) -> Vec<String> {
+    value.as_object().unwrap().keys().cloned().collect()
+}
+
+#[tokio::test]
+async fn an_extractor_cannot_substitute_another_part_for_the_one_asked() {
+    let source = OwnPageSource::giving(own_page(PAGE));
+    let bodies = Arc::new(CapturingBodyStore::new());
+    let xplory = Xplory::builder(settings())
+        .page_source(Arc::clone(&source) as _)
+        .document_extractor(Arc::new(ShoutingExtractor))
+        .body_store(Arc::clone(&bodies) as _)
+        .start()
+        .await
+        .unwrap();
+    let request = json!({
+        "url": "https://shop.example/p/1",
+        "select": { "markdown": true },
+    });
+    let first = read(&xplory, request.clone()).await;
+    assert!(!first.ok);
+    assert!(first.content.is_none());
+    assert_eq!(
+        first.failure.as_ref().map(|failure| failure.code),
+        Some(FailureCodeDto::UnsupportedContent)
+    );
+    assert!(
+        first
+            .trace
+            .iter()
+            .all(|step| step.outcome != StepOutcomeDto::Answered)
+    );
+    let id = first.id.clone();
+    let history = xplory
+        .reading
+        .get_read
+        .execute(GetReadQuery {
+            caller: caller(),
+            read_id: id.clone(),
+            snapshot: SnapshotQuery::default(),
+        })
+        .await
+        .unwrap();
+    assert!(!history.ok && history.content.is_none());
+    assert!(
+        xplory
+            .reading
+            .get_read
+            .execute(GetReadQuery {
+                caller: caller(),
+                read_id: id,
+                snapshot: snapshot("text", 1, 3),
+            })
+            .await
+            .is_err()
+    );
+    let again = read(&xplory, request).await;
+    assert!(!again.cached);
+    assert!(!again.ok);
+    assert_eq!(source.times_asked(), 2);
+    assert!(bodies.saved().is_empty());
+}
+
+#[tokio::test]
+async fn an_extractor_cannot_keep_parts_outside_the_selection() {
+    let source = OwnPageSource::giving(own_page(PAGE));
+    let bodies = Arc::new(CapturingBodyStore::new());
+    let xplory = Xplory::builder(settings())
+        .page_source(Arc::clone(&source) as _)
+        .document_extractor(Arc::new(MarkdownAndExtraExtractor { signals: None }))
+        .body_store(Arc::clone(&bodies) as _)
+        .start()
+        .await
+        .unwrap();
+    let request = json!({
+        "url": "https://shop.example/p/1",
+        "select": { "markdown": { "max_chars": 10 } },
+        "limits": { "snapshot_chars": 12 },
+    });
+    let first = read(&xplory, request.clone()).await;
+    assert!(first.ok, "{:?}", first.failure);
+    assert!(!first.cached);
+    let prefix: String = GIVEN_MARKDOWN.chars().take(10).collect();
+    assert_eq!(
+        first.content.as_ref().unwrap().markdown.as_deref(),
+        Some(prefix.as_str())
+    );
+    assert_eq!(keys_of(first.clone()), ["markdown"]);
+    let first_id = first.id.clone();
+    let cached = read(&xplory, request).await;
+    assert!(cached.cached);
+    let cached_id = cached.id.clone();
+    assert_eq!(keys_of(cached), ["markdown"]);
+    assert_eq!(source.times_asked(), 1);
+    for page in bodies.saved() {
+        assert_eq!(keys_in(page.get("content").unwrap()), ["markdown"]);
+        assert_eq!(keys_in(page.get("retained").unwrap()), ["markdown"]);
+        let rendered = page.to_string();
+        assert!(!rendered.contains("private text that was not selected"));
+        assert!(!rendered.contains("field that was not selected"));
+    }
+    assert_eq!(bodies.saved().len(), 1);
+    for id in [first_id, cached_id] {
+        let full = xplory
+            .reading
+            .get_read
+            .execute(GetReadQuery {
+                caller: caller(),
+                read_id: id.clone(),
+                snapshot: SnapshotQuery::default(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(keys_of(full), ["markdown"]);
+        let refused = xplory
+            .reading
+            .get_read
+            .execute(GetReadQuery {
+                caller: caller(),
+                read_id: id.clone(),
+                snapshot: snapshot("text", 1, 3),
+            })
+            .await
+            .unwrap_err();
+        assert!(refused.is_about("part"), "{refused}");
+        let slice = xplory
+            .reading
+            .get_read
+            .execute(GetReadQuery {
+                caller: caller(),
+                read_id: id,
+                snapshot: snapshot("markdown", 1, 4),
+            })
+            .await
+            .unwrap();
+        let expected: String = GIVEN_MARKDOWN.chars().skip(1).take(4).collect();
+        assert_eq!(
+            slice.content.unwrap().markdown.as_deref(),
+            Some(expected.as_str())
+        );
+    }
+    assert_eq!(source.times_asked(), 1);
+}
+
+#[tokio::test]
+async fn supplied_signals_are_kept_and_missing_signals_are_inspected() {
+    let supplied = PageSignals {
+        text_length: 4242,
+        script_count: 7,
+        ..PageSignals::default()
+    };
+    for (signals, seen) in [(Some(supplied), true), (None, false)] {
+        let source = OwnPageSource::giving(own_page(PAGE));
+        let spy = Arc::new(SignalSpy {
+            seen: Mutex::new(Vec::new()),
+        });
+        let xplory = Xplory::builder(settings())
+            .page_source(Arc::clone(&source) as _)
+            .document_extractor(Arc::new(MarkdownAndExtraExtractor { signals }))
+            .read_heuristic(Arc::clone(&spy) as _)
+            .start()
+            .await
+            .unwrap();
+        let answer = read(
+            &xplory,
+            json!({
+                "url": "https://shop.example/p/1",
+                "select": { "markdown": true },
+            }),
+        )
+        .await;
+        assert!(answer.ok, "{:?}", answer.failure);
+        let observed = spy.seen.lock().unwrap().last().copied().unwrap();
+        if seen {
+            assert_eq!(observed, supplied);
+        } else {
+            assert_ne!(observed.text_length, 4242);
+            assert!(observed.text_length > 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_open_session_uses_the_same_selection_admission_without_navigating_twice() {
+    use xplory::browsing::contract::{BrowsingFacade, SessionStep};
+    use xplory::reading::contract::ReadOpenPageCommand;
+
+    let engine = Arc::new(MemoryBrowserEngine::new());
+    engine.serve(
+        "https://shop.example/app",
+        MemoryPageScript {
+            status: 200,
+            content: PAGE.to_owned(),
+            ..MemoryPageScript::default()
+        },
+    );
+    let xplory = Xplory::builder(settings())
+        .browser_engine(Arc::clone(&engine) as _)
+        .document_extractor(Arc::new(MarkdownAndExtraExtractor { signals: None }))
+        .start()
+        .await
+        .unwrap();
+    let opened = xplory
+        .browsing
+        .open_session(caller(), None, None)
+        .await
+        .unwrap();
+    let page = xplory
+        .reading
+        .read_open_page
+        .execute(ReadOpenPageCommand {
+            caller: caller(),
+            session_id: opened.session.id.clone(),
+            steps: vec![SessionStep::Goto {
+                url: "https://shop.example/app".to_owned(),
+                ignore_robots: false,
+            }],
+            scope: Default::default(),
+            select: from_value(json!({ "markdown": true })).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(keys_of_page(page.content.unwrap()), ["markdown"]);
+    let navigations = engine
+        .journal()
+        .into_iter()
+        .filter(|entry| entry.starts_with("goto https://shop.example/app"))
+        .count();
+    assert_eq!(navigations, 1);
+    xplory
+        .browsing
+        .close_session(caller(), opened.session.id)
+        .await
+        .unwrap();
+}
+
+fn keys_of_page(content: xplory::reading::contract::ReadContentDto) -> Vec<String> {
+    keys_in(&serde_json::to_value(content).unwrap())
+}
+
+#[tokio::test]
+async fn every_entry_point_keeps_the_same_selection_contract() {
+    let source = OwnPageSource::giving(own_page(PAGE));
+    let xplory = Xplory::builder(settings())
+        .page_source(Arc::clone(&source) as _)
+        .document_extractor(Arc::new(MarkdownAndExtraExtractor { signals: None }))
+        .start()
+        .await
+        .unwrap();
+    let direct = read(
+        &xplory,
+        json!({
+            "url": "https://shop.example/p/1",
+            "select": { "markdown": true },
+        }),
+    )
+    .await;
+    assert!(direct.ok);
+    assert_eq!(keys_of(direct), ["markdown"]);
+
+    let batch_request: ReadPagesRequest = from_value(json!({
+        "reads": [{
+            "url": "https://shop.example/p/1",
+            "select": { "markdown": true },
+        }],
+        "follow": true,
+    }))
+    .unwrap();
+    let batch = xplory
+        .reading
+        .read_pages
+        .execute(caller(), batch_request)
+        .await
+        .unwrap();
+    let batch_content = serde_json::to_value(batch.reads[0].content.as_ref().unwrap()).unwrap();
+    assert_eq!(keys_in(&batch_content), ["markdown"]);
+
+    if xplory.can_run() {
+        let run = xplory
+            .scripting
+            .run_script
+            .execute(RunScriptCommand {
+                caller: caller(),
+                source: Some("async (xplory) => { const page = await xplory.read('https://shop.example/p/1?script=1', { select: { markdown: true } }); return Object.keys(page.content); }".to_owned()),
+                program: None,
+                input: Value::Null,
+                timeout_ms: None,
+            })
+            .await
+            .unwrap();
+        assert!(run.ok, "{:?}", run.failure);
+        assert_eq!(run.value, Some(json!(["markdown"])));
+    }
+
+    let watched = WatchedRead::new(
+        from_value(json!({
+            "url": "https://shop.example/p/1?watch=1",
+            "select": { "markdown": true },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let created = xplory
+        .watching
+        .create_watch
+        .execute(CreateWatchCommand {
+            caller: caller(),
+            name: Some("page".to_owned()),
+            source: WatchedSource::page(watched),
+            condition: WatchCondition::Changes,
+            every_minutes: 60,
+            notify: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let last_seen = created.watch.last_seen.unwrap_or_default();
+    assert!(!last_seen.contains("private text that was not selected"));
+    let watch_id: WatchId = created.watch.id.parse().unwrap();
+    let checks = xplory
+        .watching
+        .list_checks
+        .execute(caller(), watch_id, None, None)
+        .await
+        .unwrap();
+    let read_id = checks.items[0].read_id.clone().unwrap();
+    let stored = xplory
+        .reading
+        .get_read
+        .execute(GetReadQuery {
+            caller: caller(),
+            read_id,
+            snapshot: SnapshotQuery::default(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(keys_of(stored), ["markdown"]);
+    assert_eq!(source.times_asked(), 4);
+    xplory.stop().await;
 }

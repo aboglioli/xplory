@@ -5,6 +5,7 @@ mod crawl_frontier;
 mod destination_policy;
 mod document_extractor;
 mod document_fetcher;
+mod extraction_admission;
 mod field_rules;
 mod host_resolver;
 mod loading_text;

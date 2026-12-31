@@ -35,6 +35,8 @@ mod tokio_host_resolver;
 #[cfg(all(test, feature = "postgres"))]
 mod conformance;
 #[cfg(test)]
+mod document_extractor_tests;
+#[cfg(test)]
 mod html_document_extractor_tests;
 #[cfg(test)]
 mod page_source_tests;

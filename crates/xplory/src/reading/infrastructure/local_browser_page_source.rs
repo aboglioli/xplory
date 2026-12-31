@@ -88,12 +88,13 @@ impl PageSource for LocalBrowserPageSource {
         };
         let final_address = WebAddress::new(&rendered.final_url)
             .map_err(|_| malformed("an address that cannot be read"))?;
+        let mut page = AcquiredPage::landed(final_address, rendered.status)?;
         let screenshot = rendered
             .screenshot_base64
             .map(|image| STANDARD.decode(image).map(Bytes::from))
             .transpose()
             .map_err(|_| malformed("a screenshot that cannot be decoded"))?;
-        let mut page = AcquiredPage::landed(final_address, rendered.status)?
+        page = page
             .reusable_by(reuse_of(&rendered.headers))
             .answering(
                 rendered.headers,
@@ -319,6 +320,54 @@ mod tests {
             code(browser.acquire(ReadStep::Browser, &with_profile).await),
             FailureCode::RenderUnavailable
         );
+    }
+
+    #[tokio::test]
+    async fn a_browser_page_needs_a_2xx_final_status() {
+        let engine = Arc::new(MemoryBrowserEngine::new());
+        for status in [0, 99, 304, 399, 404, 500] {
+            let url = format!("https://shop.example/status/{status}");
+            engine.serve(
+                &url,
+                MemoryPageScript {
+                    status,
+                    content: "<html>rendered</html>".to_owned(),
+                    ..MemoryPageScript::default()
+                },
+            );
+        }
+        for status in [200, 203, 204, 206, 299] {
+            let url = format!("https://shop.example/status/{status}");
+            engine.serve(
+                &url,
+                MemoryPageScript {
+                    status,
+                    content: "<html>rendered</html>".to_owned(),
+                    ..MemoryPageScript::default()
+                },
+            );
+        }
+        let browser = source(engine);
+        for status in [0, 99, 304, 399, 404, 500] {
+            let failure = browser
+                .acquire(
+                    ReadStep::Browser,
+                    &request(&format!("https://shop.example/status/{status}")),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code(), FailureCode::HttpError, "{status}");
+        }
+        for status in [200, 203, 204, 206, 299] {
+            let page = browser
+                .acquire(
+                    ReadStep::Browser,
+                    &request(&format!("https://shop.example/status/{status}")),
+                )
+                .await
+                .unwrap();
+            assert_eq!(page.status(), status);
+        }
     }
 
     #[tokio::test]
