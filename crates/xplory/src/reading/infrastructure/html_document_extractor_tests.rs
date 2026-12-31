@@ -811,14 +811,16 @@ async fn signals_count_scripts_and_notice_a_request_for_scripting() {
     let shell = "<html><body><div id=app></div><noscript>You need to enable JavaScript to run this app.</noscript><script src=a.js></script><script src=b.js></script></body></html>";
     let signals = extract(shell, &[Part::Text], PageScope::default(), None)
         .await
-        .signals;
+        .signals
+        .unwrap();
     assert_eq!(signals.script_count, 2);
     assert_eq!(signals.text_length, 0);
     assert!(signals.asks_for_scripting);
     assert!(signals.has_empty_container);
     let full = extract(PAGE, &[Part::Text], PageScope::default(), None)
         .await
-        .signals;
+        .signals
+        .unwrap();
     assert!(!full.asks_for_scripting);
     assert!(!full.has_empty_container);
     assert!(full.text_length > 100);
@@ -849,7 +851,8 @@ async fn an_empty_main_part_is_noticed_behind_a_long_menu() {
     ] {
         let signals = extract(&page(body), &[Part::Text], PageScope::default(), None)
             .await
-            .signals;
+            .signals
+            .unwrap();
         assert!(signals.text_length > 200, "{body}");
         assert_eq!(signals.has_empty_main, is_empty, "{body}");
     }
@@ -860,7 +863,7 @@ async fn an_empty_main_part_is_noticed_behind_a_long_menu() {
         None,
     )
     .await;
-    assert!(!bare.signals.has_empty_main);
+    assert!(!bare.signals.unwrap().has_empty_main);
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use crate::kernel::Result;
 
 use super::document_fetcher::FetchedDocument;
 use super::field_rules::FieldRules;
-use super::page::{ExtractedParts, SelectionNote};
+use super::page::{ExtractedParts, PageSignals, SelectionNote};
 use super::passage_search::PassageSearch;
 use super::read_failure::ReadFailure;
 use super::requested_parts::{Part, RequestedParts};
@@ -27,6 +27,11 @@ pub trait DocumentExtractor: Send + Sync {
         document: &PageDocument,
         request: &ExtractionRequest,
     ) -> StdResult<ExtractedParts, ReadFailure>;
+}
+
+#[async_trait]
+pub trait PageInspector: Send + Sync {
+    async fn inspect(&self, document: &PageDocument) -> StdResult<PageSignals, ReadFailure>;
 }
 
 #[async_trait]

@@ -32,7 +32,7 @@ pub use crawl_frontier::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
 pub use destination_policy::{DestinationPolicy, PrivateAllowance};
 pub use document_extractor::{
     DataPicker, DocumentDecoder, DocumentExtractor, DocumentKind, ExtractionRequest, PageDocument,
-    PageScope, PageTrail, Picked,
+    PageInspector, PageScope, PageTrail, Picked,
 };
 pub use document_fetcher::{
     DocumentExtent, DocumentFetcher, DocumentRequest, FetchedDocument, RequestCookie,
@@ -44,14 +44,14 @@ pub use loading_text::{is_loading_text, may_be_loading};
 pub use open_page_reader::{DrivenPage, OpenPageReader, OpenPageSnapshot, PagePicture, PageVisit};
 pub use page::{
     ExtractedParts, LinkKind, MetadataSource, PageLink, PageMetadata, PageResource, PageSignals,
-    ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
+    ResourceKind, SelectionEvidence, SelectionGap, SelectionNote, Sourced, StructuredData,
 };
 pub use page_allowance::PageAllowance;
 pub use page_gate::stands_before_the_content;
 pub use page_source::{DocumentNeed, LivePage, PageRequest, PageSource, PageSources};
 pub use passage_search::{FoundPassages, MAX_QUERIES, PassageQueries, PassageQuery, PassageSearch};
 pub use read_failure::{FailureCode, ReadFailure};
-pub use read_heuristic::{FirstOpinionReadHeuristic, ReadHeuristic, ReadVerdict, Reading};
+pub use read_heuristic::{FirstOpinionReadHeuristic, Opinion, ReadHeuristic, ReadVerdict, Reading};
 pub use read_plan::{
     DescriptionRole, ReadNeeds, ReadPlan, ReadSources, ReadStep, ReadWay, RenderPolicy, Shortfall,
 };

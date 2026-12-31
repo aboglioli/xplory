@@ -261,7 +261,7 @@ The answer is always HTTP 200 when the request was valid. Look at `ok`:
   request must change). `robots_disallowed` appears only on a server set to respect `robots.txt`;
   `"request": {"ignore_robots": true}` skips it when your key allows that.
 - Each step of `trace` that did not answer has a `reason`: `missing_text`, `missing_title`, `missing_selection` or `missing_parts` when the page
-  came without them and the next way was tried, or a failure code.
+  came without them and the next way was tried, or a failure code. `judged_by` and `chosen_by` name the rule behind the decision.
 - `http.headers` is a list of `{name, value}`.
 - Every answer ends with `usage`: `cost` of this request, `remaining_cost_today`, `remaining_requests`.
 - Lists (`/v1/reads`, `/v1/programs`, `/v1/sessions`) answer `{items, next_cursor}`.

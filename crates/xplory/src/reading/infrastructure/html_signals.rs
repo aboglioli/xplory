@@ -48,12 +48,17 @@ pub(super) fn signals(html: &Html) -> PageSignals {
                     && element.text().all(|text| text.trim().is_empty())
             }),
         has_empty_main: has_empty_main(html),
-        has_unfilled_scope: false,
-        has_matched_field: false,
-        has_unfilled_field: false,
         has_password_field: has(PASSWORD_FIELD),
         has_consent_form: has(CONSENT_FORM),
         is_plain_text: false,
+    }
+}
+
+pub(super) fn plain_text_signals(text: &str) -> PageSignals {
+    PageSignals {
+        text_length: text.chars().count(),
+        is_plain_text: true,
+        ..PageSignals::default()
     }
 }
 

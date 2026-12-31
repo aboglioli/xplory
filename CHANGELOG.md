@@ -12,7 +12,8 @@ The first version. Nothing has been released yet.
 ### Reading
 
 - What decides whether a page needs a browser is a `ReadHeuristic`. An embedding application adds its own with
-  `XploryBuilder::read_heuristic`, and several combine with `FirstOpinionReadHeuristic`. The answers of the HTTP API do not change.
+  `XploryBuilder::read_heuristic`, and several combine with `FirstOpinionReadHeuristic`. Each step of `trace` names
+  the one that decided, in `judged_by` and `chosen_by`.
 - `XploryBuilder::document_extractor` and `XploryBuilder::document_fetcher` replace the HTML extractor and the HTTP client.
 - Rust: an own `PageSource` builds its `AcquiredPage` with `AcquiredPage::landed` and its `with_…` methods, `BrowsingFacade::render_page` fails with a
   `RenderFailure`, and `BrowseFailure` moved to `browsing::contract`.

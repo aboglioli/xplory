@@ -154,6 +154,13 @@ pub struct TraceStepDto {
     /// Why this way did not give the answer. Absent when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<StepReasonDto>,
+    /// What decided to read the page this way before looking at it: `site_rules`, `signals` or a heuristic of the application. Absent
+    /// when the ways were tried in their usual order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_by: Option<String>,
+    /// What decided whether the page read this way was enough. Absent when nothing had to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged_by: Option<String>,
     /// One sentence for a person.
     pub detail: String,
     pub elapsed_ms: u64,

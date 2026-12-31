@@ -126,14 +126,17 @@ pub struct PageSignals {
     #[serde(default)]
     pub has_empty_main: bool,
     #[serde(default)]
-    pub has_unfilled_scope: bool,
-    pub has_matched_field: bool,
-    pub has_unfilled_field: bool,
-    #[serde(default)]
     pub has_password_field: bool,
     #[serde(default)]
     pub has_consent_form: bool,
     pub is_plain_text: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionEvidence {
+    pub has_unfilled_region: bool,
+    pub has_matched_field: bool,
+    pub has_unfilled_field: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -149,7 +152,8 @@ pub struct ExtractedParts {
     pub fields: Option<serde_json::Value>,
     pub trail: Option<Vec<WebAddress>>,
     pub notes: Vec<SelectionNote>,
-    pub signals: PageSignals,
+    pub evidence: SelectionEvidence,
+    pub signals: Option<PageSignals>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

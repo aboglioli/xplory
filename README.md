@@ -297,7 +297,8 @@ Inside an answer with `ok: false`, a read fails with one of `blocked_address`, `
 `never_finished` or `runtime_failed`.
 
 Each step of `trace` that did not answer has a `reason` too: a failure code of the list above, or what was still missing (`missing_text`,
-`missing_title`, `missing_selection`, `missing_parts`), which is why a browser was tried.
+`missing_title`, `missing_selection`, `missing_parts`), which is why a browser was tried. `judged_by` names
+what decided whether the page was enough, and `chosen_by` what chose the way before reading: `signals`, `site_rules` or a heuristic of your own.
 
 ## Development
 

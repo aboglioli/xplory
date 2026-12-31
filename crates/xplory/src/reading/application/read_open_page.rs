@@ -7,7 +7,7 @@ use crate::reading::contract::{
 };
 use crate::reading::domain::{
     DataPicker, DocumentExtractor, DocumentKind, OpenPageReader, OpenPageSnapshot, PageDocument,
-    PageVisit,
+    PageInspector, PageVisit,
 };
 
 use super::read_dto::ReadAnswer;
@@ -17,6 +17,7 @@ use super::selection::{Selection, SelectionRules};
 pub struct ReadOpenPage {
     pages: Arc<dyn OpenPageReader>,
     extractor: Arc<dyn DocumentExtractor>,
+    inspector: Arc<dyn PageInspector>,
     picker: Arc<dyn DataPicker>,
     settings: ReadSettings,
 }
@@ -25,12 +26,14 @@ impl ReadOpenPage {
     pub fn new(
         pages: Arc<dyn OpenPageReader>,
         extractor: Arc<dyn DocumentExtractor>,
+        inspector: Arc<dyn PageInspector>,
         picker: Arc<dyn DataPicker>,
         settings: ReadSettings,
     ) -> Self {
         Self {
             pages,
             extractor,
+            inspector,
             picker,
             settings,
         }
@@ -105,7 +108,12 @@ impl ReadOpenPage {
             kind: DocumentKind::Markup,
         };
         let extracted = selection
-            .extract(&*self.extractor, &document, snapshot.is_truncated)
+            .extract(
+                &*self.extractor,
+                &*self.inspector,
+                &document,
+                snapshot.is_truncated,
+            )
             .await
             .map_err(|failure| DomainError::validation("select", failure.detail()))?;
         let mut answer = selection.answer(&document.address, &document.address, extracted);

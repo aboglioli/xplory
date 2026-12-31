@@ -30,9 +30,9 @@ use crate::reading::domain::{
 };
 use crate::reading::infrastructure::{
     DiskBodyStore, EncodingDocumentDecoder, FeedDocumentDecoder, FetchPageSource,
-    HtmlDocumentExtractor, LocalBrowserPageSource, LocalOpenPageReader, MemoryBodyStore,
-    MemoryReadRecordRepository, OembedProvider, OembedSiteMetadataResolver, PdfDocumentDecoder,
-    ReqwestDocumentFetcher, Sha256RequestFingerprinter, TokioHostResolver,
+    HtmlDocumentExtractor, HtmlPageInspector, LocalBrowserPageSource, LocalOpenPageReader,
+    MemoryBodyStore, MemoryReadRecordRepository, OembedProvider, OembedSiteMetadataResolver,
+    PdfDocumentDecoder, ReqwestDocumentFetcher, Sha256RequestFingerprinter, TokioHostResolver,
 };
 use crate::scripting::application::{ScriptingApplication, ScriptingApplicationDeps};
 use crate::scripting::domain::{ProgramRepository, ScriptRuntime, SourceTranslator};
@@ -370,6 +370,7 @@ impl XploryBuilder {
                 extractor: self
                     .document_extractor
                     .unwrap_or_else(|| Arc::new(HtmlDocumentExtractor)),
+                inspector: Arc::new(HtmlPageInspector),
                 picker: Arc::new(HtmlDocumentExtractor),
                 heuristic: Arc::new(FirstOpinionReadHeuristic::new(heuristics)),
                 budget: access.budget.clone(),

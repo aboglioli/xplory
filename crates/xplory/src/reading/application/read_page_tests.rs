@@ -22,8 +22,8 @@ use crate::reading::domain::{
     PageTrail, ReadFailure, ReadStep, Reuse, SignalReadHeuristic, SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
-    EncodingDocumentDecoder, FetchPageSource, HtmlDocumentExtractor, MemoryBodyStore,
-    MemoryOpenPageReader, MemoryReadRecordRepository, Sha256RequestFingerprinter,
+    EncodingDocumentDecoder, FetchPageSource, HtmlDocumentExtractor, HtmlPageInspector,
+    MemoryBodyStore, MemoryOpenPageReader, MemoryReadRecordRepository, Sha256RequestFingerprinter,
 };
 
 use super::*;
@@ -297,6 +297,7 @@ impl Scene {
                     Arc::<ScriptedRenderer>::clone(&renderer),
                 ]),
                 extractor: Arc::new(HtmlDocumentExtractor),
+                inspector: Arc::new(HtmlPageInspector),
                 picker: Arc::new(HtmlDocumentExtractor),
                 heuristic: Arc::new(FirstOpinionReadHeuristic::new(vec![
                     Arc::new(self.settings.sites.clone()),

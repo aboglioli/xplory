@@ -10,8 +10,8 @@ use xplory_address::WebAddress;
 use crate::kernel::{DomainError, Result};
 use crate::reading::domain::{
     DataPicker, DocumentExtractor, DocumentKind, ExtractedParts, ExtractionRequest, FailureCode,
-    FieldPlace, FieldRules, FieldValue, FoundPassages, PageDocument, PageMetadata, PageSignals,
-    PageTrail, Part, Picked, ReadFailure, SelectionGap, SelectionNote, is_loading_text,
+    FieldPlace, FieldRules, FieldValue, FoundPassages, PageDocument, PageMetadata, PageTrail, Part,
+    Picked, ReadFailure, SelectionEvidence, SelectionGap, SelectionNote, is_loading_text,
 };
 
 use super::field_extraction::{FieldElements, FieldExtraction, FieldScope, check_path};
@@ -21,7 +21,7 @@ use super::html_links::{followed, links};
 use super::html_markdown::markdown;
 use super::html_metadata::metadata;
 use super::html_region::{Selected, base_address, check_selector, main_content};
-use super::html_signals::{is_busy_element, is_unfilled, signals};
+use super::html_signals::{is_busy_element, is_unfilled, plain_text_signals, signals};
 use super::html_text::{clean_text, visible_text};
 
 const READABLE_PARTS: [Part; 3] = [Part::Text, Part::Markdown, Part::Matches];
@@ -125,7 +125,7 @@ fn extract_parts(
     let base = base_address(&page, &document.address);
     let wants = |part| request.parts.contains(part);
     let mut parts = ExtractedParts {
-        signals: signals(&page),
+        signals: Some(signals(&page)),
         ..ExtractedParts::default()
     };
     if wants(Part::Metadata) {
@@ -152,7 +152,7 @@ fn extract_parts(
     };
     let mut selected = whole.narrowed(&request.scope)?;
     parts.notes.append(&mut selected.notes);
-    parts.signals.has_unfilled_scope =
+    parts.evidence.has_unfilled_region =
         request.scope.include.is_some() && is_unfilled(selected.html.root_element(), &[], 1);
     if wants(Part::Fields)
         && let Some(rules) = &request.fields
@@ -171,8 +171,8 @@ fn extract_parts(
             Some((&base, &document.address)),
             "select.fields",
         );
-        parts.signals.has_matched_field = evidence.has_match;
-        parts.signals.has_unfilled_field = evidence.has_placeholder;
+        parts.evidence.has_matched_field = evidence.has_match;
+        parts.evidence.has_unfilled_field = evidence.has_placeholder;
         parts.fields = Some(fields);
         parts.notes.extend(notes);
     }
@@ -205,7 +205,7 @@ fn extract_parts(
                 ));
             }
         }
-        parts.signals.has_unfilled_scope |=
+        parts.evidence.has_unfilled_region |=
             scope.include.is_some() && is_unfilled(local.html.root_element(), &[], 1);
         project(&local, request, group, &base, &document.address, &mut parts);
     }
@@ -339,11 +339,8 @@ fn plain_text_parts(document: &PageDocument, request: &ExtractionRequest) -> Ext
         fields,
         trail: request.trail.as_ref().map(|_| Vec::new()),
         notes,
-        signals: PageSignals {
-            text_length: text.chars().count(),
-            is_plain_text: true,
-            ..PageSignals::default()
-        },
+        evidence: SelectionEvidence::default(),
+        signals: Some(plain_text_signals(&text)),
         markdown: wants(Part::Markdown).then(|| text.clone()),
         html: wants(Part::Html).then(|| document.content.clone()),
         matches,

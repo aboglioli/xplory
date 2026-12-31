@@ -47,6 +47,8 @@ pub struct TraceStep {
     pub step: String,
     pub outcome: TraceOutcome,
     pub reason: Option<StepReason>,
+    pub chosen_by: Option<String>,
+    pub judged_by: Option<String>,
     pub detail: String,
     pub elapsed_ms: u64,
     pub cost: Cost,
@@ -192,6 +194,8 @@ impl TraceStep {
                 Some(_) => TraceOutcome::Insufficient,
             },
             reason: shortfall.map(StepReason::Shortfall),
+            chosen_by: None,
+            judged_by: None,
             detail: detail.into(),
             elapsed_ms,
             cost,
@@ -203,9 +207,25 @@ impl TraceStep {
             step: way.to_string(),
             outcome: TraceOutcome::Failed,
             reason: Some(StepReason::Failure(failure.code())),
+            chosen_by: None,
+            judged_by: None,
             detail: failure.to_string(),
             elapsed_ms,
             cost,
+        }
+    }
+
+    pub fn chosen_by(self, heuristic: Option<&str>) -> Self {
+        Self {
+            chosen_by: heuristic.map(str::to_owned),
+            ..self
+        }
+    }
+
+    pub fn judged_by(self, heuristic: Option<&str>) -> Self {
+        Self {
+            judged_by: heuristic.map(str::to_owned),
+            ..self
         }
     }
 
@@ -214,6 +234,8 @@ impl TraceStep {
             step: self.step.clone(),
             outcome: self.outcome.as_str().to_owned(),
             reason: self.reason.map(|reason| reason.as_str().to_owned()),
+            chosen_by: self.chosen_by.clone(),
+            judged_by: self.judged_by.clone(),
             detail: self.detail.clone(),
             elapsed_ms: self.elapsed_ms,
             cost: self.cost.units(),
@@ -352,6 +374,8 @@ impl ReadRecord {
                     step: "cache".to_owned(),
                     outcome: TraceOutcome::Answered,
                     reason: None,
+                    chosen_by: None,
+                    judged_by: None,
                     detail: format!("served from the read {}", source.id),
                     elapsed_ms: 0,
                     cost: Cost::FREE,
@@ -466,6 +490,8 @@ mod tests {
                 step: "fetch".to_owned(),
                 outcome: TraceOutcome::Answered,
                 reason: None,
+                chosen_by: None,
+                judged_by: None,
                 detail: "200".to_owned(),
                 elapsed_ms: 80,
                 cost: Cost::new(1),

@@ -4,7 +4,7 @@ use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, Result};
 
-use super::read_heuristic::ReadHeuristic;
+use super::read_heuristic::{Opinion, ReadHeuristic};
 use super::read_plan::RenderPolicy;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,10 +48,11 @@ impl SiteRule {
 }
 
 impl ReadHeuristic for SiteRules {
-    fn preferred_render(&self, address: &WebAddress) -> Option<RenderPolicy> {
+    fn preferred_render(&self, address: &WebAddress) -> Option<Opinion<RenderPolicy>> {
         self.for_host(address.host())
             .map(|rule| rule.render)
             .filter(|render| *render != RenderPolicy::Automatic)
+            .map(|render| Opinion::new("site_rules", render))
     }
 }
 
@@ -92,7 +93,7 @@ mod tests {
         let opinion = |url: &str| rules.preferred_render(&WebAddress::new(url).unwrap());
         assert_eq!(
             opinion("https://www.app.example/"),
-            Some(RenderPolicy::Required)
+            Some(Opinion::new("site_rules", RenderPolicy::Required))
         );
         assert_eq!(opinion("https://slow.example/"), None);
         assert_eq!(opinion("https://other.example/"), None);

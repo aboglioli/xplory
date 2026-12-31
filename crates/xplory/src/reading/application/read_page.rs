@@ -17,9 +17,9 @@ use crate::reading::contract::{
 };
 use crate::reading::domain::{
     AcquiredPage, BodyStore, DataPicker, DocumentExtractor, DocumentNeed, ExtractedParts,
-    FailureCode, LivePage, OpenPageReader, PageAllowance, PageMetadata, PageRequest, PageSources,
-    Part, ReadEffort, ReadFailure, ReadHeuristic, ReadIntent, ReadNeeds, ReadPlan, ReadRecord,
-    ReadRecordRepository, ReadSources, ReadStep, ReadWay, RenderPolicy, RequestCookie,
+    FailureCode, LivePage, OpenPageReader, PageAllowance, PageInspector, PageMetadata, PageRequest,
+    PageSources, Part, ReadEffort, ReadFailure, ReadHeuristic, ReadIntent, ReadNeeds, ReadPlan,
+    ReadRecord, ReadRecordRepository, ReadSources, ReadStep, ReadWay, RenderPolicy, RequestCookie,
     RequestFingerprinter, RequestHash, RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall,
     SiteMetadataResolver, StepReason, StoredContent, TraceOutcome, TraceStep,
 };
@@ -37,6 +37,7 @@ pub struct ReadPageDeps {
     pub sources: PageSources,
     pub extractor: Arc<dyn DocumentExtractor>,
     pub picker: Arc<dyn DataPicker>,
+    pub inspector: Arc<dyn PageInspector>,
     pub heuristic: Arc<dyn ReadHeuristic>,
     pub budget: Budget,
     pub site_resolvers: Vec<Arc<dyn SiteMetadataResolver>>,
@@ -91,6 +92,7 @@ struct StepAnswer {
     answer: ReadAnswer,
     reuse: Reuse,
     shortfall: Option<Shortfall>,
+    judged_by: Option<&'static str>,
 }
 
 impl ParsedRead {
@@ -218,6 +220,7 @@ impl ReadPage {
             mut answer,
             reuse,
             shortfall,
+            ..
         } = taken;
         let reuse = read.plan.reuse_of(step.step(), shortfall, reuse);
         let content = answer.content_mut();
@@ -512,6 +515,7 @@ impl ReadPage {
                     answer,
                     reuse,
                     shortfall,
+                    judged_by: None,
                 },
             ));
             return;
@@ -519,7 +523,7 @@ impl ReadPage {
         progress.hold.take_back(cost);
     }
 
-    fn skip(progress: &mut Progress, step: ReadStep, reason: Skipped) {
+    fn skip(plan: &ReadPlan, progress: &mut Progress, step: ReadStep, reason: Skipped) {
         let step = step.as_str();
         let (code, detail) = match reason {
             Skipped::TooExpensive => (
@@ -535,6 +539,8 @@ impl ReadPage {
             step: step.to_owned(),
             outcome: TraceOutcome::Skipped,
             reason: Some(StepReason::Failure(code)),
+            chosen_by: plan.chosen_by().map(str::to_owned),
+            judged_by: None,
             detail: detail.clone(),
             elapsed_ms: 0,
             cost: Cost::FREE,
@@ -551,14 +557,14 @@ impl ReadPage {
         }
         let cost = self.deps.settings.cost_of(step);
         if !progress.hold.can_spend(cost) {
-            Self::skip(progress, step, Skipped::TooExpensive);
+            Self::skip(&read.plan, progress, step, Skipped::TooExpensive);
             return false;
         }
         let time_left = progress
             .deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         if time_left.is_some_and(|left| left.is_zero()) {
-            Self::skip(progress, step, Skipped::OutOfTime);
+            Self::skip(&read.plan, progress, step, Skipped::OutOfTime);
             return false;
         }
         progress.hold.spend(cost);
@@ -575,21 +581,27 @@ impl ReadPage {
                         .take()
                         .map(|found| read.plan.description_role().combined(described, found));
                 }
-                progress.trace.push(TraceStep::read(
+                let taken = TraceStep::read(
                     &way,
                     answer.shortfall,
                     format!("status {}", answer.status),
                     elapsed_ms,
                     cost,
-                ));
+                );
+                progress.trace.push(
+                    taken
+                        .chosen_by(read.plan.chosen_by())
+                        .judged_by(answer.judged_by),
+                );
                 progress.answer = Some((way, answer));
                 true
             }
             Err(failure) => {
                 let is_final = failure.is_final();
-                progress
-                    .trace
-                    .push(TraceStep::failed(&way, &failure, elapsed_ms, cost));
+                progress.trace.push(
+                    TraceStep::failed(&way, &failure, elapsed_ms, cost)
+                        .chosen_by(read.plan.chosen_by()),
+                );
                 let answered_by = progress.answer.as_ref().map(|(way, _)| way.step());
                 if failure.supersedes(answered_by, progress.failure.as_ref()) {
                     progress.answer = None;
@@ -620,7 +632,12 @@ impl ReadPage {
         let extracted = match page.document() {
             Some(document) => {
                 read.selection
-                    .extract(&*self.deps.extractor, document, page.is_document_cut())
+                    .extract(
+                        &*self.deps.extractor,
+                        &*self.deps.inspector,
+                        document,
+                        page.is_document_cut(),
+                    )
                     .await?
             }
             None => ExtractedParts::default(),
@@ -651,7 +668,7 @@ impl ReadPage {
         mut extracted: ExtractedParts,
         step: ReadStep,
     ) -> StepAnswer {
-        let shortfall = read.plan.shortfall(
+        let opinion = read.plan.verdict(
             step,
             page.final_address(),
             &extracted,
@@ -667,7 +684,8 @@ impl ReadPage {
             metadata,
             answer,
             reuse: page.reuse(),
-            shortfall,
+            shortfall: opinion.and_then(|opinion| opinion.value.shortfall()),
+            judged_by: opinion.map(|opinion| opinion.by),
         }
     }
 }
