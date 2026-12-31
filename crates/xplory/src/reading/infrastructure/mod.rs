@@ -6,7 +6,15 @@ mod fetch_page_source;
 mod fetch_settings;
 mod field_extraction;
 mod host_pacer;
+mod html_assets;
+mod html_data;
 mod html_document_extractor;
+mod html_links;
+mod html_markdown;
+mod html_metadata;
+mod html_region;
+mod html_signals;
+mod html_text;
 mod local_browser_page_source;
 mod local_open_page_reader;
 mod memory_body_store;
@@ -25,6 +33,8 @@ mod tokio_host_resolver;
 
 #[cfg(all(test, feature = "postgres"))]
 mod conformance;
+#[cfg(test)]
+mod html_document_extractor_tests;
 
 pub use disk_body_store::DiskBodyStore;
 pub use encoding_document_decoder::EncodingDocumentDecoder;

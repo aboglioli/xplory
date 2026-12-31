@@ -12,9 +12,12 @@ use crate::reading::domain::{
     FieldPlace, FieldRule, FieldRules, FieldValue, SelectionGap, SelectionNote,
 };
 
-use super::html_document_extractor::{
-    collapse, is_waiting, links, markdown, matches_in, resources, visible_text,
-};
+use super::html_assets::assets;
+use super::html_links::links;
+use super::html_markdown::markdown;
+use super::html_region::matches_in;
+use super::html_signals::is_waiting;
+use super::html_text::{collapse, visible_text};
 
 const MAX_ITEMS: usize = 1000;
 const MAX_TOTAL_CHARS: usize = 2_000_000;
@@ -258,7 +261,7 @@ impl<'a> FieldExtraction<'a> {
                     return self.collection(links(&[element], base, address).into_iter(), path);
                 }
                 FieldValue::Assets => {
-                    return self.collection(resources(&[element], base).into_iter(), path);
+                    return self.collection(assets(&[element], base).into_iter(), path);
                 }
                 _ => {}
             }
