@@ -40,6 +40,7 @@ retention_days = 30
 # "request": {"ignore_robots": true} if its key has the ignore_robots capability.
 respect_robots = false
 timeout_ms = 10000
+# The most bytes of a page, whichever way it is read. A request can ask for less, never for more.
 max_bytes = 10485760
 max_redirects = 5
 per_host_concurrency = 2

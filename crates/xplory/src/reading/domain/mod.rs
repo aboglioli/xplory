@@ -9,6 +9,7 @@ mod host_resolver;
 mod loading_text;
 mod open_page_reader;
 mod page;
+mod page_allowance;
 mod page_gate;
 mod page_source;
 mod passage_search;
@@ -41,6 +42,7 @@ pub use page::{
     ExtractedParts, LinkKind, MetadataSource, PageLink, PageMetadata, PageResource, PageSignals,
     ResourceKind, SelectionGap, SelectionNote, Sourced, StructuredData,
 };
+pub use page_allowance::PageAllowance;
 pub use page_gate::stands_before_the_content;
 pub use page_source::{
     AcquiredPage, DocumentNeed, LivePage, NetworkExchange, PageRequest, PageSource, PageSources,

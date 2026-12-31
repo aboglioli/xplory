@@ -17,9 +17,9 @@ use crate::kernel::{DomainError, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::contract::*;
 use crate::reading::domain::{
     AcquiredPage, DocumentExtent, DocumentFetcher, DocumentKind, DocumentRequest, FailureCode,
-    FetchedDocument, MetadataSource, NetworkExchange, OpenPageSnapshot, PageDocument, PageMetadata,
-    PagePicture, PageRequest, PageSource, PageSources, PageTrail, ReadFailure, ReadStep, Reuse,
-    SiteMetadataResolver, Sourced,
+    FetchedDocument, MetadataSource, NetworkExchange, OpenPageSnapshot, PageAllowance,
+    PageDocument, PageMetadata, PagePicture, PageRequest, PageSource, PageSources, PageTrail,
+    ReadFailure, ReadStep, Reuse, SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
     EncodingDocumentDecoder, FetchPageSource, HtmlDocumentExtractor, MemoryBodyStore,
@@ -309,6 +309,7 @@ impl Scene {
                 ids: Arc::new(UuidV7IdGenerator),
                 clock: Arc::<MemoryClock>::clone(&clock),
                 budget: Budget::new(Arc::<MemoryBudgetKeeper>::clone(&budget)),
+                allowance: PageAllowance::up_to(10 * 1024 * 1024).unwrap(),
                 settings: self.settings,
             },
             Duration::from_secs(30 * 24 * 3600),

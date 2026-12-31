@@ -1,16 +1,23 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, from_value, json};
 
 use xplory::access::contract::Caller;
 use xplory::browsing::infrastructure::{MemoryBrowserEngine, MemoryPageScript};
+use xplory::event_log::MemoryEventLog;
 use xplory::kernel::{DomainError, Result};
-use xplory::reading::contract::{ReadDto, ReadPageRequest, ReadingFacade};
+use xplory::reading::application::{GetAttachmentQuery, GetReadQuery, SnapshotQuery};
+use xplory::reading::contract::{FailureCodeDto, ReadDto, ReadPageRequest, ReadingFacade};
 use xplory::reading::domain::{
-    AcquiredPage, DocumentKind, PageDocument, PageRequest, PageSource, ReadFailure, ReadStep, Reuse,
+    AcquiredPage, BodyDigest, BodyStore, DocumentKind, NetworkExchange, PageDocument, PageRequest,
+    PageSource, ReadFailure, ReadStep, Reuse, StaleBodies,
 };
+use xplory::reading::infrastructure::{MemoryBodyStore, MemoryReadRecordRepository};
 use xplory::search::contract::{SearchFacade, SearchWebRequest};
 use xplory::search::domain::{SearchRequest, SearchResult, WebSearcher};
 use xplory::watching::domain::WatchedRead;
@@ -65,6 +72,82 @@ impl PageSource for ArchivePageSource {
     }
 }
 
+struct OwnPageSource {
+    page: AcquiredPage,
+    acquired: AtomicUsize,
+}
+
+impl OwnPageSource {
+    fn giving(page: AcquiredPage) -> Arc<Self> {
+        Arc::new(Self {
+            page,
+            acquired: AtomicUsize::new(0),
+        })
+    }
+
+    fn times_asked(&self) -> usize {
+        self.acquired.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl PageSource for OwnPageSource {
+    fn takes(&self, step: ReadStep) -> bool {
+        step != ReadStep::Site
+    }
+
+    fn name(&self) -> Option<String> {
+        Some("own".to_owned())
+    }
+
+    async fn acquire(
+        &self,
+        _step: ReadStep,
+        _request: &PageRequest,
+    ) -> std::result::Result<AcquiredPage, ReadFailure> {
+        self.acquired.fetch_add(1, Ordering::SeqCst);
+        Ok(self.page.clone())
+    }
+}
+
+struct OlderBodyStore {
+    bodies: MemoryBodyStore,
+    is_first: AtomicBool,
+}
+
+#[async_trait]
+impl BodyStore for OlderBodyStore {
+    async fn put(&self, body: Bytes, now: DateTime<Utc>) -> Result<BodyDigest> {
+        if !self.is_first.swap(false, Ordering::SeqCst) {
+            return self.bodies.put(body, now).await;
+        }
+        let mut answer: Value = serde_json::from_slice(&body).unwrap();
+        answer.as_object_mut().unwrap().remove("retained").unwrap();
+        self.bodies
+            .put(serde_json::to_vec(&answer).unwrap().into(), now)
+            .await
+    }
+
+    async fn get(&self, digest: &BodyDigest) -> Result<Option<Bytes>> {
+        self.bodies.get(digest).await
+    }
+
+    async fn renew(&self, digest: &BodyDigest, now: DateTime<Utc>) -> Result<()> {
+        self.bodies.renew(digest, now).await
+    }
+}
+
+#[async_trait]
+impl StaleBodies for OlderBodyStore {
+    async fn collect_stale(&self, before: DateTime<Utc>) -> Result<Vec<BodyDigest>> {
+        self.bodies.collect_stale(before).await
+    }
+
+    async fn remove_stale(&self, digest: &BodyDigest, before: DateTime<Utc>) -> Result<bool> {
+        self.bodies.remove_stale(digest, before).await
+    }
+}
+
 struct CatalogueSearcher;
 
 #[async_trait]
@@ -97,6 +180,62 @@ fn settings() -> XplorySettings {
         should_ask_sites_for_metadata: false,
         ..XplorySettings::default()
     }
+}
+
+fn own_page(content: &str) -> AcquiredPage {
+    let address = WebAddress::new("https://shop.example/p/1").unwrap();
+    AcquiredPage {
+        final_address: address.clone(),
+        status: 200,
+        headers: vec![("content-type".to_owned(), "text/html".to_owned())],
+        redirects: 0,
+        elapsed: Duration::ZERO,
+        reuse: Reuse::Anyone,
+        document: Some(PageDocument {
+            address,
+            content: content.to_owned(),
+            kind: DocumentKind::Markup,
+        }),
+        is_document_cut: false,
+        is_truncated: false,
+        sent: None,
+        screenshot: None,
+        network: None,
+        accessibility: None,
+    }
+}
+
+fn a_page_with_everything() -> AcquiredPage {
+    AcquiredPage {
+        sent: Some(Bytes::from_static(b"the file")),
+        screenshot: Some(Bytes::from_static(b"the picture")),
+        network: Some(vec![NetworkExchange {
+            address: "https://shop.example/api".to_owned(),
+            method: "GET".to_owned(),
+            status: Some(200),
+            resource_kind: "fetch".to_owned(),
+            content_type: None,
+            body: None,
+            is_truncated: false,
+        }]),
+        accessibility: Some(Vec::new()),
+        ..own_page(PAGE)
+    }
+}
+
+async fn reading_through(source: &Arc<OwnPageSource>, max_bytes: u64) -> Xplory {
+    let mut settings = settings();
+    settings.fetch.max_bytes = max_bytes;
+    Xplory::builder(settings)
+        .page_source(Arc::clone(source) as _)
+        .start()
+        .await
+        .unwrap()
+}
+
+fn keys_of(read: ReadDto) -> Vec<String> {
+    let content = serde_json::to_value(read.content.unwrap()).unwrap();
+    content.as_object().unwrap().keys().cloned().collect()
 }
 
 async fn read(xplory: &Xplory, request: Value) -> ReadDto {
@@ -199,4 +338,236 @@ fn a_watch_the_api_would_refuse_cannot_be_built_by_an_application() {
             "{refusal}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_own_source_never_gives_more_than_the_operator_allows() {
+    for (page, asked, is_answered) in [
+        (own_page(PAGE), None, false),
+        (own_page(PAGE), Some(200), false),
+        (own_page(PAGE), Some(5), false),
+        (own_page(PAGE), Some(3), false),
+        (own_page("page"), None, true),
+        (own_page("page5"), None, true),
+        (own_page("page5"), Some(200), true),
+        (own_page("page5"), Some(4), false),
+        (own_page("page66"), None, false),
+        (own_page("añ€"), None, false),
+        (
+            AcquiredPage {
+                sent: Some(Bytes::from_static(b"tiny")),
+                ..own_page(PAGE)
+            },
+            None,
+            false,
+        ),
+        (
+            AcquiredPage {
+                sent: Some(Bytes::from_static(b"six six")),
+                ..own_page("page")
+            },
+            None,
+            false,
+        ),
+        (
+            AcquiredPage {
+                sent: Some(Bytes::from_static(b"a\xf1o")),
+                ..own_page("año")
+            },
+            Some(3),
+            true,
+        ),
+    ] {
+        let source = OwnPageSource::giving(page.clone());
+        let xplory = reading_through(&source, 5).await;
+        assert_eq!(xplory.limits()["read"]["limits.max_bytes"], 5);
+        let mut request = json!({
+            "url": "https://shop.example/p/1",
+            "select": { "text": true },
+            "page": { "render": false },
+        });
+        if let Some(asked) = asked {
+            request["limits"] = json!({ "max_bytes": asked });
+        }
+        let answer = read(&xplory, request).await;
+        let code = answer.failure.map(|failure| failure.code);
+        assert_eq!(answer.ok, is_answered, "{asked:?} of {page:?}: {code:?}");
+        if !is_answered {
+            assert_eq!(
+                code,
+                Some(FailureCodeDto::TooLarge),
+                "{asked:?} of {page:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_an_own_source_gives_beyond_the_request_leaves_nowhere() {
+    let source = OwnPageSource::giving(a_page_with_everything());
+    let xplory = reading_through(&source, 10_000).await;
+    let request = json!({ "url": "https://shop.example/p/1", "select": { "text": true } });
+    let first = read(&xplory, request.clone()).await;
+    let id = first.id.clone();
+    assert_eq!(keys_of(first), ["text"]);
+    let cached = read(&xplory, request).await;
+    assert!(cached.cached);
+    assert_eq!(keys_of(cached), ["text"]);
+    assert_eq!(source.times_asked(), 1);
+    let query = GetReadQuery {
+        caller: caller(),
+        read_id: id.clone(),
+        snapshot: SnapshotQuery::default(),
+    };
+    assert_eq!(
+        keys_of(xplory.reading.get_read.execute(query).await.unwrap()),
+        ["text"]
+    );
+    for name in ["screenshot", "file"] {
+        let query = GetAttachmentQuery {
+            caller: caller(),
+            read_id: id.clone(),
+            name: name.to_owned(),
+        };
+        assert!(xplory.reading.get_attachment.execute(query).await.is_err());
+    }
+    for part in ["screenshot", "network", "accessibility", "file"] {
+        let answer = read(
+            &xplory,
+            json!({ "url": "https://shop.example/p/1", "select": { part: true } }),
+        )
+        .await;
+        assert!(answer.ok, "{part}: {:?}", answer.failure);
+        assert_eq!(keys_of(answer), [part]);
+    }
+}
+
+#[tokio::test]
+async fn a_stored_answer_without_the_text_it_should_keep_is_read_again() {
+    let source = OwnPageSource::giving(own_page(PAGE));
+    let xplory = Xplory::builder(settings())
+        .page_source(Arc::clone(&source) as _)
+        .body_store(Arc::new(OlderBodyStore {
+            bodies: MemoryBodyStore::new(),
+            is_first: AtomicBool::new(true),
+        }))
+        .start()
+        .await
+        .unwrap();
+    let request = json!({
+        "url": "https://shop.example/p/1",
+        "select": { "text": { "max_chars": 2 } },
+        "limits": { "snapshot_chars": 7 },
+    });
+    let older = read(&xplory, request.clone()).await;
+    let again = read(&xplory, request.clone()).await;
+    assert!(!again.cached);
+    assert_eq!(source.times_asked(), 2);
+    let cached = read(&xplory, request).await;
+    assert!(cached.cached);
+    assert_eq!(source.times_asked(), 2);
+    let slice = async |read_id: String| {
+        let snapshot = from_value(json!({ "part": "text", "offset": 2, "max_chars": 5 })).unwrap();
+        let query = GetReadQuery {
+            caller: caller(),
+            read_id,
+            snapshot,
+        };
+        xplory.reading.get_read.execute(query).await
+    };
+    assert!(slice(older.id).await.is_err());
+    for id in [again.id, cached.id] {
+        let read = slice(id).await.unwrap();
+        assert_eq!(read.content.unwrap().text.as_deref(), Some("va he"));
+        assert_eq!(read.notes[0].retained_chars, Some(7));
+        assert_eq!(read.notes[0].next_offset, None);
+    }
+    assert_eq!(source.times_asked(), 2);
+}
+
+#[tokio::test]
+async fn an_answer_is_reused_only_under_the_limit_it_was_read_with() {
+    let source = OwnPageSource::giving(own_page(PAGE));
+    let records = Arc::new(MemoryReadRecordRepository::new(Arc::new(
+        MemoryEventLog::new(),
+    )));
+    let bodies = Arc::new(MemoryBodyStore::new());
+    let start = async |max_bytes| {
+        let mut settings = settings();
+        settings.fetch.max_bytes = max_bytes;
+        Xplory::builder(settings)
+            .page_source(Arc::clone(&source) as _)
+            .read_records(Arc::clone(&records) as _)
+            .body_store(Arc::clone(&bodies) as _)
+            .start()
+            .await
+            .unwrap()
+    };
+    let request = |limits: Value| {
+        json!({
+            "url": "https://shop.example/p/1",
+            "select": { "text": true },
+            "limits": limits,
+        })
+    };
+    let generous = start(10_000).await;
+    assert!(!read(&generous, request(json!({}))).await.cached);
+    assert!(
+        read(&generous, request(json!({ "max_bytes": 90_000 })))
+            .await
+            .cached
+    );
+    assert!(
+        !read(&generous, request(json!({ "max_bytes": 5_000 })))
+            .await
+            .cached
+    );
+    let strict = start(5).await;
+    let refused = read(&strict, request(json!({}))).await;
+    assert_eq!(
+        refused.failure.map(|failure| failure.code),
+        Some(FailureCodeDto::TooLarge)
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_allows_no_bytes_does_not_start() {
+    let mut settings = settings();
+    settings.fetch.max_bytes = 0;
+    assert!(matches!(
+        Xplory::start(settings).await.err(),
+        Some(DomainError::Validation { field, .. }) if field == "fetch.max_bytes"
+    ));
+}
+
+#[tokio::test]
+async fn a_page_an_own_source_makes_too_large_is_asked_of_the_next_way() {
+    let archive = Arc::new(ArchivePageSource {
+        asked: Mutex::new(Vec::new()),
+    });
+    let engine = Arc::new(MemoryBrowserEngine::new());
+    engine.serve(
+        "https://shop.example/p/1",
+        MemoryPageScript {
+            status: 200,
+            content: "<main><p>Small page</p></main>".to_owned(),
+            ..MemoryPageScript::default()
+        },
+    );
+    let mut settings = settings();
+    settings.fetch.max_bytes = 100;
+    let xplory = Xplory::builder(settings)
+        .page_source(Arc::clone(&archive) as _)
+        .browser_engine(engine)
+        .start()
+        .await
+        .unwrap();
+    let answer = read(
+        &xplory,
+        json!({ "url": "https://shop.example/p/1", "select": { "text": true } }),
+    )
+    .await;
+    assert!(answer.ok, "{:?}", answer.failure);
+    assert_eq!(archive.asked.lock().unwrap().len(), 1);
+    assert_eq!(answer.content.unwrap().text.as_deref(), Some("Small page"));
 }

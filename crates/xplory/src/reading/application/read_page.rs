@@ -17,11 +17,11 @@ use crate::reading::contract::{
 };
 use crate::reading::domain::{
     BodyStore, DataPicker, DocumentExtractor, DocumentNeed, ExtractedParts, FailureCode, LivePage,
-    OpenPageReader, PageMetadata, PageRequest, PageSources, Part, ReadEffort, ReadFailure,
-    ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadSources, ReadStep,
-    ReadWay, RenderPolicy, RequestCookie, RequestFingerprinter, RequestHash, RequestHeader, Reuse,
-    RobotsRule, SelectionGap, Shortfall, SiteMetadataResolver, StepReason, StoredContent,
-    TraceOutcome, TraceStep,
+    OpenPageReader, PageAllowance, PageMetadata, PageRequest, PageSources, Part, ReadEffort,
+    ReadFailure, ReadIntent, ReadNeeds, ReadPlan, ReadRecord, ReadRecordRepository, ReadSources,
+    ReadStep, ReadWay, RenderPolicy, RequestCookie, RequestFingerprinter, RequestHash,
+    RequestHeader, Reuse, RobotsRule, SelectionGap, Shortfall, SiteMetadataResolver, StepReason,
+    StoredContent, TraceOutcome, TraceStep,
 };
 
 use super::content_archive::{ContentArchive, KeptContent};
@@ -31,6 +31,7 @@ use super::read_settings::ReadSettings;
 use super::selection::{Selection, SelectionRules};
 
 pub(super) const MAX_ACTIONS: usize = 50;
+const ANSWER_FORM: u32 = 2;
 
 pub struct ReadPageDeps {
     pub sources: PageSources,
@@ -44,6 +45,7 @@ pub struct ReadPageDeps {
     pub open_pages: Arc<dyn OpenPageReader>,
     pub ids: Arc<dyn IdGenerator>,
     pub clock: Arc<dyn Clock>,
+    pub allowance: PageAllowance,
     pub settings: ReadSettings,
 }
 
@@ -135,7 +137,9 @@ impl ParsedRead {
         json!({
             "address": self.page.address.as_str(),
             "can_render": self.plan.can_render(),
-            "max_bytes": self.page.max_bytes,
+            "answer_form": ANSWER_FORM,
+            "page_bytes": self.page.allowance.page_bytes(),
+            "text_bytes": self.page.allowance.text_bytes(),
             "render": self.plan.render().as_str(),
             "selection": self.selection.canonical(),
             "headers": self.page.headers.iter().map(|header| (header.name(), header.value())).collect::<Vec<_>>(),
@@ -170,14 +174,7 @@ impl ReadPage {
             request_hash: hashes.as_ref().map(|hashes| hashes.for_anyone.clone()),
         };
         if let Some(hashes) = &hashes
-            && let Some(served) = self
-                .serve_from_cache(
-                    &intent,
-                    hashes,
-                    read.max_age,
-                    read.selection.should_inline_screenshot,
-                )
-                .await?
+            && let Some(served) = self.serve_from_cache(&read, &intent, hashes).await?
         {
             return Ok(served);
         }
@@ -288,13 +285,12 @@ impl ReadPage {
         let address = WebAddress::new(&request.url)
             .map_err(|error| DomainError::validation("url", error.to_string()))?;
         let scope = OriginScope::new(home.unwrap_or_else(|| address.clone()));
-        for (option, limit) in [
-            ("limits.max_bytes", limits.max_bytes),
-            ("limits.timeout_ms", limits.timeout_ms),
-        ] {
-            if limit == Some(0) {
-                return Err(DomainError::validation(option, "must be at least 1"));
-            }
+        let allowance = self.deps.allowance.asked(limits.max_bytes)?;
+        if limits.timeout_ms == Some(0) {
+            return Err(DomainError::validation(
+                "limits.timeout_ms",
+                "must be at least 1",
+            ));
         }
         check_page(&page)?;
         let mut selection = SelectionRules {
@@ -396,7 +392,7 @@ impl ReadPage {
                 headers,
                 cookies,
                 timeout: limits.timeout_ms.map(Duration::from_millis),
-                max_bytes: limits.max_bytes,
+                allowance,
                 robots: if asked.ignore_robots {
                     RobotsRule::Ignore
                 } else {
@@ -418,12 +414,11 @@ impl ReadPage {
 
     async fn serve_from_cache(
         &self,
+        read: &ParsedRead,
         intent: &ReadIntent,
         hashes: &RequestHashes,
-        max_age: Duration,
-        should_inline_screenshot: bool,
     ) -> Result<Option<ReadDto>> {
-        let not_before = self.deps.clock.before_now(max_age);
+        let not_before = self.deps.clock.before_now(read.max_age);
         let records = &self.deps.records;
         let found = match records
             .find_fresh(&hashes.for_the_same_caller, not_before)
@@ -445,6 +440,9 @@ impl ReadPage {
                 return Ok(None);
             }
         };
+        if read.selection.windows.snapshot_chars.is_some() && !answer.keeps_every_text() {
+            return Ok(None);
+        }
         let mut record = ReadRecord::serve_from_cache(
             intent.clone(),
             &source,
@@ -456,7 +454,7 @@ impl ReadPage {
             .content
             .as_ref()
             .and_then(|content| content.inlined_screenshot())
-            .filter(|_| should_inline_screenshot);
+            .filter(|_| read.selection.should_inline_screenshot);
         Ok(Some(
             ReadDto::new(&record, Some(answer))
                 .served_from(&source)

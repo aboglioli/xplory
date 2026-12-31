@@ -421,6 +421,19 @@ impl ReadAnswer {
         })
     }
 
+    pub(super) fn keeps_every_text(&self) -> bool {
+        let Some(content) = &self.content else {
+            return true;
+        };
+        [
+            (SnapshotPart::Text, &content.text),
+            (SnapshotPart::Markdown, &content.markdown),
+            (SnapshotPart::Html, &content.html),
+        ]
+        .iter()
+        .all(|(part, shown)| shown.is_none() || self.retained.contains_key(part))
+    }
+
     pub(super) fn note(&mut self, option: &str, gap: SelectionGap) {
         let note = ReadNoteDto::from(SelectionNote::new(option, gap));
         if !self.notes.contains(&note) {

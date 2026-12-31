@@ -98,7 +98,8 @@ pub struct LimitOptions {
     /// The most cost units this read may spend; ways that cost more are skipped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_cost: Option<u64>,
-    /// The most bytes of the page to read.
+    /// The most bytes of the page to read. Without it, or above it, the most this server reads, which
+    /// `GET /v1/capabilities` publishes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
     /// How long the read may take, with every way it tries.
