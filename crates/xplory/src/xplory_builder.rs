@@ -24,8 +24,8 @@ use crate::kernel::{Clock, DomainError, IdGenerator, Result, SystemClock, UuidV7
 use crate::postgres::PostgresDatabase;
 use crate::reading::application::{AdmitDestination, ReadPageDeps, ReadingApplication};
 use crate::reading::domain::{
-    BodyStore, DocumentFetcher, HostResolver, PageSource, PageSources, ReadRecordRepository,
-    SiteMetadataResolver, SiteRules,
+    BodyStore, DocumentFetcher, HostResolver, PageAllowance, PageSource, PageSources,
+    ReadRecordRepository, SiteMetadataResolver, SiteRules,
 };
 use crate::reading::infrastructure::{
     DiskBodyStore, EncodingDocumentDecoder, FeedDocumentDecoder, FetchPageSource,
@@ -231,7 +231,7 @@ impl XploryBuilder {
         let most_sessions = settings.browsing.max_sessions_per_key;
         let max_dns_answers = settings.fetch.max_dns_answers;
         let sites = SiteRules::new(settings.sites);
-        let max_bytes = settings.fetch.max_bytes;
+        let allowance = PageAllowance::up_to(settings.fetch.max_bytes)?;
         let mut fetch = settings.fetch;
         fetch.sites = sites.clone();
         let admission = Arc::new(AdmitDestination::new(
@@ -346,6 +346,7 @@ impl XploryBuilder {
                 )),
                 ids: Arc::clone(&ids),
                 clock: Arc::clone(&clock),
+                allowance,
                 settings: read_settings,
             },
             settings.retention,
@@ -397,7 +398,7 @@ impl XploryBuilder {
         }));
 
         let mut of_a_read = reading.describe_limits.of_a_read();
-        of_a_read.push(("limits.max_bytes", max_bytes));
+        of_a_read.push(("limits.max_bytes", allowance.page_bytes()));
         let of_a_run = u64::try_from(longest_run.as_millis()).unwrap_or(u64::MAX);
         let limits = [
             ("batch", reading.describe_limits.of_a_batch()),

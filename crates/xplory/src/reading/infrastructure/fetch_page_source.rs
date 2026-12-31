@@ -46,7 +46,7 @@ impl PageSource for FetchPageSource {
                 headers: request.headers.clone(),
                 cookies: request.cookies.clone(),
                 timeout: request.timeout,
-                max_bytes: request.max_bytes,
+                max_bytes: Some(request.allowance.page_bytes()),
                 robots: request.robots,
                 proxy: request.proxy.clone(),
             })

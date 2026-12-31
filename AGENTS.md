@@ -62,8 +62,11 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
 - A way to get a page is a `PageSource`: `FetchPageSource` for the plain request, `LocalBrowserPageSource` for the browser. `ReadPage`
   walks the plan and never knows which one answers; the first source that takes a step gets it, and an application's own come first. A source
   is trusted: it keeps the destination policy and `robots.txt` itself, because `PageSources` cannot check a connection it does not see.
-  `PageSources` refuses an error status, a page larger than the limit and a page without something the request asked for, whoever got it. A request
-  without `timeout` leaves the time to the source.
+  `PageSources` refuses an error status, a page larger than the limit and a page without something the request asked for, and drops what the
+  request did not ask for, whoever got it. A request without `timeout` leaves the time to the source.
+- `PageAllowance` is the one limit on the size of a page: `limits.max_bytes` can lower `fetch.max_bytes`, never raise it, and every source receives
+  the result. It holds the file as it was sent, or the document when a source gives only that. The text decoded from a sent file may be up to four
+  times `fetch.max_bytes`, because a page in another encoding, a feed or a PDF legitimately grows when it becomes UTF-8 text.
 - Direct reads, batches, link traversal, script reads and page watches use the same `ReadPage`; other contexts reach it through `ReadingFacade`.
   A watch asks for fresh content and decides what to compare, never how to acquire it. An open session already has a page: it uses the same `Selection` to extract and assess it
   without navigating again.
@@ -76,7 +79,8 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   it spent. A dropped `CostHold` settles too, so a client that leaves does not read for free. The API only reports costs.
 - A stored answer is found by a hash that carries whether the caller could render and, when the site sent something for
   one caller only (`Reuse::SameCaller`), its key. `ReadPlan::reuse_of` refuses a short answer when a later step could improve it,
-  even if that step failed or ran out of time or budget. Do not put the budget in the cache key.
+  even if that step failed or ran out of time or budget. Do not put the budget in the cache key. Raise `ANSWER_FORM` when the stored form or meaning of
+  an answer changes, so older answers are read again; they stay available by id.
 - `limits.snapshot_chars` opts into a bounded prefix of each selected textual representation after extraction. A snapshot lives
   inside the stored answer, not in another cache. `GetRead` checks ownership before slicing it. It never navigates or charges again.
   It keeps the length of the whole part beside the prefix (`RetainedText`), so every slice says when the text went on.

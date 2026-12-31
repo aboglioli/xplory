@@ -175,7 +175,7 @@ mod tests {
     use crate::kernel::{MemoryClock, OriginScope, UuidV7IdGenerator};
     use crate::reading::domain::RequestHeader;
 
-    use crate::reading::domain::{DocumentNeed, LivePage};
+    use crate::reading::domain::{DocumentNeed, LivePage, PageAllowance};
 
     use super::*;
 
@@ -228,7 +228,7 @@ mod tests {
             headers: vec![RequestHeader::new("accept-language", "es").unwrap()],
             cookies: Vec::new(),
             timeout: None,
-            max_bytes: None,
+            allowance: PageAllowance::up_to(1_000_000).unwrap(),
             robots: RobotsRule::Obey,
             proxy: None,
             document: DocumentNeed::Required,

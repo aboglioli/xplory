@@ -291,6 +291,9 @@ impl Config {
         }
         fetch.should_respect_robots = self.fetch.respect_robots;
         fetch.timeout = positive_millis("fetch.timeout_ms", self.fetch.timeout_ms)?;
+        if self.fetch.max_bytes == 0 {
+            return Err("fetch.max_bytes: must be greater than zero".to_owned());
+        }
         fetch.max_bytes = self.fetch.max_bytes;
         fetch.max_redirects = self.fetch.max_redirects;
         fetch.per_host_concurrency = self.fetch.per_host_concurrency.max(1);
@@ -578,6 +581,7 @@ mod tests {
         assert!(parse("[fetch]\nallowed_ports = []\n").is_err());
         assert!(parse("[fetch]\nallow_private = [\"10.0.0.0/99\"]\n").is_err());
         assert!(parse("[fetch]\ntimeout_ms = 0\n").is_err());
+        assert!(parse("[fetch]\nmax_bytes = 0\n").is_err());
         let site = "[[sites]]\nhost = \"example.com\"\npause_ms = 2000\nrender = true\n";
         assert_eq!(parse(site).unwrap().sites.len(), 1);
         assert!(parse(&format!("{site}proxy = \"nowhere\"\n")).is_err());

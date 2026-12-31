@@ -13,6 +13,8 @@ The first version. Nothing has been released yet.
   for `LimitOptions`, `GetReadQuery` and `ReadNoteDto` gain `snapshot_chars`, `snapshot` and `retained_chars` respectively.
 - A site rule with `render = true` is a preference: without a browser, the site is read with a plain request.
 - An own page source that leaves out what the request asked for, or gives more bytes than the limit, did not answer: the next way is tried.
+  It cannot give more than `fetch.max_bytes` either, whatever `limits.max_bytes` asks, and what it gives beyond the request is dropped.
+  `PageRequest::allowance` tells it the limit. `fetch.max_bytes = 0` is refused at startup.
   `Xplory::can_render` tells whether pages can be opened in a browser, and an own browser engine works behind the policy proxy in any build.
 - The description served at `/openapi.json` declares every parameter where it is sent, and publishes no default that a request cannot send.
 - `/metrics` reports available browser slots, expired reads, removed bodies, retention errors and idle session cleanup outcomes.
@@ -53,6 +55,7 @@ The first version. Nothing has been released yet.
   object is refused.
 - `GET /v1/capabilities` publishes the most each option takes and the profiles the key may use.
 - PDF documents as text, and RSS, Atom, RDF and JSON feeds as pages.
+- Answers stored by an earlier build are not reused by the cache: the first read of each page after the upgrade gets it again. They stay available by id.
 - A cache, a history of every read and stored content. A stored answer is reused only where the site and the permissions of
   the key allow it.
 

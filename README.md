@@ -234,7 +234,8 @@ let answer = xplory.reading.read_page(caller, request).await?;
 ```
 
 Your own page source, browser engine or searcher makes its own connections, so the public-address policy does not cover them: check the
-addresses yourself. `crates/xplory/tests/embedding.rs` is a complete example.
+addresses yourself. A page source is held to `fetch.max_bytes` and to what the request asked for: a larger page is refused, and anything else it
+gives is dropped. `crates/xplory/tests/embedding.rs` is a complete example.
 
 ## Run it
 
