@@ -48,6 +48,7 @@ pub(super) fn signals(html: &Html) -> PageSignals {
                     && element.text().all(|text| text.trim().is_empty())
             }),
         has_empty_main: has_empty_main(html),
+        has_empty_list: has_empty_list(html),
         has_password_field: has(PASSWORD_FIELD),
         has_consent_form: has(CONSENT_FORM),
         is_plain_text: false,
@@ -60,6 +61,30 @@ pub(super) fn plain_text_signals(text: &str) -> PageSignals {
         is_plain_text: true,
         ..PageSignals::default()
     }
+}
+
+fn has_empty_list(html: &Html) -> bool {
+    const EXCLUDED_ANCESTORS: [&str; 5] = ["article", "aside", "footer", "header", "nav"];
+    let main: Vec<ElementRef<'_>> = html.select(&fixed_selector("main, [role=main]")).collect();
+    let regions: Vec<ElementRef<'_>> = match main.is_empty() {
+        true => html.select(&fixed_selector("body")).collect(),
+        false => main,
+    };
+    let is_empty = |list: ElementRef<'_>| {
+        list.child_elements().next().is_none()
+            && list.text().all(|text| text.trim().is_empty())
+            && !list.ancestors().any(|ancestor| {
+                ancestor
+                    .value()
+                    .as_element()
+                    .is_some_and(|element| EXCLUDED_ANCESTORS.contains(&element.name()))
+            })
+    };
+    regions.iter().any(|region| {
+        region
+            .select(&fixed_selector("ul, ol, table, tbody"))
+            .any(is_empty)
+    })
 }
 
 fn has_empty_main(html: &Html) -> bool {

@@ -685,7 +685,7 @@ impl ReadPage {
             answer,
             reuse: page.reuse(),
             shortfall: opinion.and_then(|opinion| opinion.value.shortfall()),
-            judged_by: opinion.map(|opinion| opinion.by),
+            judged_by: opinion.and_then(|opinion| opinion.identifier()),
         }
     }
 }

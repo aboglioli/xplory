@@ -40,8 +40,10 @@ fn shortfall(
     let is_unfilled = runs_scripts
         && (signals.text_length < MIN_SHORT_PAGE_TEXT
             || (signals.text_length < MIN_READABLE_TEXT && signals.has_empty_container)
-            || signals.has_empty_main);
-    if wants_content && (signals.asks_for_scripting || is_unfilled) {
+            || signals.has_empty_main
+            || signals.has_empty_list);
+    let lacks_content = signals.text_length < MIN_READABLE_TEXT;
+    if wants_content && ((signals.asks_for_scripting && lacks_content) || is_unfilled) {
         return Some(Shortfall::Text);
     }
     let wants_the_region = parts.iter().any(|part| part.is_scoped());
@@ -91,6 +93,34 @@ mod tests {
             ..ExtractedParts::default()
         };
         assert!(judged(&parts(&[Part::Markdown]), &article).is_none());
+    }
+
+    #[test]
+    fn scripting_elsewhere_does_not_make_a_complete_article_insufficient() {
+        let complete = ExtractedParts {
+            signals: Some(PageSignals {
+                text_length: 5000,
+                script_count: 2,
+                asks_for_scripting: true,
+                ..PageSignals::default()
+            }),
+            ..ExtractedParts::default()
+        };
+        assert!(judged(&parts(&[Part::Markdown]), &complete).is_none());
+        let empty_list = ExtractedParts {
+            signals: Some(PageSignals {
+                text_length: 5000,
+                script_count: 1,
+                has_empty_list: true,
+                ..PageSignals::default()
+            }),
+            ..ExtractedParts::default()
+        };
+        assert_eq!(
+            judged(&parts(&[Part::Markdown]), &empty_list),
+            Some(Shortfall::Text)
+        );
+        assert!(judged(&parts(&[Part::Data]), &empty_list).is_none());
     }
 
     #[test]
