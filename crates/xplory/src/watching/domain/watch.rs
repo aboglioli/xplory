@@ -11,6 +11,7 @@ use crate::watching::contract::{
 };
 
 use super::change_notifier::{ChangeNotice, DestinationName, DueNotice, NoticeKind};
+use super::pause_reason::PauseReason;
 use super::watch_condition::{CheckVerdict, Observation, WatchCondition};
 use super::watched_source::WatchedSource;
 
@@ -316,21 +317,22 @@ impl Watch {
         Ok(())
     }
 
-    pub fn pause(&mut self, reason: &str, clock: &dyn Clock) -> Result<()> {
+    pub fn pause(&mut self, reason: &PauseReason, clock: &dyn Clock) -> Result<()> {
         self.ensure_present()?;
         if self.paused_because.is_some() {
             return Ok(());
         }
         let now = clock.now();
+        let reason = reason.to_string();
         self.events.record(
             WatchPaused {
                 watch_id: self.id,
-                reason: reason.to_owned(),
+                reason: reason.clone(),
                 paused_at: now,
             },
             now,
         )?;
-        self.paused_because = Some(reason.to_owned());
+        self.paused_because = Some(reason);
         Ok(())
     }
 
@@ -651,8 +653,8 @@ mod tests {
     fn a_paused_watch_is_not_due_and_a_removed_one_refuses_changes() {
         let clock = clock();
         let mut watch = watch(WatchCondition::Changes, &clock);
-        watch.pause("asked to", &clock).unwrap();
-        watch.pause("again", &clock).unwrap();
+        watch.pause(&PauseReason::Asked, &clock).unwrap();
+        watch.pause(&PauseReason::OwnerGone, &clock).unwrap();
         assert!(!watch.is_due(clock.now()));
         watch.resume(&clock).unwrap();
         watch.resume(&clock).unwrap();
@@ -669,7 +671,7 @@ mod tests {
                 "watch.removed"
             ]
         );
-        assert!(watch.pause("late", &clock).is_err());
+        assert!(watch.pause(&PauseReason::Asked, &clock).is_err());
         assert!(watch.take_changes().is_none());
     }
 
