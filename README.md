@@ -307,15 +307,16 @@ rootless Podman. `AGENTS.md` holds the rules every change keeps.
 
 `just endurance` reports percentiles and, on Linux, resident and peak memory of the test process (client, fixture and server together).
 It is a regression workload, not a production memory bound. `/metrics` includes retention counts, removal errors, idle session outcomes
-and, when browsing is configured, free page slots. The [build workflow](.github/workflows/build.yml) checks the Quadlet units,
-builds and smoke-tests both images and scans for fixable high and critical vulnerabilities. Pull requests, pushes to `main`,
-weekly checks and manual runs only verify the images.
+and, when browsing is configured, free page slots. [CI](.github/workflows/ci.yml) runs on pull requests and their updates.
+It runs `just check`, audits dependencies, checks Quadlet generation, builds both images, exercises them together without
+external network access, and scans for fixable high and critical vulnerabilities. It has no package write permission.
+The packaged Chromium test covers both [operator live view](deploy/README.md#interactive-chromium) and unattended use.
 
 ### Publishing images
 
-Push a `v`-prefixed semantic version tag **or** publish a GitHub release with that tag. Both paths publish the verified
-server and Chromium images to GHCR after both pass. Publishing a release for an already pushed tag checks both images again
-but skips versions already published from the same commit. A different commit cannot replace that version through this workflow.
+Push a `v`-prefixed semantic version tag **or** publish a GitHub release with that tag. The [build workflow](.github/workflows/build.yml)
+checks GHCR first. If both images already name the same revision it skips the build. Otherwise it runs the same packaging checks
+as CI and publishes only missing images from the scanned archives. It refuses a version already pointing at a different commit.
 Draft releases alone do not trigger publication. Pushing their tag does. The workflow never creates a release or deploys.
 
 | Git tag | Image tag for both `ghcr.io/aboglioli/xplory` and `ghcr.io/aboglioli/xplory-chromium` |

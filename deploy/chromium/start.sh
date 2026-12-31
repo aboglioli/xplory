@@ -16,10 +16,20 @@ until [ -S "/tmp/.X11-unix/X${display}" ]; do
     sleep 0.1
 done
 
-if [ "${LIVE_VIEW}" = "on" ]; then
-    x11vnc -display "$DISPLAY" -forever -shared -nopw -quiet -rfbport 5900 -localhost &
-    websockify --web /usr/share/novnc 6080 127.0.0.1:5900 &
-fi
+case "$LIVE_VIEW" in
+    on)
+        password=/run/secrets/xplory-vnc
+        if ! LC_ALL=C awk 'NR != 1 || length != 8 || /[^[:alnum:]]/ {exit 1} END {if (NR != 1) exit 1}' "$password"; then
+            echo 'Live view requires an eight-character alphanumeric xplory-vnc secret' >&2
+            exit 1
+        fi
+        x11vnc -display "$DISPLAY" -forever -nevershared -dontdisconnect -noclipboard \
+            -passwdfile "$password" -quiet -rfbport 5900 -localhost &
+        websockify --web /usr/share/novnc 6080 127.0.0.1:5900 &
+        ;;
+    off) ;;
+    *) echo 'LIVE_VIEW must be on or off' >&2; exit 1 ;;
+esac
 
 set --
 if [ -n "${PROXY_SERVER:-}" ]; then
@@ -40,7 +50,6 @@ exec chromium \
     --disable-sync \
     --disable-features=Translate,MediaRouter,AutofillServerCommunication \
     --password-store=basic \
-    --no-sandbox \
     --user-data-dir=/home/browser/profile \
     --window-position=0,0 \
     --window-size="${width},${height}" \

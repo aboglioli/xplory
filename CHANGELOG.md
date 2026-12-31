@@ -6,7 +6,8 @@ The first version. Nothing has been released yet.
 
 ### Distribution
 
-- The `build` workflow publishes verified server and Chromium images to GHCR on semantic version tags and published GitHub releases, including prereleases.
+- `ci` checks pull requests, including the dependency audit and both packaged images. `build` publishes verified images to GHCR only for semantic version tags and published GitHub releases, including prereleases.
+- Chromium now requires sandbox support. Live view is off by default. To enable it, [configure a VNC secret](deploy/README.md#interactive-chromium) before setting `LIVE_VIEW=on`.
 
 ### Reading
 

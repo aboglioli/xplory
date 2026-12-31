@@ -1,18 +1,22 @@
 name: ci
 
-on:
-  pull_request:
-  push:
-    branches: [main]
+on: pull_request
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
@@ -22,3 +26,27 @@ jobs:
       - run: systemctl --user start podman.socket
       - run: just pull-test-images
       - run: just check
+
+  audit:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-audit@0.23.0,actionlint@1.7.12
+      - run: just audit
+      - run: actionlint -ignore 'label "ubuntu-26.04" is unknown'
+      - run: shellcheck deploy/chromium/start.sh && shellcheck -s bash .github/build/*.sh
+
+  images:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/build
+      - run: bash .github/build/images.sh
