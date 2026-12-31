@@ -36,9 +36,15 @@ jobs:
           persist-credentials: false
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-audit@0.23.0,actionlint@1.7.12
+          tool: just,cargo-audit@0.23.0
       - run: just audit
-      - run: actionlint -ignore 'label "ubuntu-26.04" is unknown'
+      - name: Lint both workflows
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -ignore 'label "ubuntu-26.04" is unknown'
       - run: shellcheck deploy/chromium/start.sh && shellcheck -s bash .github/build/*.sh
 
   images:
