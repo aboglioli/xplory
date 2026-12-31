@@ -37,10 +37,13 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{AccessibleNode, BlockedResource, NetworkFilter, PageAction};
+use crate::browsing::contract::{
+    AccessibleNode, BlockedResource, BrowseFailure, BrowseFailureKind, BrowseResult, NetworkFilter,
+    PageAction,
+};
 use crate::browsing::domain::{
-    BodyShares, BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine,
-    BrowserPage, Landing, PageExchange, PageOptions, ScopedHeaders,
+    BodyShares, BrowserCookie, BrowserEngine, BrowserPage, Landing, PageExchange, PageOptions,
+    ScopedHeaders,
 };
 
 const FRAME_MARK: &str = " >> ";

@@ -15,10 +15,12 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{BlockedResource, NetworkFilter, PageAction, Viewport};
+use crate::browsing::contract::{
+    BlockedResource, BrowseFailure, BrowseFailureKind, BrowseResult, NetworkFilter, PageAction,
+    Viewport,
+};
 use crate::browsing::domain::{
-    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, BrowserEngine, BrowserPage,
-    DestinationGuard, PageOptions, ScopedHeaders,
+    BrowserCookie, BrowserEngine, BrowserPage, DestinationGuard, PageOptions, ScopedHeaders,
 };
 use crate::kernel::OriginScope;
 

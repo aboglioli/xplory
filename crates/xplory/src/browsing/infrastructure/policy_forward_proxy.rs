@@ -9,8 +9,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::BrowserTrafficDto;
-use crate::browsing::domain::{BrowseFailure, BrowseFailureKind, DestinationGuard};
+use crate::browsing::contract::{BrowseFailure, BrowseFailureKind, BrowserTrafficDto};
+use crate::browsing::domain::DestinationGuard;
 use crate::kernel::{DomainError, Result};
 
 use super::upstream_proxy::UpstreamProxy;
@@ -344,7 +344,7 @@ mod tests {
     use axum::http::HeaderMap;
     use axum::routing::get;
 
-    use crate::browsing::domain::BrowseResult;
+    use crate::browsing::contract::BrowseResult;
 
     use super::*;
 

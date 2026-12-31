@@ -12,19 +12,17 @@ use xplory_address::WebAddress;
 
 use crate::access::contract::{Budget, Caller, Capability, Cost, KeyId};
 use crate::browsing::contract::{
-    RunSessionCommand, SessionDto, SessionRunDto, SessionStep, SessionStepCommand, SessionStepDto,
-    SessionView, SessionViewDto, Viewport, check_filled,
+    BrowseFailure, BrowseFailureKind, BrowseResult, RunSessionCommand, SessionDto, SessionRunDto,
+    SessionStep, SessionStepCommand, SessionStepDto, SessionView, SessionViewDto, Viewport,
+    check_filled,
 };
-use crate::browsing::domain::{
-    BrowseFailure, BrowseFailureKind, BrowseResult, DestinationGuard, PageOptions, ProfileName,
-    ScopedHeaders,
-};
+use crate::browsing::domain::{DestinationGuard, PageOptions, ProfileName, ScopedHeaders};
 use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 
 use super::browsing_settings::BrowsingSettings;
 use super::kept_text::KeptText;
 use super::page_pool::{OpenPage, PagePool};
-use super::render_page::{browse_error, preflight};
+use super::render_page::preflight;
 
 pub const MAX_STEPS: usize = 50;
 const FIND_SCRIPT: &str = r#"(needle) => {
@@ -283,7 +281,7 @@ impl OpenSession {
             Err(failure) => {
                 hold.take_back(self.cost());
                 hold.settle().await;
-                return Err(browse_error(failure));
+                return Err(failure.into());
             }
         };
         hold.settle().await;
@@ -321,7 +319,7 @@ impl SessionRegistry {
         if let Ok(answer) = &outcome {
             session.land(answer.url.clone());
         }
-        outcome.map_err(browse_error)
+        outcome.map_err(DomainError::from)
     }
 
     async fn show(
@@ -332,10 +330,10 @@ impl SessionRegistry {
     ) -> Result<SessionViewDto> {
         let is_blank = open
             .page()
-            .map_err(browse_error)?
+            .map_err(DomainError::from)?
             .address()
             .await
-            .map_err(browse_error)?
+            .map_err(DomainError::from)?
             .is_none();
         if is_blank {
             return Err(DomainError::conflict(
@@ -546,7 +544,7 @@ impl CloseSession {
     pub async fn execute(&self, caller: Caller, session_id: String) -> Result<()> {
         let session = self.registry.find(&caller, &session_id)?;
         self.registry.forget(&session.id);
-        session.close().await.map_err(browse_error)
+        session.close().await.map_err(DomainError::from)
     }
 }
 

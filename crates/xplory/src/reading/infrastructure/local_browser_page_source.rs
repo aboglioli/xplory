@@ -7,11 +7,12 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use xplory_address::WebAddress;
 
-use crate::browsing::contract::{BrowsingFacade, PageExchangeDto, RenderPageCommand};
-use crate::kernel::DomainError;
+use crate::browsing::contract::{
+    BrowseFailureKind, BrowsingFacade, PageExchangeDto, RenderFailure, RenderPageCommand,
+};
 use crate::reading::domain::{
-    AcquiredPage, DocumentKind, FailureCode, NetworkExchange, PageDocument, PagePicture,
-    PageRequest, PageSource, ReadFailure, ReadStep, RobotsRule,
+    AcquiredPage, DocumentKind, FailureCode, NetworkExchange, PageCut, PagePicture, PageRequest,
+    PageSource, ReadFailure, ReadStep, RobotsRule,
 };
 
 use super::answer_reuse::reuse_of;
@@ -87,29 +88,34 @@ impl PageSource for LocalBrowserPageSource {
         };
         let final_address = WebAddress::new(&rendered.final_url)
             .map_err(|_| malformed("an address that cannot be read"))?;
-        Ok(AcquiredPage {
-            document: Some(PageDocument {
-                address: final_address.clone(),
-                content: rendered.content,
-                kind: DocumentKind::Markup,
-            }),
-            final_address,
-            status: rendered.status,
-            reuse: reuse_of(&rendered.headers),
-            headers: rendered.headers,
-            redirects: rendered.redirects,
-            elapsed: Duration::from_millis(rendered.elapsed_ms),
-            is_document_cut: rendered.is_truncated,
-            is_truncated: rendered.is_truncated,
-            sent: None,
-            screenshot: rendered
-                .screenshot_base64
-                .map(|image| STANDARD.decode(image).map(Bytes::from))
-                .transpose()
-                .map_err(|_| malformed("a screenshot that cannot be decoded"))?,
-            network: rendered.network.map(exchanges),
-            accessibility: rendered.accessibility,
-        })
+        let screenshot = rendered
+            .screenshot_base64
+            .map(|image| STANDARD.decode(image).map(Bytes::from))
+            .transpose()
+            .map_err(|_| malformed("a screenshot that cannot be decoded"))?;
+        let mut page = AcquiredPage::landed(final_address, rendered.status)?
+            .reusable_by(reuse_of(&rendered.headers))
+            .answering(
+                rendered.headers,
+                rendered.redirects,
+                Duration::from_millis(rendered.elapsed_ms),
+            )
+            .cut_in(if rendered.is_truncated {
+                PageCut::Document
+            } else {
+                PageCut::Nothing
+            })
+            .with_document(DocumentKind::Markup, rendered.content);
+        if let Some(screenshot) = screenshot {
+            page = page.with_screenshot(screenshot);
+        }
+        if let Some(network) = rendered.network {
+            page = page.with_network(exchanges(network));
+        }
+        if let Some(accessibility) = rendered.accessibility {
+            page = page.with_accessibility(accessibility);
+        }
+        Ok(page)
     }
 }
 
@@ -128,32 +134,32 @@ fn exchanges(exchanges: Vec<PageExchangeDto>) -> Vec<NetworkExchange> {
         .collect()
 }
 
-fn failure(error: DomainError) -> ReadFailure {
-    if let DomainError::Validation { field, message, .. } = &error
-        && (field == "page.wait_for" || field.ends_with(".selector"))
-    {
-        return ReadFailure::new(FailureCode::InvalidSelection, format!("{field}: {message}"));
-    }
-    let message = match &error {
-        DomainError::Validation { message, .. } => message.clone(),
-        other => other.to_string(),
-    };
-    let known = [
-        ("blocked_address", FailureCode::BlockedAddress),
-        ("robots_disallowed", FailureCode::RobotsDisallowed),
-        ("timeout", FailureCode::Timeout),
-        ("profile_busy", FailureCode::ProfileBusy),
-        ("render_unavailable", FailureCode::RenderUnavailable),
-        ("navigation_failed", FailureCode::Unreachable),
-        ("element_not_found", FailureCode::InvalidSelection),
-        ("script_failed", FailureCode::ActionFailed),
-    ];
-    for (marker, code) in known {
-        if let Some(position) = message.find(&format!("{marker}: ")) {
-            return ReadFailure::new(code, &message[position + marker.len() + 2..]);
+fn failure(failure: RenderFailure) -> ReadFailure {
+    match failure {
+        RenderFailure::Browse(failure) => {
+            ReadFailure::new(code_of(failure.kind()), failure.detail())
+        }
+        RenderFailure::InvalidSelector { option } => ReadFailure::new(
+            FailureCode::InvalidSelection,
+            format!("{option}: is not a valid CSS selector"),
+        ),
+        RenderFailure::Refused(error) => {
+            ReadFailure::new(FailureCode::RenderUnavailable, error.to_string())
         }
     }
-    ReadFailure::new(FailureCode::RenderUnavailable, message)
+}
+
+fn code_of(kind: BrowseFailureKind) -> FailureCode {
+    match kind {
+        BrowseFailureKind::Unavailable => FailureCode::RenderUnavailable,
+        BrowseFailureKind::BlockedAddress => FailureCode::BlockedAddress,
+        BrowseFailureKind::RobotsDisallowed => FailureCode::RobotsDisallowed,
+        BrowseFailureKind::Timeout => FailureCode::Timeout,
+        BrowseFailureKind::Navigation => FailureCode::Unreachable,
+        BrowseFailureKind::ElementNotFound => FailureCode::InvalidSelection,
+        BrowseFailureKind::Script => FailureCode::ActionFailed,
+        BrowseFailureKind::ProfileBusy => FailureCode::ProfileBusy,
+    }
 }
 
 #[cfg(test)]
@@ -165,17 +171,13 @@ mod tests {
     use crate::browsing::application::{
         BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings,
     };
-    use crate::browsing::contract::{NetworkFilter, PageAction};
-    use crate::browsing::domain::{
-        BrowseFailure, BrowseFailureKind, BrowseResult, DestinationGuard,
-    };
+    use crate::browsing::contract::{BrowseFailure, BrowseResult, NetworkFilter, PageAction};
+    use crate::browsing::domain::DestinationGuard;
     use crate::browsing::infrastructure::{
         DisabledBrowserEngine, MemoryBrowserEngine, MemoryPageScript, MemoryProfileStore,
     };
     use crate::kernel::{MemoryClock, OriginScope, UuidV7IdGenerator};
-    use crate::reading::domain::RequestHeader;
-
-    use crate::reading::domain::{DocumentNeed, LivePage, PageAllowance};
+    use crate::reading::domain::{DocumentNeed, LivePage, PageAllowance, RequestHeader};
 
     use super::*;
 
@@ -265,11 +267,11 @@ mod tests {
             .acquire(ReadStep::Browser, &request("https://shop.example/"))
             .await
             .unwrap();
-        assert_eq!(page.final_address.as_str(), "https://shop.example/");
-        assert_eq!(page.status, 200);
-        assert_eq!(page.document.unwrap().content, "<html>rendered</html>");
-        assert_eq!(page.screenshot.unwrap(), Bytes::from_static(b"png"));
-        assert_eq!(page.network.unwrap()[0].address, "https://shop.example/");
+        assert_eq!(page.final_address().as_str(), "https://shop.example/");
+        assert_eq!(page.status(), 200);
+        assert_eq!(page.document().unwrap().content, "<html>rendered</html>");
+        assert_eq!(page.screenshot().unwrap(), &Bytes::from_static(b"png"));
+        assert_eq!(page.network().unwrap()[0].address, "https://shop.example/");
     }
 
     #[tokio::test]

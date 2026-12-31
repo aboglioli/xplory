@@ -17,9 +17,9 @@ use crate::kernel::{DomainError, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::reading::contract::*;
 use crate::reading::domain::{
     AcquiredPage, DocumentExtent, DocumentFetcher, DocumentKind, DocumentRequest, FailureCode,
-    FetchedDocument, MetadataSource, NetworkExchange, OpenPageSnapshot, PageAllowance,
-    PageDocument, PageMetadata, PagePicture, PageRequest, PageSource, PageSources, PageTrail,
-    ReadFailure, ReadStep, Reuse, SiteMetadataResolver, Sourced,
+    FetchedDocument, MetadataSource, NetworkExchange, OpenPageSnapshot, PageAllowance, PageCut,
+    PageMetadata, PagePicture, PageRequest, PageSource, PageSources, PageTrail, ReadFailure,
+    ReadStep, Reuse, SiteMetadataResolver, Sourced,
 };
 use crate::reading::infrastructure::{
     EncodingDocumentDecoder, FetchPageSource, HtmlDocumentExtractor, MemoryBodyStore,
@@ -117,32 +117,29 @@ impl PageSource for ScriptedRenderer {
                 "the page could not be loaded",
             ));
         }
-        Ok(AcquiredPage {
-            final_address: request.address.clone(),
-            status: self.status,
-            headers: vec![
-                ("content-type".to_owned(), "text/html".to_owned()),
-                ("set-cookie".to_owned(), "sid=1".to_owned()),
-            ],
-            redirects: 1,
-            document: Some(PageDocument {
-                address: request.address.clone(),
-                content: self.page.to_owned(),
-                kind: DocumentKind::Markup,
-            }),
-            is_document_cut: self.is_truncated,
-            is_truncated: self.is_truncated,
-            sent: None,
-            reuse: Reuse::SameCaller,
-            screenshot: request.live.picture.map(|_| Bytes::from_static(b"png")),
-            network: request
-                .live
-                .network
-                .as_ref()
-                .map(|_| self.exchanges.clone()),
-            accessibility: None,
-            elapsed: Duration::from_millis(900),
-        })
+        let mut page = AcquiredPage::landed(request.address.clone(), self.status)?
+            .answering(
+                vec![
+                    ("content-type".to_owned(), "text/html".to_owned()),
+                    ("set-cookie".to_owned(), "sid=1".to_owned()),
+                ],
+                1,
+                Duration::from_millis(900),
+            )
+            .reusable_by(Reuse::SameCaller)
+            .cut_in(if self.is_truncated {
+                PageCut::Document
+            } else {
+                PageCut::Nothing
+            })
+            .with_document(DocumentKind::Markup, self.page);
+        if request.live.picture.is_some() {
+            page = page.with_screenshot(Bytes::from_static(b"png"));
+        }
+        if request.live.network.is_some() {
+            page = page.with_network(self.exchanges.clone());
+        }
+        Ok(page)
     }
 }
 

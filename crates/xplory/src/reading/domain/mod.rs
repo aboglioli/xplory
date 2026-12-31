@@ -1,3 +1,4 @@
+mod acquired_page;
 mod body_store;
 mod content_allowance;
 mod crawl_frontier;
@@ -22,6 +23,7 @@ mod site_metadata_resolver;
 mod site_rules;
 mod text_window;
 
+pub use acquired_page::{AcquiredPage, NetworkExchange, PageCut};
 pub use body_store::{BodyDigest, BodyStore, StaleBodies};
 pub use content_allowance::ContentAllowance;
 pub use crawl_frontier::{CrawlFrontier, CrawlScope, CrawlTarget, PathPattern};
@@ -44,9 +46,7 @@ pub use page::{
 };
 pub use page_allowance::PageAllowance;
 pub use page_gate::stands_before_the_content;
-pub use page_source::{
-    AcquiredPage, DocumentNeed, LivePage, NetworkExchange, PageRequest, PageSource, PageSources,
-};
+pub use page_source::{DocumentNeed, LivePage, PageRequest, PageSource, PageSources};
 pub use passage_search::{FoundPassages, MAX_QUERIES, PassageQueries, PassageQuery, PassageSearch};
 pub use read_failure::{FailureCode, ReadFailure};
 pub use read_plan::{

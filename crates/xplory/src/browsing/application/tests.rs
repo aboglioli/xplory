@@ -13,13 +13,11 @@ use xplory_address::WebAddress;
 use crate::access::contract::{Budget, Caller, Capability, KeyId};
 use crate::access::infrastructure::MemoryBudgetKeeper;
 use crate::browsing::contract::{
-    NetworkFilter, PageAction, RenderPageCommand, RunSessionCommand, SessionStep,
-    SessionStepCommand, SessionView, Viewport,
+    BrowseFailure, BrowseFailureKind, BrowseResult, NetworkFilter, PageAction, RenderFailure,
+    RenderPageCommand, RenderedPageDto, RunSessionCommand, SessionStep, SessionStepCommand,
+    SessionView, Viewport,
 };
-use crate::browsing::domain::{
-    BrowseFailure, BrowseFailureKind, BrowseResult, BrowserCookie, DestinationGuard, ProfileName,
-    ProfileStore,
-};
+use crate::browsing::domain::{BrowserCookie, DestinationGuard, ProfileName, ProfileStore};
 use crate::browsing::infrastructure::{MemoryBrowserEngine, MemoryPageScript, MemoryProfileStore};
 use crate::kernel::{ErrorCode, MemoryClock, UuidV7IdGenerator};
 
@@ -189,6 +187,13 @@ async fn a_page_is_rendered_after_its_actions_and_its_tab_is_closed() {
     assert_eq!(fixture.engine.open_pages(), 0);
 }
 
+fn kind_of(rendered: std::result::Result<RenderedPageDto, RenderFailure>) -> BrowseFailureKind {
+    match rendered.unwrap_err() {
+        RenderFailure::Browse(failure) => failure.kind(),
+        other => panic!("{other}"),
+    }
+}
+
 #[tokio::test]
 async fn navigation_is_admitted_before_any_tab_opens() {
     let fixture = fixture();
@@ -197,18 +202,13 @@ async fn navigation_is_admitted_before_any_tab_opens() {
         .render_page
         .execute(render("https://intranet.example/"))
         .await;
-    assert_eq!(blocked.unwrap_err().code(), ErrorCode::Forbidden);
+    assert_eq!(kind_of(blocked), BrowseFailureKind::BlockedAddress);
     let disallowed = fixture
         .application
         .render_page
         .execute(render("https://shop.example/private/a"))
         .await;
-    assert!(
-        disallowed
-            .unwrap_err()
-            .to_string()
-            .contains("robots_disallowed")
-    );
+    assert_eq!(kind_of(disallowed), BrowseFailureKind::RobotsDisallowed);
     assert!(fixture.engine.journal().is_empty());
     let mut ignoring = render("https://shop.example/private/a");
     ignoring.should_obey_robots = false;
@@ -229,13 +229,8 @@ async fn a_failed_action_still_closes_the_tab() {
     command.actions = vec![PageAction::Click {
         selector: "#missing".to_owned(),
     }];
-    let failed = fixture
-        .application
-        .render_page
-        .execute(command)
-        .await
-        .unwrap_err();
-    assert!(failed.to_string().contains("element_not_found"), "{failed}");
+    let failed = fixture.application.render_page.execute(command).await;
+    assert_eq!(kind_of(failed), BrowseFailureKind::ElementNotFound);
     assert_eq!(fixture.engine.open_pages(), 0);
 }
 
@@ -262,16 +257,8 @@ async fn a_profile_lends_its_cookies_and_keeps_the_ones_the_page_set() {
     assert_eq!(names, ["remembered", "session"]);
     let mut unknown = render(PAGE);
     unknown.profile = Some("nobody".to_owned());
-    assert_eq!(
-        fixture
-            .application
-            .render_page
-            .execute(unknown)
-            .await
-            .unwrap_err()
-            .code(),
-        ErrorCode::Unavailable
-    );
+    let unknown = fixture.application.render_page.execute(unknown).await;
+    assert_eq!(kind_of(unknown), BrowseFailureKind::Unavailable);
 }
 
 #[tokio::test]
@@ -295,9 +282,8 @@ async fn a_profile_serves_one_page_at_a_time() {
         .application
         .render_page
         .execute(command.clone())
-        .await
-        .unwrap_err();
-    assert!(busy.to_string().contains("profile_busy"), "{busy}");
+        .await;
+    assert_eq!(kind_of(busy), BrowseFailureKind::ProfileBusy);
     fixture
         .application
         .close_session

@@ -14,8 +14,8 @@ use xplory::kernel::{DomainError, Result};
 use xplory::reading::application::{GetAttachmentQuery, GetReadQuery, SnapshotQuery};
 use xplory::reading::contract::{FailureCodeDto, ReadDto, ReadPageRequest, ReadingFacade};
 use xplory::reading::domain::{
-    AcquiredPage, BodyDigest, BodyStore, DocumentKind, NetworkExchange, PageDocument, PageRequest,
-    PageSource, ReadFailure, ReadStep, Reuse, StaleBodies,
+    AcquiredPage, BodyDigest, BodyStore, DocumentKind, NetworkExchange, PageRequest, PageSource,
+    ReadFailure, ReadStep, Reuse, StaleBodies,
 };
 use xplory::reading::infrastructure::{MemoryBodyStore, MemoryReadRecordRepository};
 use xplory::search::contract::{SearchFacade, SearchWebRequest};
@@ -50,25 +50,9 @@ impl PageSource for ArchivePageSource {
             .lock()
             .unwrap()
             .push(request.address.as_str().to_owned());
-        Ok(AcquiredPage {
-            final_address: request.address.clone(),
-            status: 200,
-            headers: Vec::new(),
-            redirects: 0,
-            elapsed: Duration::ZERO,
-            reuse: Reuse::Anyone,
-            document: Some(PageDocument {
-                address: request.address.clone(),
-                content: PAGE.to_owned(),
-                kind: DocumentKind::Markup,
-            }),
-            is_document_cut: false,
-            is_truncated: false,
-            sent: None,
-            screenshot: None,
-            network: None,
-            accessibility: None,
-        })
+        Ok(AcquiredPage::landed(request.address.clone(), 200)?
+            .reusable_by(Reuse::Anyone)
+            .with_document(DocumentKind::Markup, PAGE))
     }
 }
 
@@ -183,33 +167,22 @@ fn settings() -> XplorySettings {
 }
 
 fn own_page(content: &str) -> AcquiredPage {
-    let address = WebAddress::new("https://shop.example/p/1").unwrap();
-    AcquiredPage {
-        final_address: address.clone(),
-        status: 200,
-        headers: vec![("content-type".to_owned(), "text/html".to_owned())],
-        redirects: 0,
-        elapsed: Duration::ZERO,
-        reuse: Reuse::Anyone,
-        document: Some(PageDocument {
-            address,
-            content: content.to_owned(),
-            kind: DocumentKind::Markup,
-        }),
-        is_document_cut: false,
-        is_truncated: false,
-        sent: None,
-        screenshot: None,
-        network: None,
-        accessibility: None,
-    }
+    AcquiredPage::landed(WebAddress::new("https://shop.example/p/1").unwrap(), 200)
+        .unwrap()
+        .answering(
+            vec![("content-type".to_owned(), "text/html".to_owned())],
+            0,
+            Duration::ZERO,
+        )
+        .reusable_by(Reuse::Anyone)
+        .with_document(DocumentKind::Markup, content)
 }
 
 fn a_page_with_everything() -> AcquiredPage {
-    AcquiredPage {
-        sent: Some(Bytes::from_static(b"the file")),
-        screenshot: Some(Bytes::from_static(b"the picture")),
-        network: Some(vec![NetworkExchange {
+    own_page(PAGE)
+        .with_what_was_sent(Bytes::from_static(b"the file"))
+        .with_screenshot(Bytes::from_static(b"the picture"))
+        .with_network(vec![NetworkExchange {
             address: "https://shop.example/api".to_owned(),
             method: "GET".to_owned(),
             status: Some(200),
@@ -217,10 +190,8 @@ fn a_page_with_everything() -> AcquiredPage {
             content_type: None,
             body: None,
             is_truncated: false,
-        }]),
-        accessibility: Some(Vec::new()),
-        ..own_page(PAGE)
-    }
+        }])
+        .with_accessibility(Vec::new())
 }
 
 async fn reading_through(source: &Arc<OwnPageSource>, max_bytes: u64) -> Xplory {
@@ -354,26 +325,17 @@ async fn an_own_source_never_gives_more_than_the_operator_allows() {
         (own_page("page66"), None, false),
         (own_page("añ€"), None, false),
         (
-            AcquiredPage {
-                sent: Some(Bytes::from_static(b"tiny")),
-                ..own_page(PAGE)
-            },
+            own_page(PAGE).with_what_was_sent(Bytes::from_static(b"tiny")),
             None,
             false,
         ),
         (
-            AcquiredPage {
-                sent: Some(Bytes::from_static(b"six six")),
-                ..own_page("page")
-            },
+            own_page("page").with_what_was_sent(Bytes::from_static(b"six six")),
             None,
             false,
         ),
         (
-            AcquiredPage {
-                sent: Some(Bytes::from_static(b"a\xf1o")),
-                ..own_page("año")
-            },
+            own_page("año").with_what_was_sent(Bytes::from_static(b"a\xf1o")),
             Some(3),
             true,
         ),
