@@ -1390,10 +1390,12 @@ async fn the_requests_of_a_page_come_from_the_browser_with_the_bodies_asked_for(
     );
     assert_eq!(
         sent.live.network,
-        Some(NetworkFilter {
-            url_contains: vec!["/api/".to_owned()],
-            bodies_of: vec![vec!["/api/".to_owned()]]
-        })
+        Some(
+            NetworkFilter::matching(&["/api/".to_owned()])
+                .unwrap()
+                .with_bodies()
+                .unwrap()
+        )
     );
     let NetworkDto::Single(network) = read.content.unwrap().network.unwrap() else {
         panic!()

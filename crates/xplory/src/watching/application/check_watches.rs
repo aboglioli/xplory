@@ -7,7 +7,7 @@ use crate::access::contract::{Caller, Capability};
 use crate::kernel::{Clock, DomainError, ErrorCode, IdGenerator, Result};
 use crate::watching::contract::WatchId;
 use crate::watching::domain::{
-    OwnerStanding, Watch, WatchOwnerDirectory, WatchRepository, WatchedSourceReader,
+    OwnerStanding, PauseReason, Watch, WatchOwnerDirectory, WatchRepository, WatchedSourceReader,
 };
 
 use super::notices::Notices;
@@ -64,7 +64,7 @@ impl CheckWatches {
                 let detail = "the daily budget of its key is spent".to_owned();
                 watch.record_failure(detail, None, &*self.ids, &*self.clock)?;
             }
-            OwnerStanding::Gone => watch.pause("its key was revoked or expired", &*self.clock)?,
+            OwnerStanding::Gone => watch.pause(&PauseReason::OwnerGone, &*self.clock)?,
         }
         self.watches.save(&mut watch).await
     }
@@ -77,7 +77,7 @@ impl CheckWatches {
                 let is_refused =
                     matches!(error.code(), ErrorCode::Validation | ErrorCode::Forbidden);
                 if is_refused {
-                    watch.pause(&format!("its read is refused: {error}"), &*self.clock)?;
+                    watch.pause(&PauseReason::ReadRefused(error), &*self.clock)?;
                 } else {
                     watch.record_failure(error.to_string(), None, &*self.ids, &*self.clock)?;
                 }

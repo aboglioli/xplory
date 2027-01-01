@@ -167,7 +167,7 @@ fn code_of(kind: BrowseFailureKind) -> FailureCode {
 mod tests {
     use std::net::IpAddr;
 
-    use crate::access::contract::Budget;
+    use crate::access::contract::{Budget, ProfileName};
     use crate::access::infrastructure::MemoryBudgetKeeper;
     use crate::browsing::application::{
         BrowsingApplication, BrowsingApplicationDeps, BrowsingSettings,
@@ -315,7 +315,7 @@ mod tests {
             FailureCode::InvalidSelection
         );
         let mut with_profile = request("https://shop.example/");
-        with_profile.live.profile = Some("nobody".to_owned());
+        with_profile.live.profile = Some(ProfileName::new("nobody").unwrap());
         assert_eq!(
             code(browser.acquire(ReadStep::Browser, &with_profile).await),
             FailureCode::RenderUnavailable

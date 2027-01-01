@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use tokio::fs;
 
-use crate::browsing::domain::{BrowserCookie, ProfileName, ProfileStore};
+use crate::access::contract::ProfileName;
+use crate::browsing::domain::{BrowserCookie, ProfileStore};
 use crate::kernel::{DomainError, Result};
 
 const EXTENSION: &str = "cookies.json";

@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::browsing::contract::{BlockedResource, PageAction, REDACTED, Viewport};
+use crate::browsing::contract::{
+    BlockedResource, MAX_ACTIONS, PageAction, REDACTED, Viewport, check_selector,
+};
+use crate::kernel::{DomainError, Result};
 
 use super::asked::{given, group};
 use super::select_options::{ScopeOptions, SelectOptions};
@@ -171,6 +174,26 @@ impl PageOptions {
             block: block.clone(),
             include_frames: *include_frames,
         }
+    }
+
+    pub(in crate::reading) fn check(&self) -> Result<()> {
+        if let Some(selector) = &self.wait_for {
+            check_selector("page.wait_for", selector)?;
+        }
+        if self.actions.len() > MAX_ACTIONS {
+            return Err(DomainError::validation(
+                "page.actions",
+                format!("must be at most {MAX_ACTIONS} actions"),
+            ));
+        }
+        self.actions
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, action)| {
+                action
+                    .check()
+                    .map_err(|error| error.within(&format!("page.actions[{index}]")))
+            })
     }
 
     pub(in crate::reading) fn live_option(&self) -> Option<&'static str> {

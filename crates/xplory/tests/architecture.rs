@@ -179,6 +179,50 @@ fn every_layer_names_only_what_it_may() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+fn comments(code: &str) -> Vec<usize> {
+    code.lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            let line = line.trim_start();
+            let is_description = line.starts_with("///") || line.starts_with("//!");
+            let is_outside_text = |position: usize| line[..position].matches('"').count() % 2 == 0;
+            !is_description
+                && (line.starts_with("//")
+                    || line.starts_with("/*")
+                    || line
+                        .match_indices(" //")
+                        .any(|(position, _)| is_outside_text(position)))
+        })
+        .map(|(index, _)| index + 1)
+        .collect()
+}
+
+#[test]
+fn production_code_explains_itself_without_comments() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    let mut checked = 0;
+    for name in ["xplory", "xplory-address", "xplory-server"] {
+        for file in rust_files(&crates.join(name).join("src")) {
+            let source = fs::read_to_string(&file).unwrap();
+            checked += 1;
+            found.extend(
+                comments(production_code(&source))
+                    .into_iter()
+                    .map(|line| format!("{}:{line}", file.display())),
+            );
+        }
+    }
+    assert!(checked > 200, "only {checked} files were found");
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn a_comment_is_told_from_a_description_and_an_address() {
+    let code = "/// Said in the API.\n// why\nlet a = 1; // one\n    /* old */\nlet b = \"https://a.example // b\";\n    b, // two";
+    assert_eq!(comments(code), [2, 3, 4, 6]);
+}
+
 #[test]
 fn the_kernel_names_no_context() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/kernel");

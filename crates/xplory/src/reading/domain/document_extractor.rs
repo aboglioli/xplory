@@ -9,6 +9,7 @@ use crate::kernel::Result;
 use super::document_fetcher::FetchedDocument;
 use super::field_rules::FieldRules;
 use super::page::{ExtractedParts, PageSignals, SelectionNote};
+use super::page_source::DocumentNeed;
 use super::passage_search::PassageSearch;
 use super::read_failure::ReadFailure;
 use super::requested_parts::{Part, RequestedParts};
@@ -75,6 +76,28 @@ pub struct ExtractionRequest {
     pub passages: Option<PassageSearch>,
     pub fields: Option<FieldRules>,
     pub trail: Option<PageTrail>,
+}
+
+impl ExtractionRequest {
+    pub fn body_option(&self) -> Option<&'static str> {
+        [
+            ("follow", self.trail.is_some()),
+            ("scope", !self.scope.is_whole_page()),
+        ]
+        .into_iter()
+        .find(|(_, is_given)| *is_given)
+        .map(|(option, _)| option)
+    }
+
+    pub fn document_need(&self) -> DocumentNeed {
+        if !self.parts.is_answered_without_reading_the_page() {
+            return DocumentNeed::Required;
+        }
+        if self.trail.is_some() {
+            return DocumentNeed::IfReadable;
+        }
+        DocumentNeed::Nothing
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -162,6 +162,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_key_cannot_be_granted_a_profile_nothing_can_be_stored_under() {
+        let fixture = fixture();
+        let mut unusable = command(0);
+        unusable.capabilities.push("profile".to_owned());
+        unusable.profiles = vec!["shop".to_owned(), "../shop".to_owned()];
+        let refused = fixture.application.issue_key.execute(unusable).await;
+        assert!(refused.err().unwrap().is_about("profiles"));
+        assert!(fixture.events.topics().is_empty());
+    }
+
+    #[tokio::test]
     async fn an_unknown_or_tampered_token_is_unauthorized() {
         let fixture = fixture();
         let issued = fixture

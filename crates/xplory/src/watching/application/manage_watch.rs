@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::access::contract::{Caller, Capability};
 use crate::kernel::{Clock, DomainError, Listed, Result};
 use crate::watching::contract::{CheckId, WatchId};
-use crate::watching::domain::WatchRepository;
+use crate::watching::domain::{PauseReason, WatchRepository};
 
 use super::own_watch::own_watch;
 use super::watch_dto::{WatchCheckDto, WatchDto, WatchState};
@@ -102,7 +102,7 @@ impl SetWatchState {
         let mut watch = own_watch(&*self.watches, &caller, &id).await?;
         match state {
             WatchState::Active => watch.resume(&*self.clock)?,
-            WatchState::Paused => watch.pause("paused on request", &*self.clock)?,
+            WatchState::Paused => watch.pause(&PauseReason::Asked, &*self.clock)?,
         }
         self.watches.save(&mut watch).await?;
         Ok(WatchDto::from(&watch))

@@ -3,7 +3,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use crate::browsing::domain::{BrowserCookie, ProfileName, ProfileStore};
+use crate::access::contract::ProfileName;
+use crate::browsing::domain::{BrowserCookie, ProfileStore};
 use crate::kernel::Result;
 
 #[derive(Debug, Default)]

@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::{DomainError, Result};
 
-const MAX_QUERY_CHARS: usize = 500;
+use super::label::{MAX_LABEL_CHARS, is_label};
+
+pub const MAX_QUERY_CHARS: usize = 500;
 pub const MAX_QUERIES: usize = 10;
-const MAX_NAME_CHARS: usize = 64;
 const SHORTEST_TELLING_WORD: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -93,14 +94,11 @@ impl PassageQueries {
                 format!("must name between 1 and {MAX_QUERIES} queries"),
             ));
         }
-        if let Some(name) = queries
-            .keys()
-            .find(|name| name.trim().is_empty() || name.chars().count() > MAX_NAME_CHARS)
-        {
+        if let Some(name) = queries.keys().find(|name| !is_label(name)) {
             return Err(DomainError::validation(
                 "query",
                 format!(
-                    "has a name that is blank or longer than {MAX_NAME_CHARS} characters: {name:?}"
+                    "has a name that is blank or longer than {MAX_LABEL_CHARS} characters: {name:?}"
                 ),
             ));
         }

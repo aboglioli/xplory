@@ -36,7 +36,7 @@ impl From<&Key> for KeyDto {
             name: key.name().to_string(),
             prefix: key.prefix().as_str().to_owned(),
             capabilities: key.capabilities().iter().copied().collect(),
-            profiles: key.profiles().iter().cloned().collect(),
+            profiles: key.profiles().iter().map(ToString::to_string).collect(),
             requests_per_minute: key.limits().requests_per_minute(),
             concurrent_requests: key.limits().concurrent_requests(),
             daily_cost: key.limits().daily_cost(),

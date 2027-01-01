@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::kernel::{DomainError, Result};
 
+use super::label::is_label;
+
 pub const MAX_FIELDS: usize = 40;
 const MAX_DEPTH: usize = 3;
-const MAX_NAME_CHARS: usize = 64;
 const MAX_SELECTOR_CHARS: usize = 500;
 const ELEMENT_ITSELF: &str = ":scope";
 const DATA_ROOT: char = '$';
@@ -51,10 +52,7 @@ impl FieldRules {
                 "must name between 1 and {MAX_FIELDS} fields"
             )));
         }
-        if let Some(name) = rules
-            .keys()
-            .find(|name| name.trim().is_empty() || name.chars().count() > MAX_NAME_CHARS)
-        {
+        if let Some(name) = rules.keys().find(|name| !is_label(name)) {
             return Err(invalid(format!("has an invalid field name: {name:?}")));
         }
         let rules = Self(rules);

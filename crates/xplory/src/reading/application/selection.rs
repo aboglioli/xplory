@@ -158,16 +158,6 @@ impl Selection {
         &self.extraction.parts
     }
 
-    pub(super) fn body_option(&self) -> Option<&'static str> {
-        [
-            ("follow", self.extraction.trail.is_some()),
-            ("scope", !self.extraction.scope.is_whole_page()),
-        ]
-        .into_iter()
-        .find(|(_, is_given)| *is_given)
-        .map(|(option, _)| option)
-    }
-
     pub(super) fn canonical(&self) -> Value {
         let extraction = &self.extraction;
         let windows = [self.windows.text, self.windows.markdown, self.windows.html];

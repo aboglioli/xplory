@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::access::contract::{Caller, Cost};
+use crate::access::contract::{Caller, Cost, ProfileName};
 use crate::browsing::contract::{BrowsingFacade, SessionStep, SessionStepCommand, Viewport};
 use crate::kernel::DomainError;
 use crate::reading::contract::{
@@ -108,9 +108,15 @@ impl LocalProgramHost {
 
     async fn open(&self, argument: Value) -> Result<Value, String> {
         let argument: OpenArgument = parsed(argument)?;
+        let profile = argument
+            .profile
+            .as_deref()
+            .map(ProfileName::new)
+            .transpose()
+            .map_err(refusal)?;
         let opened = self
             .browsing
-            .open_session(self.caller.clone(), argument.profile, argument.viewport)
+            .open_session(self.caller.clone(), profile, argument.viewport)
             .await
             .map_err(refusal)?;
         self.charge(opened.cost);

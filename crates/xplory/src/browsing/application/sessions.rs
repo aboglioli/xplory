@@ -10,13 +10,13 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 use xplory_address::WebAddress;
 
-use crate::access::contract::{Budget, Caller, Capability, Cost, KeyId};
+use crate::access::contract::{Budget, Caller, Capability, Cost, KeyId, ProfileName};
 use crate::browsing::contract::{
     BrowseFailure, BrowseFailureKind, BrowseResult, RunSessionCommand, SessionDto, SessionRunDto,
     SessionStep, SessionStepCommand, SessionStepDto, SessionView, SessionViewDto, Viewport,
     check_filled,
 };
-use crate::browsing::domain::{DestinationGuard, PageOptions, ProfileName, ScopedHeaders};
+use crate::browsing::domain::{DestinationGuard, PageOptions, ScopedHeaders};
 use crate::kernel::{Clock, DomainError, IdGenerator, Result};
 
 use super::browsing_settings::BrowsingSettings;
@@ -245,16 +245,13 @@ impl OpenSession {
     pub async fn execute(
         &self,
         caller: Caller,
-        profile: Option<String>,
+        profile: Option<ProfileName>,
         viewport: Option<Viewport>,
     ) -> Result<SessionDto> {
         caller.require(Capability::Render)?;
-        let profile = profile
-            .map(|name| {
-                caller.require_profile(&name)?;
-                ProfileName::new(&name)
-            })
-            .transpose()?;
+        if let Some(profile) = &profile {
+            caller.require_profile(profile)?;
+        }
         let registry = &self.registry;
         let place = registry.reserve(caller.key_id())?;
         let mut hold = self.budget.hold_exactly(&caller, self.cost()).await?;

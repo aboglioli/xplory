@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use xplory_address::WebAddress;
 
+use crate::access::contract::Cost;
 use crate::kernel::{DomainError, Result};
 
 use super::document_fetcher::Reuse;
@@ -284,6 +285,12 @@ impl FromStr for ReadWay {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlannedCost {
+    pub least: Cost,
+    pub most: Cost,
+}
+
 impl ReadPlan {
     pub fn for_request(
         address: &WebAddress,
@@ -340,6 +347,15 @@ impl ReadPlan {
             .iter()
             .filter(|step| step.asks_the_page())
             .all(ReadStep::drives_a_page)
+    }
+
+    pub fn cost(&self, cost_of: impl Fn(ReadStep) -> Cost, limit: Option<Cost>) -> PlannedCost {
+        let costs = || self.steps.iter().copied().map(&cost_of);
+        let every_way = costs().fold(Cost::FREE, |total, cost| total + cost);
+        PlannedCost {
+            least: costs().min().unwrap_or(Cost::FREE),
+            most: limit.map_or(every_way, |limit| every_way.min(limit)),
+        }
     }
 
     pub fn steps(&self) -> &[ReadStep] {
@@ -441,6 +457,19 @@ mod tests {
             );
             assert_eq!(automatic.reuse_of(ReadStep::Fetch, None, allowed), allowed);
             assert_eq!(direct.reuse_of(ReadStep::Fetch, short, allowed), allowed);
+        }
+    }
+
+    #[test]
+    fn a_plan_costs_at_least_its_cheapest_way_and_at_most_every_way_or_the_limit() {
+        let plan = ReadPlan::new(RenderPolicy::Automatic, &wanting(&[Part::Text]), true).unwrap();
+        let cost_of = |step| match step {
+            ReadStep::Browser => Cost::new(5),
+            _ => Cost::new(1),
+        };
+        for (limit, most) in [(None, 6), (Some(4), 4), (Some(50), 6)] {
+            let cost = plan.cost(cost_of, limit.map(Cost::new));
+            assert_eq!((cost.least, cost.most), (Cost::new(1), Cost::new(most)));
         }
     }
 
