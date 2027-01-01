@@ -6,6 +6,7 @@ use xplory_address::WebAddress;
 
 use crate::kernel::{DomainError, OriginScope, Result};
 
+use super::acquired_page::is_successful_status;
 use super::read_failure::ReadFailure;
 
 #[async_trait]
@@ -201,7 +202,7 @@ impl FetchedDocument {
     }
 
     pub fn is_success(&self) -> bool {
-        (200..300).contains(&self.status)
+        is_successful_status(self.status)
     }
 }
 
@@ -254,6 +255,26 @@ mod tests {
         assert!(RequestCookie::new("currency", "EUR").is_ok());
         assert!(RequestCookie::new("currency", "EUR; admin=1").is_err());
         assert!(RequestCookie::new("bad name", "x").is_err());
+    }
+
+    #[test]
+    fn a_fetched_document_is_successful_only_on_a_2xx_status() {
+        let document = |status| FetchedDocument {
+            final_address: WebAddress::new("https://example.com/").unwrap(),
+            status,
+            headers: Vec::new(),
+            body: Bytes::new(),
+            redirects: 0,
+            elapsed: Duration::ZERO,
+            is_truncated: false,
+            reuse: Reuse::Nobody,
+        };
+        for status in [0, 99, 100, 199, 300, 304, 399, 400, 500, u16::MAX] {
+            assert!(!document(status).is_success(), "{status}");
+        }
+        for status in [200, 204, 206, 299] {
+            assert!(document(status).is_success(), "{status}");
+        }
     }
 
     #[test]

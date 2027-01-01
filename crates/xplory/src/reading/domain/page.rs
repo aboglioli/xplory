@@ -126,6 +126,10 @@ pub struct PageSignals {
     #[serde(default)]
     pub has_empty_main: bool,
     #[serde(default)]
+    pub main_text_length: usize,
+    #[serde(default)]
+    pub main_asks_for_scripting: bool,
+    #[serde(default)]
     pub has_password_field: bool,
     #[serde(default)]
     pub has_consent_form: bool,

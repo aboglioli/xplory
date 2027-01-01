@@ -129,7 +129,8 @@ impl Selection {
         document: &PageDocument,
         is_truncated: bool,
     ) -> StdResult<ExtractedParts, ReadFailure> {
-        let mut parts = extractor.extract(document, &self.extraction).await?;
+        let parts = extractor.extract(document, &self.extraction).await?;
+        let mut parts = self.extraction.admit(parts)?;
         if parts.signals.is_none() {
             parts.signals = Some(inspector.inspect(document).await?);
         }

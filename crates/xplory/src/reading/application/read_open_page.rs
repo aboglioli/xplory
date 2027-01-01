@@ -6,8 +6,8 @@ use crate::reading::contract::{
     OpenPageDto, ReadOpenPageCommand, ScopeOptions, ScreenshotDto, SelectOptions,
 };
 use crate::reading::domain::{
-    DataPicker, DocumentExtractor, DocumentKind, OpenPageReader, OpenPageSnapshot, PageDocument,
-    PageInspector, PageVisit,
+    DataPicker, DocumentExtractor, DocumentKind, FailureCode, OpenPageReader, OpenPageSnapshot,
+    PageDocument, PageInspector, PageVisit,
 };
 
 use super::read_dto::ReadAnswer;
@@ -115,7 +115,12 @@ impl ReadOpenPage {
                 snapshot.is_truncated,
             )
             .await
-            .map_err(|failure| DomainError::validation("select", failure.detail()))?;
+            .map_err(|failure| match failure.code() {
+                FailureCode::UnsupportedContent => {
+                    DomainError::unavailable(failure.detail().to_owned())
+                }
+                _ => DomainError::validation("select", failure.detail()),
+            })?;
         let mut answer = selection.answer(&document.address, &document.address, extracted);
         answer.content_mut().screenshot = snapshot.picture.map(ScreenshotDto::png);
         Ok(answer)

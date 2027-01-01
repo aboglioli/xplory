@@ -13,10 +13,7 @@ use xplory::reading::domain::{
 };
 use xplory::{Xplory, XplorySettings};
 
-const KNOWN_MISSES: [&str; 2] = [
-    "complete/comments_that_need_scripting",
-    "needs_a_browser/intro_above_an_empty_list",
-];
+const KNOWN_MISSES: [&str; 1] = ["needs_a_browser/intro_above_an_empty_list"];
 
 struct SavedPage(String);
 

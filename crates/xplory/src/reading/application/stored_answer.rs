@@ -14,7 +14,7 @@ use crate::reading::domain::RetainedText;
 
 use super::read_dto::ReadAnswer;
 
-pub(super) const ANSWER_FORM: u32 = 2;
+pub(super) const ANSWER_FORM: u32 = 3;
 
 trait Stored {
     type Shown;

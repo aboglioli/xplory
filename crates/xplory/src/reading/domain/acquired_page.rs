@@ -50,9 +50,13 @@ pub struct NetworkExchange {
     pub is_truncated: bool,
 }
 
+pub(super) fn is_successful_status(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
 impl AcquiredPage {
     pub fn landed(final_address: WebAddress, status: u16) -> Result<Self, ReadFailure> {
-        if status >= 400 {
+        if !is_successful_status(status) {
             return Err(ReadFailure::refused_with_status(status));
         }
         Ok(Self {
@@ -260,12 +264,42 @@ mod tests {
     }
 
     #[test]
-    fn an_error_status_is_never_a_page() {
-        for status in [400, 404, 500] {
+    fn only_a_successful_final_status_is_a_page() {
+        for status in [
+            0,
+            99,
+            100,
+            101,
+            199,
+            300,
+            301,
+            302,
+            304,
+            307,
+            308,
+            399,
+            400,
+            403,
+            404,
+            406,
+            429,
+            500,
+            503,
+            599,
+            600,
+            u16::MAX,
+        ] {
             let refused = AcquiredPage::landed(address(), status).unwrap_err();
-            assert_eq!(refused.code(), FailureCode::HttpError);
+            assert_eq!(refused.code(), FailureCode::HttpError, "{status}");
+            assert!(!is_successful_status(status), "{status}");
         }
-        assert_eq!(AcquiredPage::landed(address(), 203).unwrap().status(), 203);
+        for status in [200, 201, 203, 204, 206, 299] {
+            assert_eq!(
+                AcquiredPage::landed(address(), status).unwrap().status(),
+                status
+            );
+            assert!(is_successful_status(status), "{status}");
+        }
     }
 
     #[test]

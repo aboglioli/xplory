@@ -78,8 +78,9 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   is trusted: it keeps the destination policy and `robots.txt` itself, because `PageSources` cannot check a connection it does not see.
   `PageSources` refuses a page larger than the limit and a page without something the request asked for, and drops what the
   request did not ask for, whoever got it. A request without `timeout` leaves the time to the source.
-- An `AcquiredPage` starts with `landed`, which refuses an error status, and its document always has the address that answered. Nobody may reuse
+- An `AcquiredPage` starts with `landed`, which refuses any status outside 2xx, and its document always has the address that answered. `FetchedDocument::is_success` uses the same definition. Nobody may reuse
   it until the source says who can (`reusable_by`).
+- An extractor's output is admitted once by `ExtractionRequest::admit` before verdict, gate, metadata combination, snapshots or storage: only what was requested survives, and a requested part or trail the extractor leaves out fails as `unsupported_content`. Live parts (`http`, `file`, `screenshot`, `network`, `accessibility`) stay on the source and selection paths. A missing `PageSignals` is inspected; supplied signals are kept.
 - Opening a page fails with a `RenderFailure`, which keeps the kind of the failure up to `reading`. Never read the kind from the text of an error.
 - `PageAllowance` is the one limit on the size of a page: `limits.max_bytes` can lower `fetch.max_bytes`, never raise it, and every source receives
   the result. It holds the file as it was sent, or the document when a source gives only that. The text decoded from a sent file may be up to four
@@ -147,7 +148,8 @@ replaces any of them with its own through `Xplory::builder`; `Xplory::start` is 
   `InvalidReason`, and a conflict names the other option in `conflicts_with`. A key written twice in one object is refused (`api/unique_keys.rs`).
 - A trace step says why it did not answer in `reason`: a `Shortfall` or a `FailureCode`. The words are part of the contract; `detail` is not.
 - For `SignalReadHeuristic`, an empty main area sends a page with scripts to the browser (`PageSignals::has_empty_main`): a long menu is not content. So does an empty
-  area named in `scope` (`has_unfilled_region`). A short text that says it is loading counts as empty; a page without scripts never does.
+  area named in `scope` (`has_unfilled_region`). A short text that says it is loading counts as empty; a page without scripts never does. A request for scripting does too, unless the marked main area has
+  enough text and does not ask itself. An empty list alone proves nothing: complete pages have them for comments, suggestions and menus.
 - A partial site description is never reused. The site is not asked when that would leave too little to read the required page.
 - `gated` is a note and never a failure of the read (`page_gate.rs`): it is a guess from a redirect or a short page with a password field. A
   watch takes it as a failed check.
