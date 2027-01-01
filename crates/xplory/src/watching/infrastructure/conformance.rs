@@ -12,8 +12,8 @@ use crate::event_log::MemoryEventLog;
 use crate::kernel::{Clock, ErrorCode, MemoryClock, UuidV7IdGenerator};
 use crate::postgres::TestDatabase;
 use crate::watching::domain::{
-    CheckInterval, DestinationName, Observation, Watch, WatchCondition, WatchPlan, WatchRepository,
-    WatchedRead, WatchedSource,
+    CheckInterval, DestinationName, Observation, PauseReason, Watch, WatchCondition, WatchPlan,
+    WatchRepository, WatchedRead, WatchedSource,
 };
 
 use super::{MemoryWatchRepository, PostgresWatchRepository};
@@ -96,7 +96,7 @@ async fn only_active_watches_whose_time_came_are_due(watches: &dyn WatchReposito
     see(&mut waiting, "$ 90", &clock);
     let mut due = watch(1, &clock);
     let mut paused = watch(1, &clock);
-    paused.pause("asked", &clock).unwrap();
+    paused.pause(&PauseReason::Asked, &clock).unwrap();
     let mut removed = watch(1, &clock);
     removed.remove(&clock).unwrap();
     for watch in [&mut waiting, &mut due, &mut paused, &mut removed] {

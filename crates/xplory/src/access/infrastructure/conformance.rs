@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 
-use crate::access::contract::{Capability, Cost, KeyId};
+use crate::access::contract::{Capability, Cost, KeyId, ProfileName};
 use crate::access::domain::{
     BudgetLedger, Key, KeyGrant, KeyLimits, KeyName, KeyPrefix, KeyRepository, KeyTokenHash,
 };
@@ -24,7 +24,7 @@ fn issue(prefix: &str) -> Key {
             prefix: KeyPrefix::new(prefix).unwrap(),
             token_hash: KeyTokenHash::new("aa11").unwrap(),
             capabilities: BTreeSet::from([Capability::Read, Capability::Profile]),
-            profiles: BTreeSet::from(["shop".to_owned()]),
+            profiles: BTreeSet::from([ProfileName::new("shop").unwrap()]),
             limits: KeyLimits::new(60, 4, 1000).unwrap(),
             expires_at: Some("2027-01-01T00:00:00Z".parse().unwrap()),
         },
@@ -179,4 +179,23 @@ async fn the_postgres_adapters_conform_and_write_events_with_state() {
         .await
         .unwrap();
     assert_eq!(rows, 5);
+
+    sqlx::query(
+        "UPDATE access.keys SET profiles = ARRAY['Shop', 'shop'] WHERE prefix = 'eeee5555'",
+    )
+    .execute(test.database.pool())
+    .await
+    .unwrap();
+    let keys = PostgresKeyRepository::new(&test.database);
+    let kept = keys
+        .find_by_prefix(&KeyPrefix::new("eeee5555").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kept.profiles(),
+        &BTreeSet::from([ProfileName::new("shop").unwrap()]),
+        "a key granted an unusable name still works, without it"
+    );
+    assert_eq!(keys.list().await.unwrap().len(), 5);
 }

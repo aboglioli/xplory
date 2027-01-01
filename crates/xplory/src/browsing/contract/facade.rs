@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::access::contract::Caller;
+use crate::access::contract::{Caller, ProfileName};
 use crate::kernel::Result;
 
 use super::browse_failure::RenderFailure;
@@ -22,7 +22,7 @@ pub trait BrowsingFacade: Send + Sync {
     async fn open_session(
         &self,
         caller: Caller,
-        profile: Option<String>,
+        profile: Option<ProfileName>,
         viewport: Option<Viewport>,
     ) -> Result<OpenedSessionDto>;
     async fn run_session_step(&self, command: SessionStepCommand) -> Result<SessionStepDto>;
@@ -51,7 +51,7 @@ pub struct RenderPageCommand {
     pub wait_for: Option<String>,
     pub actions: Vec<PageAction>,
     pub viewport: Viewport,
-    pub profile: Option<String>,
+    pub profile: Option<ProfileName>,
     pub proxy: Option<String>,
     pub blocked: Vec<BlockedResource>,
     pub network: Option<NetworkFilter>,

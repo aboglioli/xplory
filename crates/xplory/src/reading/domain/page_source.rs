@@ -4,6 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use xplory_address::WebAddress;
 
+use crate::access::contract::ProfileName;
 use crate::browsing::contract::{BlockedResource, NetworkFilter, PageAction, Viewport};
 use crate::kernel::OriginScope;
 
@@ -55,7 +56,7 @@ pub struct LivePage {
     pub wait_for: Option<String>,
     pub actions: Vec<PageAction>,
     pub viewport: Viewport,
-    pub profile: Option<String>,
+    pub profile: Option<ProfileName>,
     pub blocked: Vec<BlockedResource>,
     pub network: Option<NetworkFilter>,
     pub picture: Option<PagePicture>,

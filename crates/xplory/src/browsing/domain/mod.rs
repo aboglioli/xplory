@@ -11,5 +11,5 @@ pub use browser_engine::{
     BrowserCookie, BrowserEngine, BrowserPage, Landing, PageExchange, PageOptions,
 };
 pub use destination_guard::DestinationGuard;
-pub use profile::{ProfileName, ProfileStore};
+pub use profile::ProfileStore;
 pub use scoped_headers::ScopedHeaders;

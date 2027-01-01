@@ -7,6 +7,7 @@ mod document_extractor;
 mod document_fetcher;
 mod field_rules;
 mod host_resolver;
+mod label;
 mod loading_text;
 mod open_page_reader;
 mod page;
@@ -14,6 +15,7 @@ mod page_allowance;
 mod page_gate;
 mod page_source;
 mod passage_search;
+mod prepared_read;
 mod read_failure;
 mod read_heuristic;
 mod read_plan;
@@ -40,6 +42,7 @@ pub use document_fetcher::{
 };
 pub use field_rules::{FieldPlace, FieldRule, FieldRules, FieldValue, MAX_FIELDS};
 pub use host_resolver::HostResolver;
+pub use label::{MAX_LABEL_CHARS, is_label};
 pub use loading_text::{is_loading_text, may_be_loading};
 pub use open_page_reader::{DrivenPage, OpenPageReader, OpenPageSnapshot, PagePicture, PageVisit};
 pub use page::{
@@ -49,11 +52,15 @@ pub use page::{
 pub use page_allowance::PageAllowance;
 pub use page_gate::stands_before_the_content;
 pub use page_source::{DocumentNeed, LivePage, PageRequest, PageSource, PageSources};
-pub use passage_search::{FoundPassages, MAX_QUERIES, PassageQueries, PassageQuery, PassageSearch};
+pub use passage_search::{
+    FoundPassages, MAX_QUERIES, MAX_QUERY_CHARS, PassageQueries, PassageQuery, PassageSearch,
+};
+pub use prepared_read::{AskedRead, PreparedRead, ReadConditions};
 pub use read_failure::{FailureCode, ReadFailure};
 pub use read_heuristic::{FirstOpinionReadHeuristic, Opinion, ReadHeuristic, ReadVerdict, Reading};
 pub use read_plan::{
-    DescriptionRole, ReadNeeds, ReadPlan, ReadSources, ReadStep, ReadWay, RenderPolicy, Shortfall,
+    DescriptionRole, PlannedCost, ReadNeeds, ReadPlan, ReadSources, ReadStep, ReadWay,
+    RenderPolicy, Shortfall,
 };
 pub use read_record::{
     ReadEffort, ReadIntent, ReadOutcome, ReadRecord, ReadRecordQuery, ReadRecordRepository,

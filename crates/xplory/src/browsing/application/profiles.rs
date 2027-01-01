@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::access::contract::{Caller, Capability};
-use crate::browsing::domain::{BrowserCookie, ProfileName, ProfileStore};
+use crate::access::contract::{Caller, Capability, ProfileName};
+use crate::browsing::domain::{BrowserCookie, ProfileStore};
 use crate::kernel::{DomainError, Result};
 
 const MAX_COOKIES: usize = 5000;

@@ -8,6 +8,7 @@ use crate::kernel::{DomainError, Result};
 
 use super::selector_syntax::is_well_formed;
 
+pub const MAX_ACTIONS: usize = 50;
 const MAX_SELECTOR_CHARS: usize = 2000;
 const MAX_FILE_NAME_CHARS: usize = 255;
 const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;

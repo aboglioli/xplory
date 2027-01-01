@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
-use crate::access::contract::Capability;
+use crate::access::contract::{Capability, ProfileName};
 use crate::access::domain::{
     Key, KeyGrant, KeyLimits, KeyName, KeyRepository, TokenGenerator, TokenHasher,
 };
@@ -77,7 +77,11 @@ impl IssueKey {
                 prefix: token.prefix().clone(),
                 token_hash: self.hasher.hash(&token),
                 capabilities,
-                profiles: command.profiles.into_iter().collect(),
+                profiles: command
+                    .profiles
+                    .iter()
+                    .map(|name| ProfileName::new(name).map_err(|error| error.at("profiles")))
+                    .collect::<Result<_>>()?,
                 limits,
                 expires_at,
             },

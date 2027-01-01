@@ -12,7 +12,7 @@ use crate::browsing::contract::{
     RenderPageCommand, RenderedPageDto, selector_parts,
 };
 use crate::browsing::domain::{
-    BrowserCookie, DestinationGuard, PageExchange, PageOptions, ProfileName, ScopedHeaders,
+    BrowserCookie, DestinationGuard, PageExchange, PageOptions, ScopedHeaders,
 };
 use crate::kernel::{DomainError, OriginScope};
 
@@ -61,11 +61,6 @@ impl RenderPage {
             WebAddress::new(&command.home_url)
                 .map_err(|error| DomainError::validation("home_url", error.to_string()))?,
         );
-        let profile = command
-            .profile
-            .as_deref()
-            .map(ProfileName::new)
-            .transpose()?;
         let allowed = Duration::from_millis(command.timeout_ms).min(self.settings.page_timeout);
         let started = Instant::now();
         let deadline = started + allowed;
@@ -110,7 +105,7 @@ impl RenderPage {
                     should_include_frames: command.should_include_frames,
                     proxy: command.proxy.clone(),
                 },
-                profile,
+                command.profile.clone(),
                 deadline.saturating_duration_since(Instant::now()),
             )
             .await?;

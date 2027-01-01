@@ -2,7 +2,7 @@ use std::result::Result as StdResult;
 
 use async_trait::async_trait;
 
-use crate::access::contract::Caller;
+use crate::access::contract::{Caller, ProfileName};
 use crate::browsing::contract::{
     BrowsingFacade, OpenedSessionDto, RenderFailure, RenderPageCommand, RenderedPageDto,
     RunSessionCommand, SessionRunDto, SessionStepCommand, SessionStepDto, Viewport,
@@ -31,7 +31,7 @@ impl BrowsingFacade for BrowsingApplication {
     async fn open_session(
         &self,
         caller: Caller,
-        profile: Option<String>,
+        profile: Option<ProfileName>,
         viewport: Option<Viewport>,
     ) -> Result<OpenedSessionDto> {
         Ok(OpenedSessionDto {

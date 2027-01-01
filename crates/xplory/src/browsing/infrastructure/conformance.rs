@@ -1,13 +1,21 @@
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 use xplory_address::WebAddress;
 
+use crate::access::contract::ProfileName;
 use crate::browsing::contract::{BrowseFailureKind, NetworkFilter, PageAction, Viewport};
-use crate::browsing::domain::{BrowserCookie, BrowserEngine, PageOptions, ScopedHeaders};
+use crate::browsing::domain::{
+    BrowserCookie, BrowserEngine, PageOptions, ProfileStore, ScopedHeaders,
+};
 use crate::kernel::OriginScope;
 
-use super::{DisabledBrowserEngine, MemoryBrowserEngine, MemoryPageScript};
+use super::{
+    DisabledBrowserEngine, DiskProfileStore, MemoryBrowserEngine, MemoryPageScript,
+    MemoryProfileStore,
+};
 
 fn options(home: &WebAddress, network: Option<NetworkFilter>) -> PageOptions {
     PageOptions {
@@ -136,4 +144,66 @@ async fn the_memory_browser_engine_conforms() {
 #[tokio::test]
 async fn an_engine_that_is_not_there_says_so_the_same_way() {
     unavailable_engine_scenarios(&DisabledBrowserEngine).await;
+}
+
+fn cookie(name: &str, value: &str) -> BrowserCookie {
+    BrowserCookie {
+        name: name.to_owned(),
+        value: value.to_owned(),
+        domain: "shop.example".to_owned(),
+        path: "/".to_owned(),
+        expires: Some(1_900_000_000),
+        http_only: true,
+        secure: true,
+        same_site: Some("Lax".to_owned()),
+    }
+}
+
+async fn profile_store_scenarios(profiles: &dyn ProfileStore) {
+    let name = |text: &str| ProfileName::new(text).unwrap();
+    let shop = name("shop");
+    assert!(profiles.list().await.unwrap().is_empty());
+    assert_eq!(profiles.load(&shop).await.unwrap(), None);
+    profiles.remove(&shop).await.unwrap();
+
+    let first = [cookie("session", "a1"), cookie("cart", "b2")];
+    profiles.save(&shop, &first).await.unwrap();
+    assert_eq!(profiles.load(&shop).await.unwrap().unwrap(), first);
+    let second = [cookie("session", "a2")];
+    profiles.save(&shop, &second).await.unwrap();
+    assert_eq!(profiles.load(&shop).await.unwrap().unwrap(), second);
+
+    for text in ["zeta", "alpha"] {
+        profiles.save(&name(text), &[]).await.unwrap();
+    }
+    assert_eq!(
+        profiles.load(&name("zeta")).await.unwrap(),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        profiles.list().await.unwrap(),
+        [name("alpha"), name("shop"), name("zeta")]
+    );
+    profiles.remove(&shop).await.unwrap();
+    assert_eq!(profiles.load(&shop).await.unwrap(), None);
+    assert_eq!(
+        profiles.list().await.unwrap(),
+        [name("alpha"), name("zeta")]
+    );
+}
+
+#[tokio::test]
+async fn the_memory_profile_store_conforms() {
+    profile_store_scenarios(&MemoryProfileStore::new()).await;
+}
+
+#[tokio::test]
+async fn the_disk_profile_store_conforms_and_keeps_its_files_private() {
+    let root = std::env::temp_dir().join(format!("xplory-profiles-{}", Uuid::now_v7()));
+    profile_store_scenarios(&DiskProfileStore::new(&root)).await;
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let mode = entry.unwrap().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    std::fs::remove_dir_all(&root).unwrap();
 }

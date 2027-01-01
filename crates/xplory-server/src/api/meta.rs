@@ -137,7 +137,7 @@ pub(crate) async fn capabilities(
         ways: state.xplory.reading.describe_ways.execute(),
         notify: state.xplory.watching.notices.destinations(),
         proxies: state.xplory.proxies().to_vec(),
-        profiles: caller.profiles().map(str::to_owned).collect(),
+        profiles: caller.profiles().map(ToString::to_string).collect(),
         limits: state.xplory.limits().clone(),
     })
 }

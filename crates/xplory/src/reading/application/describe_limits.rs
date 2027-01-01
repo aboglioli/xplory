@@ -1,7 +1,7 @@
+use crate::browsing::contract::{MAX_ACTIONS, NetworkFilter};
 use crate::reading::domain::{CrawlScope, FieldRule, MAX_FIELDS, MAX_QUERIES, PassageSearch};
 
-use super::network_selection::{MAX_ADDRESS_TEXTS, MAX_FILTERS, MAX_NETWORK_BYTES};
-use super::read_page::MAX_ACTIONS;
+use super::network_selection::MAX_NETWORK_BYTES;
 use super::read_pages::{MAX_READS, MAX_SECONDS};
 use super::read_settings::ReadSettings;
 
@@ -25,8 +25,8 @@ impl DescribeLimits {
             ("select.matches.limit", PassageSearch::MOST_PASSAGES),
             ("select.matches.max_chars", PassageSearch::LONGEST_PASSAGE),
             ("select.matches.query", MAX_QUERIES),
-            ("select.network.url_contains", MAX_ADDRESS_TEXTS),
-            ("select.network.filters", MAX_FILTERS),
+            ("select.network.url_contains", NetworkFilter::MOST_TEXTS),
+            ("select.network.filters", NetworkFilter::MOST_TOGETHER),
             ("select.network.bytes", MAX_NETWORK_BYTES),
             ("select.fields.max_chars", FieldRule::MAX_CHARS),
             ("select.text.max_chars", part_chars),

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Breaking:** `xplory key create --profile` refuses a name no profile can have. Before, it was granted and never worked. A read or a session that names
+  such a profile answers `422` and names the option, where it answered `403`.
+- **Breaking for an application that embeds the library:** a profile is a `ProfileName` of `access::contract` instead of text, `NetworkFilter` is built with
+  `matching`, `with_bodies` and `any_of`, and `Watch::pause` takes a `PauseReason`.
+
 ## 0.1.0-rc.1
 
 First candidate for self-hosted testing. Read pages over HTTP or in Chromium, select structured fields and passages,
