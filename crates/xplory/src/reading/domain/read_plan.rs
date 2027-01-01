@@ -307,7 +307,7 @@ impl ReadPlan {
             .and_then(|opinion| {
                 let plan = Self::new(opinion.value, needs, can_render).ok()?;
                 Some(Self {
-                    chosen_by: opinion.identifier(),
+                    chosen_by: Some(opinion.by),
                     ..plan
                 })
             });

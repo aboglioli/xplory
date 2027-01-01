@@ -906,3 +906,49 @@ async fn a_plain_text_document_is_returned_as_text() {
     assert_eq!(parts.data.unwrap().linked_data[0]["name"], "Nova");
     assert!(parts.links.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn everything_asked_of_a_document_is_given_whatever_its_kind() {
+    let request = ExtractionRequest {
+        parts: RequestedParts::new([
+            Part::Metadata,
+            Part::Text,
+            Part::Markdown,
+            Part::Html,
+            Part::Links,
+            Part::Data,
+            Part::Assets,
+            Part::Matches,
+            Part::Fields,
+        ])
+        .unwrap(),
+        scope: PageScope::default(),
+        regions: Vec::new(),
+        article_parts: Vec::new(),
+        passages: Some(
+            PassageSearch::new(
+                PassageQueries::One(PassageQuery::new("nova").unwrap()),
+                None,
+                None,
+            )
+            .unwrap(),
+        ),
+        fields: Some(rules([("title", one("h1"))])),
+        trail: Some(PageTrail::Links),
+    };
+    for kind in [DocumentKind::Markup, DocumentKind::PlainText] {
+        for content in [PAGE, ""] {
+            let given = HtmlDocumentExtractor
+                .extract(
+                    &PageDocument {
+                        kind,
+                        ..document(content)
+                    },
+                    &request,
+                )
+                .await
+                .unwrap();
+            assert!(request.admit(given).is_ok(), "{kind:?} {content:?}");
+        }
+    }
+}

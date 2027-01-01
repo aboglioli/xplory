@@ -237,11 +237,10 @@ let answer = xplory.reading.read_page(caller, request).await?;
 
 A `ReadHeuristic` gives an opinion about a page: whether to open a browser before reading it, and whether what was read is enough. Yours are asked
 first, in the order they were added, and what they leave open is decided by the site rules and the general rules. A list of sites, a model or data
-you learned all fit, and `FirstOpinionReadHeuristic` combines several into one. The name each opinion carries is a trusted static identifier
-shown as `chosen_by` or `judged_by`; blank or control-bearing names are left out of the trace. `document_extractor` and `document_fetcher` replace the HTML
+you learned all fit, and `FirstOpinionReadHeuristic` combines several into one. `document_extractor` and `document_fetcher` replace the HTML
 extractor and the plain HTTP client.
 
-An own extractor runs in process and is trusted for how it parses a document and for any resource bounds inside its own code. What it returns is admitted once by the reading domain: only the requested document parts survive, unrelated notes, evidence and trail are dropped, and a requested part it leaves out fails as `unsupported_content` before a verdict, cache entry, snapshot or stored answer can use it. Page size, reply windows, `snapshot_chars` and stored content bounds are enforced by xplory after admission. A missing `PageSignals` is filled by the inspector; supplied signals are kept.
+An own extractor runs in process and is trusted for how it parses a document and for any resource bounds inside its own code. What it returns is admitted once by the reading domain: only the requested document parts survive, unrelated notes, evidence and trail are dropped, and a requested part, or the links to follow, that it leaves out fails as `unsupported_content` before a verdict, cache entry, snapshot or stored answer can use it. Page size, reply windows, `snapshot_chars` and stored content bounds are enforced by xplory after admission. A missing `PageSignals` is filled by the inspector; supplied signals are kept.
 
 Your own page source, document fetcher, browser engine or searcher makes its own connections, so the public-address policy does not cover them: check
 the addresses yourself. An own fetcher also decides `robots.txt`, for the browser too. A page source is held to `fetch.max_bytes` and to what the request asked for: a larger page is refused, and anything else it

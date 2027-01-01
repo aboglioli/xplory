@@ -40,10 +40,11 @@ fn shortfall(
     let is_unfilled = runs_scripts
         && (signals.text_length < MIN_SHORT_PAGE_TEXT
             || (signals.text_length < MIN_READABLE_TEXT && signals.has_empty_container)
-            || signals.has_empty_main
-            || signals.has_empty_list);
-    let lacks_content = signals.text_length < MIN_READABLE_TEXT;
-    if wants_content && ((signals.asks_for_scripting && lacks_content) || is_unfilled) {
+            || signals.has_empty_main);
+    let is_main_complete =
+        signals.main_text_length >= MIN_READABLE_TEXT && !signals.main_asks_for_scripting;
+    let needs_scripting = signals.asks_for_scripting && !is_main_complete;
+    if wants_content && (needs_scripting || is_unfilled) {
         return Some(Shortfall::Text);
     }
     let wants_the_region = parts.iter().any(|part| part.is_scoped());
@@ -96,31 +97,22 @@ mod tests {
     }
 
     #[test]
-    fn scripting_elsewhere_does_not_make_a_complete_article_insufficient() {
-        let complete = ExtractedParts {
+    fn a_request_for_scripting_matters_unless_the_main_content_is_complete_without_it() {
+        let asking = |main_text_length, main_asks_for_scripting| ExtractedParts {
             signals: Some(PageSignals {
                 text_length: 5000,
-                script_count: 2,
                 asks_for_scripting: true,
+                main_text_length,
+                main_asks_for_scripting,
                 ..PageSignals::default()
             }),
             ..ExtractedParts::default()
         };
-        assert!(judged(&parts(&[Part::Markdown]), &complete).is_none());
-        let empty_list = ExtractedParts {
-            signals: Some(PageSignals {
-                text_length: 5000,
-                script_count: 1,
-                has_empty_list: true,
-                ..PageSignals::default()
-            }),
-            ..ExtractedParts::default()
-        };
-        assert_eq!(
-            judged(&parts(&[Part::Markdown]), &empty_list),
-            Some(Shortfall::Text)
-        );
-        assert!(judged(&parts(&[Part::Data]), &empty_list).is_none());
+        let wanted = parts(&[Part::Markdown]);
+        assert!(judged(&wanted, &asking(300, false)).is_none());
+        for short in [asking(0, false), asking(199, false), asking(300, true)] {
+            assert_eq!(judged(&wanted, &short), Some(Shortfall::Text));
+        }
     }
 
     #[test]

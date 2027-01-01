@@ -3,7 +3,7 @@ use std::result::Result as StdResult;
 use super::document_extractor::ExtractionRequest;
 use super::page::{ExtractedParts, SelectionEvidence, SelectionGap, SelectionNote};
 use super::read_failure::{FailureCode, ReadFailure};
-use super::requested_parts::{Part, RequestedParts};
+use super::requested_parts::Part;
 
 impl ExtractionRequest {
     pub fn admit(&self, parts: ExtractedParts) -> StdResult<ExtractedParts, ReadFailure> {
@@ -22,82 +22,68 @@ impl ExtractionRequest {
             evidence,
             signals,
         } = parts;
-        let requested = &self.parts;
-        let admitted = ExtractedParts {
-            metadata: keep(Part::Metadata, requested.contains(Part::Metadata), metadata)?,
-            text: keep(Part::Text, requested.contains(Part::Text), text)?,
-            markdown: keep(Part::Markdown, requested.contains(Part::Markdown), markdown)?,
-            html: keep(Part::Html, requested.contains(Part::Html), html)?,
-            links: keep(Part::Links, requested.contains(Part::Links), links)?,
-            data: keep(Part::Data, requested.contains(Part::Data), data)?,
-            assets: keep(Part::Assets, requested.contains(Part::Assets), assets)?,
-            matches: keep(Part::Matches, requested.contains(Part::Matches), matches)?,
-            fields: keep(Part::Fields, requested.contains(Part::Fields), fields)?,
-            trail: keep_trail(self, trail),
+        Ok(ExtractedParts {
+            metadata: self.part(Part::Metadata, metadata)?,
+            text: self.part(Part::Text, text)?,
+            markdown: self.part(Part::Markdown, markdown)?,
+            html: self.part(Part::Html, html)?,
+            links: self.part(Part::Links, links)?,
+            data: self.part(Part::Data, data)?,
+            assets: self.part(Part::Assets, assets)?,
+            matches: self.part(Part::Matches, matches)?,
+            fields: self.part(Part::Fields, fields)?,
+            trail: required(self.trail.is_some(), trail, "links to follow")?,
             notes: notes
                 .into_iter()
-                .filter(|note| note_is_relevant(note, self))
+                .filter(|note| self.asked_for(note))
                 .collect(),
-            evidence: admitted_evidence(evidence, self),
+            evidence: self.relevant(evidence),
             signals,
-        };
-        Ok(admitted)
+        })
+    }
+
+    fn part<T>(&self, part: Part, value: Option<T>) -> StdResult<Option<T>, ReadFailure> {
+        required(self.parts.contains(part), value, part.as_str())
+    }
+
+    fn relevant(&self, evidence: SelectionEvidence) -> SelectionEvidence {
+        let wants_fields = self.parts.contains(Part::Fields);
+        let wants_region = self.scope.include.is_some()
+            || self
+                .regions
+                .iter()
+                .any(|(part, scope)| scope.include.is_some() && self.parts.contains(*part));
+        SelectionEvidence {
+            has_unfilled_region: evidence.has_unfilled_region && wants_region,
+            has_matched_field: evidence.has_matched_field && wants_fields,
+            has_unfilled_field: evidence.has_unfilled_field && wants_fields,
+        }
+    }
+
+    fn asked_for(&self, note: &SelectionNote) -> bool {
+        match note.option.as_str() {
+            "page" => note.gap == SelectionGap::PageCut,
+            "scope.include" => self.scope.include.is_some(),
+            "scope.exclude" => self.scope.exclude.is_some(),
+            option if option == "follow" || option.starts_with("follow.") => self.trail.is_some(),
+            option => option
+                .strip_prefix("select.")
+                .and_then(|rest| rest.split('.').next())
+                .is_some_and(|name| self.parts.iter().any(|part| part.as_str() == name)),
+        }
     }
 }
 
-fn keep<T>(part: Part, is_requested: bool, value: Option<T>) -> StdResult<Option<T>, ReadFailure> {
-    if !is_requested {
+fn required<T>(is_asked: bool, value: Option<T>, name: &str) -> StdResult<Option<T>, ReadFailure> {
+    if !is_asked {
         return Ok(None);
     }
-    value.map(Some).ok_or_else(|| missing(part.as_str()))
-}
-
-fn keep_trail(
-    request: &ExtractionRequest,
-    trail: Option<Vec<xplory_address::WebAddress>>,
-) -> Option<Vec<xplory_address::WebAddress>> {
-    request.trail.as_ref().and(trail)
-}
-
-fn missing(what: &str) -> ReadFailure {
-    ReadFailure::new(
-        FailureCode::UnsupportedContent,
-        format!("the document extractor did not give the requested {what}"),
-    )
-}
-
-fn admitted_evidence(
-    evidence: SelectionEvidence,
-    request: &ExtractionRequest,
-) -> SelectionEvidence {
-    let wants_fields = request.parts.contains(Part::Fields);
-    let wants_region = request.scope.include.is_some()
-        || request
-            .regions
-            .iter()
-            .any(|(part, scope)| scope.include.is_some() && request.parts.contains(*part));
-    SelectionEvidence {
-        has_unfilled_region: evidence.has_unfilled_region && wants_region,
-        has_matched_field: evidence.has_matched_field && wants_fields,
-        has_unfilled_field: evidence.has_unfilled_field && wants_fields,
-    }
-}
-
-fn note_is_relevant(note: &SelectionNote, request: &ExtractionRequest) -> bool {
-    match note.option.as_str() {
-        "page" => note.gap == SelectionGap::PageCut,
-        "scope.include" => request.scope.include.is_some(),
-        "scope.exclude" => request.scope.exclude.is_some(),
-        option if option == "follow" || option.starts_with("follow.") => request.trail.is_some(),
-        option => option
-            .strip_prefix("select.")
-            .and_then(|rest| rest.split('.').next())
-            .is_some_and(|asked| requested_part(&request.parts, asked)),
-    }
-}
-
-fn requested_part(parts: &RequestedParts, name: &str) -> bool {
-    parts.iter().any(|part| part.as_str() == name)
+    value.map(Some).ok_or_else(|| {
+        ReadFailure::new(
+            FailureCode::UnsupportedContent,
+            format!("the document extractor did not give the requested {name}"),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -106,7 +92,7 @@ mod tests {
 
     use super::*;
     use crate::reading::domain::{
-        FoundPassages, PageMetadata, PageScope, PageTrail, SelectionNote,
+        FoundPassages, PageMetadata, PageScope, PageTrail, RequestedParts, SelectionNote,
     };
 
     fn request(parts: &[Part]) -> ExtractionRequest {
@@ -354,13 +340,14 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_trail_is_kept_only_when_following_links() {
+    fn the_links_to_follow_are_required_only_when_they_are_followed() {
         let mut asking = request(&[Part::Text]);
         asking.trail = Some(PageTrail::Links);
-        let mut parts = filled(&[Part::Text]);
-        parts.trail = None;
-        assert!(asking.admit(parts).unwrap().trail.is_none());
-        let admitted = asking.admit(filled(&[Part::Text])).unwrap();
-        assert!(admitted.trail.is_some());
+        let given = asking.admit(filled(&[Part::Text])).unwrap();
+        assert!(given.trail.is_some());
+        let mut without = filled(&[Part::Text]);
+        without.trail = None;
+        let refused = asking.admit(without).unwrap_err();
+        assert_eq!(refused.code(), FailureCode::UnsupportedContent);
     }
 }

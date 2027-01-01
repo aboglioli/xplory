@@ -5,6 +5,14 @@ use crate::reading::domain::{PageSignals, is_loading_text, may_be_loading};
 use super::html_region::fixed_selector;
 use super::html_text::{visible_text, visible_text_outside};
 
+const MAIN: &str = "main, [role=main]";
+const AROUND_MAIN: [&str; 2] = ["nav", "aside"];
+const SCRIPTING_NOTICES: [&str; 4] = [
+    "enable javascript",
+    "requires javascript",
+    "habilita javascript",
+    "activa javascript",
+];
 const MIN_MAIN_TEXT: usize = 20;
 const PASSWORD_FIELD: &str = "input[type=password i]";
 const CONSENT_FORM: &str = "form[action*=consent i]";
@@ -14,21 +22,7 @@ const CONTENT_WITHOUT_TEXT: &str =
 
 pub(super) fn signals(html: &Html) -> PageSignals {
     let text = visible_text(html.root_element());
-    let lowered = text.to_lowercase();
-    let noscript: String = html
-        .select(&fixed_selector("noscript"))
-        .flat_map(|element| element.text())
-        .collect::<String>()
-        .to_lowercase();
-    let asks_for_scripting = noscript.contains("javascript")
-        || [
-            "enable javascript",
-            "requires javascript",
-            "habilita javascript",
-            "activa javascript",
-        ]
-        .iter()
-        .any(|phrase| lowered.contains(phrase));
+    let main = MainContent::of(html);
     let has = |wanted: &'static str| html.select(&fixed_selector(wanted)).next().is_some();
     PageSignals {
         text_length: text.chars().count(),
@@ -40,7 +34,7 @@ pub(super) fn signals(html: &Html) -> PageSignals {
                     .is_none_or(|kind| kind == "module" || kind.contains("javascript"))
             })
             .count(),
-        asks_for_scripting,
+        asks_for_scripting: asks_for_scripting(html.root_element(), &text),
         has_empty_container: html
             .select(&fixed_selector("body > div, body > main, body > section"))
             .any(|element| {
@@ -48,7 +42,8 @@ pub(super) fn signals(html: &Html) -> PageSignals {
                     && element.text().all(|text| text.trim().is_empty())
             }),
         has_empty_main: has_empty_main(html),
-        has_empty_list: has_empty_list(html),
+        main_text_length: main.text_length,
+        main_asks_for_scripting: main.asks_for_scripting,
         has_password_field: has(PASSWORD_FIELD),
         has_consent_form: has(CONSENT_FORM),
         is_plain_text: false,
@@ -63,32 +58,39 @@ pub(super) fn plain_text_signals(text: &str) -> PageSignals {
     }
 }
 
-fn has_empty_list(html: &Html) -> bool {
-    const EXCLUDED_ANCESTORS: [&str; 5] = ["article", "aside", "footer", "header", "nav"];
-    let main: Vec<ElementRef<'_>> = html.select(&fixed_selector("main, [role=main]")).collect();
-    let regions: Vec<ElementRef<'_>> = match main.is_empty() {
-        true => html.select(&fixed_selector("body")).collect(),
-        false => main,
-    };
-    let is_empty = |list: ElementRef<'_>| {
-        list.child_elements().next().is_none()
-            && list.text().all(|text| text.trim().is_empty())
-            && !list.ancestors().any(|ancestor| {
-                ancestor
-                    .value()
-                    .as_element()
-                    .is_some_and(|element| EXCLUDED_ANCESTORS.contains(&element.name()))
+#[derive(Default)]
+struct MainContent {
+    text_length: usize,
+    asks_for_scripting: bool,
+}
+
+impl MainContent {
+    fn of(html: &Html) -> Self {
+        html.select(&fixed_selector(MAIN))
+            .fold(Self::default(), |content, region| {
+                let text = visible_text_outside(region, &AROUND_MAIN);
+                Self {
+                    text_length: content.text_length + text.chars().count(),
+                    asks_for_scripting: content.asks_for_scripting
+                        || asks_for_scripting(region, &text),
+                }
             })
-    };
-    regions.iter().any(|region| {
-        region
-            .select(&fixed_selector("ul, ol, table, tbody"))
-            .any(is_empty)
-    })
+    }
+}
+
+fn asks_for_scripting(region: ElementRef<'_>, text: &str) -> bool {
+    let text = text.to_lowercase();
+    region.select(&fixed_selector("noscript")).any(|notice| {
+        notice
+            .text()
+            .collect::<String>()
+            .to_lowercase()
+            .contains("javascript")
+    }) || SCRIPTING_NOTICES.iter().any(|notice| text.contains(notice))
 }
 
 fn has_empty_main(html: &Html) -> bool {
-    let main: Vec<ElementRef<'_>> = html.select(&fixed_selector("main, [role=main]")).collect();
+    let main: Vec<ElementRef<'_>> = html.select(&fixed_selector(MAIN)).collect();
     let is_marked = !main.is_empty();
     if !is_marked
         && html
@@ -99,7 +101,7 @@ fn has_empty_main(html: &Html) -> bool {
         return false;
     }
     let (regions, around): (_, &[&str]) = match is_marked {
-        true => (main, &["nav", "aside"]),
+        true => (main, &AROUND_MAIN),
         false => (
             html.select(&fixed_selector("body")).collect(),
             &["header", "nav", "aside", "footer"],

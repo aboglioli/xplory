@@ -43,11 +43,6 @@ impl<T> Opinion<T> {
     pub fn new(by: &'static str, value: T) -> Self {
         Self { by, value }
     }
-
-    pub fn identifier(&self) -> Option<&'static str> {
-        let identifier = self.by.trim();
-        (!identifier.is_empty() && !identifier.chars().any(char::is_control)).then_some(identifier)
-    }
 }
 
 impl ReadVerdict {
@@ -136,17 +131,6 @@ mod tests {
         );
         assert_eq!(opinions(vec![Arc::new(Silent)]), (None, None));
         assert_eq!(opinions(Vec::new()), (None, None));
-    }
-
-    #[test]
-    fn an_opinion_names_a_trace_safe_heuristic_only_when_its_identifier_is_usable() {
-        assert_eq!(
-            Opinion::new(" dynamic_sites ", ()).identifier(),
-            Some("dynamic_sites")
-        );
-        for invalid in ["", "   ", "two\nlines", "tab\there"] {
-            assert_eq!(Opinion::new(invalid, ()).identifier(), None, "{invalid:?}");
-        }
     }
 
     #[test]

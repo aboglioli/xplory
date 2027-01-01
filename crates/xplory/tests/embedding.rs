@@ -803,6 +803,7 @@ impl DocumentExtractor for MarkdownAndExtraExtractor {
                 has_unfilled_field: true,
             },
             signals: self.signals,
+            trail: request.trail.as_ref().map(|_| Vec::new()),
             ..ExtractedParts::default()
         })
     }

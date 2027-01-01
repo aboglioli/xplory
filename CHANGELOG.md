@@ -30,14 +30,13 @@ See the [installation guide](deploy/README.md) and [remaining validation](RELEAS
 
 ### Reading
 
-- An own document extractor is held to the selection: unselected outputs are dropped, a requested part it leaves out fails as
+- An own document extractor is held to the selection: unselected outputs are dropped, a requested part, or the links to follow, that it leaves out fails as
   `unsupported_content`, and no unselected text reaches the answer, cache or snapshot. Stored answers have a new form; older stored
   answers stay available by id and are not reused by the cache.
 - Only a 2xx final status is a page, for plain requests, custom sources and rendered browser pages alike; `AcquiredPage::landed` refuses
   every other status before content is decoded or stored.
-- A page with a complete article is no longer sent to a browser only because comments or another area ask for scripting. An empty
-  list or table in the main area beside scripts still needs one; an empty list inside an article, an aside or on a script-free page
-  does not.
+- A page that asks for scripting outside its main area, for comments or in the notice of an application, is no longer sent to a browser when
+  the main area is complete without it.
 - What decides whether a page needs a browser is a `ReadHeuristic`. An embedding application adds its own with
   `XploryBuilder::read_heuristic`, and several combine with `FirstOpinionReadHeuristic`. Each step of `trace` names
   the one that decided, in `judged_by` and `chosen_by`.
